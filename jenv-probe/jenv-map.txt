@@ -1,0 +1,5 @@
+# 目录|JDK根目录
+# 验证用映射，取自本机 mise 已安装的真实 JDK
+# legacy -> JDK 17, modern -> JDK 21
+D:\Project\dev-env-tools\jenv-probe\projects\legacy|C:\Users\Administrator\AppData\Local\mise\installs\java\temurin-17.0.21+9
+D:\Project\dev-env-tools\jenv-probe\projects\modern|C:\Users\Administrator\AppData\Local\mise\installs\java\21.0.2
