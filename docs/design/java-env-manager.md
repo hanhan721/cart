@@ -86,24 +86,24 @@
 
 ```
 jenv-probe/
-├── jenv-map.txt    # 目录|JDK根目录，2 条映射
+├── jenv-map.txt    # 项目目录（相对此映射表或绝对路径）|JDK根目录（绝对路径），2 条映射
 ├── activate.ps1    # 原型本体（约 70 行含注释/守卫/卸载，核心逻辑约 30 行）
 └── probe.ps1       # 11 项自动化验收 + 耗时采样
 ```
 
 `projects\legacy\src\main`、`projects\modern` 由 `probe.ps1` 自动创建。
 
-映射表格式（`#` 为注释，`|` 分隔，避免与 Windows 路径中的 `\`、`:`、`+` 冲突）：
+项目目录相对于映射表所在的目录解析，也兼容绝对路径。JDK 根目录指向本机安装位置，使用绝对路径。映射表格式（`#` 为注释，`|` 分隔，避免与 Windows 路径中的 `\`、`:`、`+` 冲突）：
 
 ```
-# 目录|JDK根目录
-D:\Project\dev-env-tools\jenv-probe\projects\legacy|C:\Users\Administrator\AppData\Local\mise\installs\java\temurin-17.0.21+9
-D:\Project\dev-env-tools\jenv-probe\projects\modern|C:\Users\Administrator\AppData\Local\mise\installs\java\21.0.2
+# 项目目录（相对此映射表或绝对路径）|JDK根目录（绝对路径）
+projects\legacy|C:\Users\Administrator\AppData\Local\mise\installs\java\temurin-17.0.21+9
+projects\modern|C:\Users\Administrator\AppData\Local\mise\installs\java\21.0.2
 ```
 
 ### 2.4 原型做法
 
-1. pwsh 启动时 `Get-Content` 映射表 → 存入 `$Global:jenvMap`（**在 pwsh 进程内存里，无独立程序、无 IPC**）；key 做 `GetFullPath` + `TrimEnd('\')` + `ToLowerInvariant` 归一化。
+1. pwsh 启动时 `Get-Content` 映射表 → 存入 `$Global:jenvMap`（**在 pwsh 进程内存里，无独立程序、无 IPC**）；以映射表所在目录为基准，对 key 做 `GetFullPath` + `TrimEnd('\')` + `ToLowerInvariant` 归一化。
 2. `Resolve-Jenv` 从 `$PWD.Path` **逐级向上**查找最近映射（覆盖任意子目录）。
 3. `Set-JenvForCwd` 注入 `JAVA_HOME` / `JDK_HOME`，并**幂等**地把 `$JAVA_HOME\bin` 前置到 `Path`（先移除上次前缀）。
 4. 用 `[EventHandler[System.Management.Automation.LocationChangedEventArgs]]` 强类型委托挂到 `$ExecutionContext.SessionState.InvokeCommand.LocationChangedAction`，用 `[Delegate]::Combine` 合并已有 handler。
@@ -165,11 +165,11 @@ D:\Project\dev-env-tools\jenv-probe\projects\modern|C:\Users\Administrator\AppDa
 ### 2.9 复现
 
 ```powershell
-# 自动化验收
-pwsh -NoProfile -File 'D:\Project\dev-env-tools\jenv-probe\probe.ps1'
+# 从仓库根目录运行自动化验收
+pwsh -NoProfile -File '.\jenv-probe\probe.ps1'
 
 # 交互式手动体验
-cd D:\Project\dev-env-tools\jenv-probe
+Set-Location .\jenv-probe
 . .\activate.ps1
 cd projects\legacy ; $env:JAVA_HOME ; java -version
 cd ..\modern       ; $env:JAVA_HOME ; java -version
@@ -478,11 +478,11 @@ pwsh 单引号字符串里只有单引号是特殊的，且 PowerShell 把 **U+2
 ## 附录 B 复现命令
 
 ```powershell
-# 自动化验收（独立进程，不污染任何终端）
-pwsh -NoProfile -File 'D:\Project\dev-env-tools\jenv-probe\probe.ps1'
+# 从仓库根目录运行自动化验收（独立进程，不污染任何终端）
+pwsh -NoProfile -File '.\jenv-probe\probe.ps1'
 
 # 手动体验
-cd D:\Project\dev-env-tools\jenv-probe
+Set-Location .\jenv-probe
 . .\activate.ps1
 cd projects\legacy ; $env:JAVA_HOME ; java -version
 cd ..\modern       ; $env:JAVA_HOME ; java -version

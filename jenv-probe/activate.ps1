@@ -18,7 +18,7 @@ $mapFile = Join-Path $PSScriptRoot 'jenv-map.txt'
 $Global:jenvMap = @{}
 Get-Content -LiteralPath $mapFile | Where-Object { $_ -and -not $_.StartsWith('#') } | ForEach-Object {
     $dir, $jdk = $_ -split '\|', 2
-    $key = [IO.Path]::GetFullPath($dir.Trim()).TrimEnd('\').ToLowerInvariant()
+    $key = [IO.Path]::GetFullPath($dir.Trim(), $PSScriptRoot).TrimEnd('\').ToLowerInvariant()
     $Global:jenvMap[$key] = $jdk.Trim()
 }
 
