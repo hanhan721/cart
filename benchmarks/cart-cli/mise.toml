@@ -1,0 +1,4 @@
+[tools]
+go = "1.27.4"
+rust = "1.100.0-x86_64-pc-windows-gnu"
+"github:mstorsjo/llvm-mingw" = { version = "20261117", asset_pattern = "llvm-mingw-20261117-ucrt-x86_64.zip", bin_path = "llvm-mingw-20261117-ucrt-x86_64/bin" }
