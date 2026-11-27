@@ -1,0 +1,537 @@
+use crate::{Inventory, Result, discover, read_project};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::fs;
+use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+use std::path::{Path, PathBuf};
+use std::ptr::{null, null_mut};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant, SystemTime};
+
+const MAX_FRAME: usize = 65_536;
+const MAX_CACHE: usize = 512;
+const MAX_WORKERS: usize = 4;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
+
+#[repr(C)]
+struct SecurityAttributes {
+    length: u32,
+    descriptor: RawHandle,
+    inheritable: i32,
+}
+
+#[repr(C)]
+struct Overlapped {
+    internal: usize,
+    internal_high: usize,
+    offset: u64,
+    event: RawHandle,
+}
+
+#[repr(C)]
+struct StartupInfo {
+    size: u32,
+    reserved: *mut u16,
+    desktop: *mut u16,
+    title: *mut u16,
+    position: [u32; 7],
+    flags: u32,
+    show: u16,
+    reserved_size: u16,
+    reserved_data: *mut u8,
+    input: RawHandle,
+    output: RawHandle,
+    error: RawHandle,
+}
+
+#[repr(C)]
+struct ProcessInfo {
+    process: RawHandle,
+    thread: RawHandle,
+    process_id: u32,
+    thread_id: u32,
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateProcessW(
+        application: *const u16,
+        command_line: *mut u16,
+        process_attrs: *const SecurityAttributes,
+        thread_attrs: *const SecurityAttributes,
+        inherit_handles: i32,
+        flags: u32,
+        environment: RawHandle,
+        directory: *const u16,
+        startup: *mut StartupInfo,
+        information: *mut ProcessInfo,
+    ) -> i32;
+    fn GetCurrentProcess() -> RawHandle;
+    fn ProcessIdToSessionId(pid: u32, session: *mut u32) -> i32;
+    fn LocalFree(memory: RawHandle) -> RawHandle;
+    fn CreateEventW(
+        attrs: *const SecurityAttributes,
+        manual: i32,
+        initial: i32,
+        name: *const u16,
+    ) -> RawHandle;
+    fn CreateNamedPipeW(
+        name: *const u16,
+        access: u32,
+        mode: u32,
+        instances: u32,
+        out_size: u32,
+        in_size: u32,
+        timeout: u32,
+        attrs: *const SecurityAttributes,
+    ) -> RawHandle;
+    fn ConnectNamedPipe(pipe: RawHandle, operation: *mut Overlapped) -> i32;
+    fn ReadFile(
+        pipe: RawHandle,
+        bytes: *mut u8,
+        size: u32,
+        count: *mut u32,
+        operation: *mut Overlapped,
+    ) -> i32;
+    fn WriteFile(
+        pipe: RawHandle,
+        bytes: *const u8,
+        size: u32,
+        count: *mut u32,
+        operation: *mut Overlapped,
+    ) -> i32;
+    fn WaitForSingleObject(event: RawHandle, timeout: u32) -> u32;
+    fn CancelIoEx(pipe: RawHandle, operation: *mut Overlapped) -> i32;
+    fn GetOverlappedResult(
+        pipe: RawHandle,
+        operation: *mut Overlapped,
+        count: *mut u32,
+        wait: i32,
+    ) -> i32;
+}
+
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn OpenProcessToken(process: RawHandle, access: u32, token: *mut RawHandle) -> i32;
+    fn GetTokenInformation(
+        token: RawHandle,
+        class: u32,
+        buffer: *mut u8,
+        size: u32,
+        length: *mut u32,
+    ) -> i32;
+    fn ConvertSidToStringSidW(sid: RawHandle, text: *mut *mut u16) -> i32;
+    fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        text: *const u16,
+        revision: u32,
+        descriptor: *mut RawHandle,
+        size: *mut u32,
+    ) -> i32;
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+fn checked(ok: i32) -> io::Result<()> {
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+pub fn launch() -> Result<()> {
+    let exe = std::env::current_exe()?;
+    let path: Vec<_> = exe.as_os_str().encode_wide().collect();
+    let application: Vec<_> = path.iter().copied().chain([0]).collect();
+    let mut command_line: Vec<_> = ['"' as u16]
+        .into_iter()
+        .chain(path)
+        .chain(wide("\" --serve"))
+        .collect();
+    unsafe {
+        let mut startup: StartupInfo = std::mem::zeroed();
+        startup.size = size_of::<StartupInfo>() as u32;
+        let mut info: ProcessInfo = std::mem::zeroed();
+        // Keep the daemon clear of the shell's console and redirected pipe handles.
+        checked(CreateProcessW(
+            application.as_ptr(),
+            command_line.as_mut_ptr(),
+            null(),
+            null(),
+            0,
+            0x0800_0000,
+            null_mut(),
+            null(),
+            &mut startup,
+            &mut info,
+        ))?;
+        drop(OwnedHandle::from_raw_handle(info.thread));
+        drop(OwnedHandle::from_raw_handle(info.process));
+    }
+    Ok(())
+}
+
+fn identity() -> io::Result<(String, u32)> {
+    unsafe {
+        let mut token = null_mut();
+        checked(OpenProcessToken(GetCurrentProcess(), 8, &mut token))?; // TOKEN_QUERY
+        let token = OwnedHandle::from_raw_handle(token);
+        let mut size = 0;
+        GetTokenInformation(token.as_raw_handle(), 1, null_mut(), 0, &mut size); // TokenUser
+        if size == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut info = vec![0usize; (size as usize).div_ceil(size_of::<usize>())];
+        checked(GetTokenInformation(
+            token.as_raw_handle(),
+            1,
+            info.as_mut_ptr().cast(),
+            size,
+            &mut size,
+        ))?;
+        let mut sid = null_mut();
+        checked(ConvertSidToStringSidW(info[0] as RawHandle, &mut sid))?;
+        let len = (0..).take_while(|&i| *sid.add(i) != 0).count();
+        let user = String::from_utf16_lossy(std::slice::from_raw_parts(sid, len));
+        LocalFree(sid.cast());
+        let mut session = 0;
+        checked(ProcessIdToSessionId(std::process::id(), &mut session))?;
+        Ok((user, session))
+    }
+}
+
+struct PipeAddress {
+    name: Vec<u16>,
+    descriptor: RawHandle,
+}
+
+impl PipeAddress {
+    fn new() -> io::Result<Self> {
+        let (sid, session) = identity()?;
+        let name = wide(&format!(r"\\.\pipe\cart-v1-{sid}-{session}"));
+        let mut descriptor = null_mut();
+        let sddl = wide(&format!("O:{sid}D:P(A;;GA;;;{sid})"));
+        unsafe {
+            checked(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                1,
+                &mut descriptor,
+                null_mut(),
+            ))?;
+        }
+        Ok(Self { name, descriptor })
+    }
+
+    fn listen(&self, first: bool) -> io::Result<OwnedHandle> {
+        let attrs = SecurityAttributes {
+            length: size_of::<SecurityAttributes>() as u32,
+            descriptor: self.descriptor,
+            inheritable: 0,
+        };
+        // Overlapped duplex I/O, byte stream, local clients only.
+        let access = 0x4000_0003 | if first { 0x0008_0000 } else { 0 };
+        let handle = unsafe {
+            CreateNamedPipeW(
+                self.name.as_ptr(),
+                access,
+                8,
+                (MAX_WORKERS * 2 + 2) as u32,
+                4096,
+                4096,
+                0,
+                &attrs,
+            )
+        };
+        if handle as isize == -1 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+        }
+    }
+}
+
+impl Drop for PipeAddress {
+    fn drop(&mut self) {
+        unsafe {
+            LocalFree(self.descriptor);
+        }
+    }
+}
+
+fn pipe_io(
+    pipe: &OwnedHandle,
+    deadline: Option<Instant>,
+    connecting: bool,
+    start: impl FnOnce(RawHandle, *mut Overlapped) -> i32,
+) -> io::Result<usize> {
+    let timeout = || io::Error::from(io::ErrorKind::TimedOut);
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        return Err(timeout());
+    }
+    let event = unsafe { CreateEventW(null(), 1, 0, null()) };
+    if event.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let event = unsafe { OwnedHandle::from_raw_handle(event) };
+    let handle = pipe.as_raw_handle();
+    let mut operation = Overlapped {
+        internal: 0,
+        internal_high: 0,
+        offset: 0,
+        event: event.as_raw_handle(),
+    };
+    let mut count = 0;
+    if start(handle, &mut operation) != 0 {
+        if !connecting {
+            unsafe {
+                checked(GetOverlappedResult(handle, &mut operation, &mut count, 0))?;
+            }
+        }
+        return Ok(count as usize);
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(535) if connecting => return Ok(0), // ERROR_PIPE_CONNECTED
+        Some(997) => {}                          // ERROR_IO_PENDING
+        _ => return Err(error),
+    }
+    let wait_ms = deadline.map_or(u32::MAX, |deadline| {
+        deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u32
+    });
+    let wait = unsafe { WaitForSingleObject(event.as_raw_handle(), wait_ms) };
+    if wait != 0 {
+        let error = if wait == 258 {
+            timeout()
+        } else {
+            io::Error::last_os_error()
+        };
+        // Keep the OVERLAPPED state and caller's buffer alive until cancellation completes.
+        unsafe {
+            CancelIoEx(handle, &mut operation);
+            GetOverlappedResult(handle, &mut operation, &mut count, 1);
+        }
+        return Err(error);
+    }
+    unsafe {
+        checked(GetOverlappedResult(handle, &mut operation, &mut count, 0))?;
+    }
+    Ok(count as usize)
+}
+
+fn read_exact(pipe: &OwnedHandle, mut bytes: &mut [u8], deadline: Instant) -> io::Result<()> {
+    while !bytes.is_empty() {
+        let count = pipe_io(pipe, Some(deadline), false, |handle, operation| unsafe {
+            ReadFile(
+                handle,
+                bytes.as_mut_ptr(),
+                bytes.len() as u32,
+                null_mut(),
+                operation,
+            )
+        })?;
+        if count == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        bytes = &mut bytes[count..];
+    }
+    Ok(())
+}
+
+type CacheSlots<T> = Mutex<HashMap<PathBuf, Arc<Mutex<Option<T>>>>>;
+
+#[derive(Default)]
+struct Cache {
+    configs: CacheSlots<(SystemTime, Option<String>)>,
+    inventories: CacheSlots<Inventory>,
+}
+
+fn slot<T>(map: &CacheSlots<T>, path: &Path) -> Result<Arc<Mutex<Option<T>>>> {
+    let mut map = map.lock().map_err(|_| "cart cache lock failed")?;
+    if map.len() >= MAX_CACHE && !map.contains_key(path) {
+        // Avoid replacing slots still in use by other requests.
+        map.retain(|_, cached| Arc::strong_count(cached) > 1);
+    }
+    Ok(map.entry(path.into()).or_default().clone())
+}
+
+impl Cache {
+    fn request(&self, request: &Value) -> Result<Value> {
+        let path = PathBuf::from(request["path"].as_str().ok_or("Missing path")?);
+        if !path.is_absolute() {
+            return Err("Expected an absolute path".into());
+        }
+        let key = fs::canonicalize(&path)?;
+        let force = request["force"].as_bool().unwrap_or(false);
+        match request["op"].as_str() {
+            Some("inventory") => {
+                let slot = slot(&self.inventories, &key)?;
+                let mut inventory = slot.lock().map_err(|_| "cart inventory lock failed")?;
+                if force || inventory.is_none() {
+                    *inventory = Some(discover(&path)?);
+                }
+                Ok(json!(inventory.as_ref()))
+            }
+            Some("project")
+                if path
+                    .file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("cart.toml")) =>
+            {
+                let slot = slot(&self.configs, &key)?;
+                let mut config = slot.lock().map_err(|_| "cart project lock failed")?;
+                for _ in 0..2 {
+                    let modified = fs::metadata(&path)?.modified()?;
+                    if let Some((cached, java)) = config.as_ref() {
+                        if !force && *cached == modified {
+                            return Ok(json!({"java": java, "parsed": false}));
+                        }
+                    }
+                    let java = read_project(&path);
+                    if fs::metadata(&path)?.modified()? == modified {
+                        let java = java?;
+                        let value = json!({"java": java, "parsed": true});
+                        *config = Some((modified, java));
+                        return Ok(value);
+                    }
+                }
+                Err("cart.toml changed while reading; retry cart refresh".into())
+            }
+            _ => Err("Unknown cart daemon request".into()),
+        }
+    }
+}
+
+fn handle_request(pipe: &OwnedHandle, cache: &Cache) -> Result<()> {
+    let deadline = Instant::now() + REQUEST_TIMEOUT;
+    let mut header = [0u8; 4];
+    read_exact(pipe, &mut header, deadline)?;
+    let size = u32::from_le_bytes(header) as usize;
+    if size == 0 || size > MAX_FRAME {
+        return Err("Invalid cart request size".into());
+    }
+    let mut bytes = vec![0; size];
+    read_exact(pipe, &mut bytes, deadline)?;
+    let request = serde_json::from_slice(&bytes)?;
+    let value = match cache.request(&request) {
+        Ok(value) => json!({"ok": true, "value": value}),
+        Err(error) => json!({"ok": false, "error": error.to_string()}),
+    };
+    let payload = serde_json::to_vec(&value)?;
+    if payload.len() > MAX_FRAME {
+        return Err("Cart response is too large".into());
+    }
+    let mut frame = Vec::with_capacity(payload.len() + 4);
+    frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    frame.extend_from_slice(&payload);
+    let mut remaining = frame.as_slice();
+    while !remaining.is_empty() {
+        let count = pipe_io(pipe, Some(deadline), false, |handle, operation| unsafe {
+            WriteFile(
+                handle,
+                remaining.as_ptr(),
+                remaining.len() as u32,
+                null_mut(),
+                operation,
+            )
+        })?;
+        if count == 0 {
+            return Err(io::Error::from(io::ErrorKind::WriteZero).into());
+        }
+        remaining = &remaining[count..];
+    }
+    // Leave the instance open until the client consumes the reply and disconnects.
+    let _ = read_exact(pipe, &mut [0], deadline);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Barrier;
+
+    #[test]
+    fn simultaneous_requests_parse_a_changed_project_once() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("test-daemon-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cart.toml");
+        fs::write(
+            &path,
+            "[tools]\njava = { distribution = 'openjdk', version = '21.0.2' }\n",
+        )
+        .unwrap();
+        let cache = Cache::default();
+        let request = json!({"op":"project", "path":path});
+        let initial_time = fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(cache.request(&request).unwrap()["java"], "21.0.2");
+        fs::write(
+            &path,
+            "[tools]\njava = { distribution = 'openjdk', version = '25.0.2' }\n",
+        )
+        .unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(initial_time + Duration::from_secs(2))
+            .unwrap();
+        let barrier = Barrier::new(2);
+        let (a, b) = std::thread::scope(|scope| {
+            let work = || {
+                barrier.wait();
+                cache.request(&request).unwrap()
+            };
+            let a = scope.spawn(work);
+            let b = scope.spawn(work);
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        assert_eq!(a["java"], "25.0.2");
+        assert_eq!(b["java"], "25.0.2");
+        assert_ne!(a["parsed"], b["parsed"]);
+    }
+}
+
+pub fn serve() -> Result<()> {
+    let address = PipeAddress::new()?;
+    let mut pipe = match address.listen(true) {
+        Ok(pipe) => pipe,
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let cache = Arc::new(Cache::default());
+    let (pending, receiver) = mpsc::sync_channel::<OwnedHandle>(MAX_WORKERS);
+    let receiver = Arc::new(Mutex::new(receiver));
+    for _ in 0..MAX_WORKERS {
+        let receiver = Arc::clone(&receiver);
+        let cache = Arc::clone(&cache);
+        std::thread::spawn(move || {
+            loop {
+                let connection = receiver.lock().unwrap().recv();
+                let Ok(connection) = connection else { break };
+                let _ = handle_request(&connection, &cache);
+            }
+        });
+    }
+    loop {
+        let result = pipe_io(&pipe, None, true, |handle, operation| unsafe {
+            ConnectNamedPipe(handle, operation)
+        });
+        match result {
+            Err(error) if matches!(error.raw_os_error(), Some(109 | 232)) => {
+                pipe = address.listen(false)?;
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+            Ok(_) => {}
+        }
+        // Keep the pipe name owned while the accepted instance is processed.
+        let connection = std::mem::replace(&mut pipe, address.listen(false)?);
+        let _ = pending.try_send(connection);
+    }
+}

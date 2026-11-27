@@ -1,0 +1,161 @@
+#requires -Version 7.2
+param(
+    [Parameter(Mandatory)][string]$Cart,
+    [Parameter(Mandatory)][string]$InstallRoot,
+    [long]$AffinityMask,
+    [string]$ChildDir
+)
+
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+$Cart = (Resolve-Path -LiteralPath $Cart).Path
+$env:CART_INSTALL_ROOT = (Resolve-Path -LiteralPath $InstallRoot).Path
+if ($AffinityMask) {
+    [Diagnostics.Process]::GetCurrentProcess().ProcessorAffinity = [IntPtr]$AffinityMask
+}
+
+function Get-CartInit {
+    $activation = & $Cart init pwsh | Out-String
+    if ($LASTEXITCODE -ne 0) { throw 'cart init failed' }
+    return $activation
+}
+
+function Assert-Java($Version) {
+    $actual = & (Get-Command java.exe -CommandType Application -TotalCount 1).Source -version 2>&1 | Out-String
+    if ($actual -notmatch ('version "' + [regex]::Escape($Version) + '"')) {
+        throw "Expected Java $Version, got $actual"
+    }
+    if ($env:JAVA_HOME -ne $env:JDK_HOME) { throw 'JAVA_HOME and JDK_HOME disagree' }
+}
+
+if ($ChildDir) {
+    Set-Location -LiteralPath $ChildDir
+    Invoke-Expression (Get-CartInit)
+    Assert-Java '25.0.2'
+    exit 0
+}
+
+function Write-Project($Path, $Version) {
+    @"
+[tools]
+java = { distribution = "openjdk", version = "$Version" }
+"@ | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $Path 'cart.toml')
+}
+
+function Get-P95($Samples) {
+    $sorted = @($Samples | Sort-Object)
+    [math]::Round($sorted[[int][math]::Ceiling($sorted.Count * 0.95) - 1], 3)
+}
+
+$work = Join-Path (Split-Path -Parent $Cart) ("pwsh-" + [guid]::NewGuid())
+$project = Join-Path $work "project 中文 ' ’"
+$child = Join-Path $project 'child'
+$other = Join-Path $work 'other'
+[void][IO.Directory]::CreateDirectory($child)
+[void][IO.Directory]::CreateDirectory($other)
+Write-Project $project '21.0.1'
+Write-Project $other '25.0.2'
+
+$versions = & $Cart list | Out-String
+foreach ($version in '21.0.1', '21.0.2', '25.0.2') {
+    if (-not $versions.Contains("openjdk-$version`t")) { throw "Missing OpenJDK $version" }
+}
+
+$baseline = foreach ($index in 1..200) {
+    Set-Location -LiteralPath $other
+    (Measure-Command { Set-Location -LiteralPath $project }).TotalMilliseconds
+}
+Set-Location -LiteralPath $work
+$env:JAVA_HOME = 'external-java'
+$env:JDK_HOME = 'external-jdk'
+$originalPath = $env:Path
+Invoke-Expression (Get-CartInit)
+Invoke-Expression (Get-CartInit)
+$event = $ExecutionContext.SessionState.InvokeCommand.LocationChangedAction
+if ($event.GetInvocationList().Count -ne 1) { throw 'Reactivation registered a second hook' }
+Set-Location -LiteralPath $project
+Assert-Java '21.0.1'
+Set-Location -LiteralPath $child
+Assert-Java '21.0.1'
+$projectFile = Join-Path $project 'cart.toml'
+$originalWriteTime = [IO.File]::GetLastWriteTimeUtc($projectFile)
+Write-Project $project '25.0.2'
+[IO.File]::SetLastWriteTimeUtc($projectFile, $originalWriteTime)
+cart refresh
+Assert-Java '25.0.2'
+Write-Project $project '21.0.1'
+Write-Project $child '25.0.2'
+cart refresh
+Assert-Java '25.0.2'
+Remove-Item -LiteralPath (Join-Path $child 'cart.toml')
+Set-Location -LiteralPath $project
+Set-Location -LiteralPath $child
+Assert-Java '21.0.1'
+
+Set-Location -LiteralPath $project
+cart use java@21
+Assert-Java '21.0.2'
+$before = Get-Content -Raw -LiteralPath $projectFile
+cart use java@999 2>$null
+if ($LASTEXITCODE -eq 0 -or (Get-Content -Raw -LiteralPath $projectFile) -cne $before) {
+    throw 'Failed cart use changed the project'
+}
+Assert-Java '21.0.2'
+pwsh -NoProfile -File $PSCommandPath -Cart $Cart -InstallRoot $env:CART_INSTALL_ROOT -ChildDir $other
+if ($LASTEXITCODE -ne 0) { throw 'Second terminal failed to select its JDK' }
+Assert-Java '21.0.2'
+Set-Location -LiteralPath $work
+if ($env:JAVA_HOME -ne 'external-java' -or $env:JDK_HOME -ne 'external-jdk' -or $env:Path -cne $originalPath) {
+    throw 'The original shell environment was not restored'
+}
+
+$realExecutable = $global:CartJavaSession.Exe
+$global:CartJavaSession.Exe = Join-Path $work 'missing-cart.exe'
+try {
+    Set-Location -LiteralPath $project
+    Assert-Java '21.0.2'
+} finally {
+    $global:CartJavaSession.Exe = $realExecutable
+}
+
+$invalid = Join-Path $work 'invalid'
+[void][IO.Directory]::CreateDirectory($invalid)
+Write-Project $invalid '999.0.1'
+Set-Location -LiteralPath $invalid
+if ($env:JAVA_HOME -ne 'external-java' -or $env:Path -cne $originalPath) {
+    throw 'A missing JDK left the previous project environment active'
+}
+Set-Content -LiteralPath (Join-Path $invalid 'cart.toml') -Value '[tools'
+Set-Location -LiteralPath $project
+Set-Location -LiteralPath $invalid
+if ($env:JAVA_HOME -ne 'external-java' -or $env:Path -cne $originalPath) {
+    throw 'Invalid TOML left the previous project environment active'
+}
+
+$warm = foreach ($index in 1..200) {
+    Set-Location -LiteralPath $other
+    (Measure-Command { Set-Location -LiteralPath $project }).TotalMilliseconds
+}
+$cold = foreach ($index in 1..40) {
+    Set-Location -LiteralPath $other
+    $global:CartJavaSession.Configs.Clear()
+    (Measure-Command { Set-Location -LiteralPath $project }).TotalMilliseconds
+}
+$changed = foreach ($index in 1..40) {
+    Set-Location -LiteralPath $other
+    $version = if ($index % 2) { '21.0.1' } else { '21.0.2' }
+    Write-Project $project $version
+    [IO.File]::SetLastWriteTimeUtc($projectFile, [datetime]'2026-01-01' + [timespan]::FromSeconds($index))
+    (Measure-Command { Set-Location -LiteralPath $project }).TotalMilliseconds
+    if ((Split-Path -Leaf $env:JAVA_HOME) -ne "openjdk-$version") { throw 'Changed project config did not apply' }
+}
+
+[ordered]@{
+    Verified = $true
+    AffinityMask = $AffinityMask
+    BaselineP95Ms = Get-P95 $baseline
+    WarmP95Ms = Get-P95 $warm
+    FirstDiscoveryP95Ms = Get-P95 $cold
+    ConfigChangedP95Ms = Get-P95 $changed
+} | ConvertTo-Json
+if ((Get-P95 $warm) -ge 20) { throw 'Warm cd P95 exceeded 20 ms' }
