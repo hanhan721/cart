@@ -88,7 +88,8 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
 
     function global:Invoke-CartDaemonRequest(
         [string]$Operation, [string]$Path,
-        [Threading.CancellationToken]$Token, [switch]$StartDaemon, [switch]$Force
+        [Threading.CancellationToken]$Token, [switch]$StartDaemon, [switch]$Force,
+        [string]$InvalidateInventory
     ) {
         if (-not $Path -or -not [IO.Path]::IsPathFullyQualified($Path)) {
             throw 'Set CART_INSTALL_ROOT to an absolute JDK installation root'
@@ -104,7 +105,9 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
                 Start-CartDaemonProcess $state.Exe
                 [void]$pipe.ConnectAsync(500, $Token).GetAwaiter().GetResult()
             }
-            $json = ConvertTo-Json -Compress -InputObject @{ op = $Operation; path = $Path; force = [bool]$Force }
+            $request = @{ op = $Operation; path = $Path; force = [bool]$Force }
+            if ($InvalidateInventory) { $request.invalidate_inventory = $InvalidateInventory }
+            $json = ConvertTo-Json -Compress -InputObject $request
             $bytes = [Text.Encoding]::UTF8.GetBytes($json)
             if ($bytes.Length -gt 65536) { throw 'cart daemon request is too large' }
             $frame = [byte[]]::new($bytes.Length + 4)
@@ -184,13 +187,15 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
     }
 
     function global:Update-CartJavaEnvironment {
-        param([switch]$StartDaemon, [switch]$Refresh)
+        param([switch]$StartDaemon, [switch]$Refresh, [string]$UpdatedProject)
         $state = $global:CartJavaSession
         $budget = $null
         try {
             if ($state.PipeName -and $StartDaemon) {
                 $budget = [Threading.CancellationTokenSource]::new(500)
-                $state.Installed = Invoke-CartDaemonRequest inventory $env:CART_INSTALL_ROOT $budget.Token -StartDaemon -Force:$Refresh
+                if (-not $UpdatedProject) {
+                    $state.Installed = Invoke-CartDaemonRequest inventory $env:CART_INSTALL_ROOT $budget.Token -StartDaemon -Force:$Refresh
+                }
             }
             if ($PWD.Provider.Name -eq 'FileSystem') {
                 $directory = [IO.DirectoryInfo]::new($PWD.ProviderPath)
@@ -202,7 +207,12 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
                             $modified = $file.LastWriteTimeUtc
                             $config = if ($state.PipeName) {
                                 if (-not $budget) { $budget = [Threading.CancellationTokenSource]::new(20) }
-                                Invoke-CartDaemonRequest project $file.FullName $budget.Token -Force:$Refresh
+                                if ($file.FullName -eq $UpdatedProject) {
+                                    Invoke-CartDaemonRequest project $file.FullName $budget.Token -StartDaemon -Force `
+                                        -InvalidateInventory $env:CART_INSTALL_ROOT
+                                } else {
+                                    Invoke-CartDaemonRequest project $file.FullName $budget.Token -Force:$Refresh
+                                }
                             } else {
                                 Invoke-CartJavaData @('--read-project', $file.FullName)
                             }
@@ -253,10 +263,20 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
         if ($args.Count -gt 0 -and $args[0] -eq 'use' -and $PWD.Provider.Name -ne 'FileSystem') {
             throw 'Run cart use from a filesystem directory'
         }
-        & $global:CartJavaSession.Exe @args
-        if ($LASTEXITCODE -eq 0 -and $args.Count -gt 0 -and $args[0] -eq 'use') {
-            cart refresh
+        $state = $global:CartJavaSession
+        if ($args.Count -eq 2 -and $args[0] -ceq 'use') {
+            $encoded = & $state.Exe --use-java $args[1]
+            if ($LASTEXITCODE -ne 0) { return }
+            $result = [Text.Encoding]::UTF8.GetString([Convert]::FromHexString($encoded)) |
+                ConvertFrom-Json -AsHashtable
+            $state.Installed = $result.installed
+            $project = [IO.Path]::Combine($PWD.ProviderPath, 'cart.toml')
+            $state.Configs.Remove($project)
+            "Using openjdk-$($result.version)"
+            Update-CartJavaEnvironment -StartDaemon -UpdatedProject $project
+            return
         }
+        & $state.Exe @args
     }
 
     $hook = [EventHandler[System.Management.Automation.LocationChangedEventArgs]] {

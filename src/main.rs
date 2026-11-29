@@ -178,6 +178,20 @@ fn read_project(path: &Path) -> Result<Option<String>> {
     Ok(java_version(&doc)?.map(str::to_owned))
 }
 
+fn use_java(request: &str) -> Result<(String, Inventory)> {
+    let installed = discover(&install_root()?)?;
+    let version = select(&installed, request)?;
+    update_project(&env::current_dir()?.join("cart.toml"), &version)?;
+    Ok((version, installed))
+}
+
+fn json_hex(data: &Value) -> Result<String> {
+    Ok(serde_json::to_vec(data)?
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
 fn init(use_daemon: bool) -> Result<()> {
     let installed = if use_daemon {
         None
@@ -186,12 +200,8 @@ fn init(use_daemon: bool) -> Result<()> {
     };
     let executable = env::current_exe()?;
     // Embed data as hex so project paths cannot become PowerShell syntax.
-    let payload = serde_json::to_vec(
-        &json!({"exe": executable, "installed": installed, "daemon": use_daemon}),
-    )?
-    .iter()
-    .map(|byte| format!("{byte:02x}"))
-    .collect::<String>();
+    let payload =
+        json_hex(&json!({"exe": executable, "installed": installed, "daemon": use_daemon}))?;
     print!(
         "{}",
         include_str!("init.ps1").replace("CART_INIT_PAYLOAD", &payload)
@@ -216,9 +226,17 @@ fn run(args: &[String]) -> Result<()> {
             Ok(())
         }
         ["use", request] => {
-            let version = select(&discover(&install_root()?)?, request)?;
-            update_project(&env::current_dir()?.join("cart.toml"), &version)?;
+            let (version, _) = use_java(request)?;
             println!("Using openjdk-{version}");
+            Ok(())
+        }
+        ["--use-java", request] => {
+            let (version, installed) = use_java(request)?;
+            // Keep native stdout ASCII so PowerShell can recover UTF-8 paths on any code page.
+            println!(
+                "{}",
+                json_hex(&json!({"version": version, "installed": installed}))?
+            );
             Ok(())
         }
         ["init", "pwsh"] => init(false),

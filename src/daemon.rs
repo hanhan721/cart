@@ -382,6 +382,16 @@ impl Cache {
                     .file_name()
                     .is_some_and(|name| name.eq_ignore_ascii_case("cart.toml")) =>
             {
+                if let Some(root) = request["invalidate_inventory"].as_str().map(Path::new)
+                    && root.is_absolute()
+                    && let Ok(root) = fs::canonicalize(root)
+                {
+                    // The shell already has the inventory from `use`. Reload lazily for other shells.
+                    self.inventories
+                        .lock()
+                        .map_err(|_| "cart inventory lock failed")?
+                        .remove(&root);
+                }
                 let slot = slot(&self.configs, &key)?;
                 let mut config = slot.lock().map_err(|_| "cart project lock failed")?;
                 for _ in 0..2 {
