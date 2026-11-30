@@ -1,5 +1,5 @@
 if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [version]'7.2') {
-    throw 'cart requires PowerShell 7.2 or later'
+    throw ([Text.Encoding]::UTF8.GetString([byte[]](CART_INIT_HOST_ERROR)))
 }
 
 & {
@@ -17,6 +17,8 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
         $global:CartJavaSession.Exe = $payload.exe
         $global:CartJavaSession.PipeName = $pipeName
         $global:CartJavaSession.Installed = $payload.installed
+        $global:CartJavaSession.Messages = $payload.messages
+        $global:CartJavaSession.Chinese = $payload.chinese
         $global:CartJavaSession.Configs.Clear()
         Update-CartJavaEnvironment -StartDaemon
         return
@@ -26,6 +28,8 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
         Exe = $payload.exe
         PipeName = $pipeName
         Installed = $payload.installed
+        Messages = $payload.messages
+        Chinese = $payload.chinese
         Configs = @{}
         OriginalJavaHome = $env:JAVA_HOME
         OriginalJdkHome = $env:JDK_HOME
@@ -45,7 +49,7 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
         try {
             $stdout = $process.StandardOutput.ReadToEnd()
             $process.WaitForExit()
-            if (-not $stdout) { throw "cart returned no data (exit code $($process.ExitCode))" }
+            if (-not $stdout) { throw ($global:CartJavaSession.Messages.noData -f $process.ExitCode) }
             $result = ConvertFrom-Json -InputObject $stdout -AsHashtable -ErrorAction Stop
             if ($process.ExitCode -ne 0) { throw $result.error }
             return $result
@@ -57,7 +61,7 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
     function global:Read-CartPipeBytes($Pipe, [byte[]]$Bytes, $Token, [int]$Offset, [int]$End) {
         while ($offset -lt $End) {
             $count = $Pipe.ReadAsync($Bytes, $offset, $End - $offset, $Token).GetAwaiter().GetResult()
-            if ($count -eq 0) { throw 'cart daemon closed the pipe' }
+            if ($count -eq 0) { throw $global:CartJavaSession.Messages.pipeClosed }
             $offset += $count
         }
     }
@@ -72,7 +76,7 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
                 CommandLine = '"' + $Executable + '" --serve'
                 ProcessStartupInformation = $startup
             } -OperationTimeoutSec 1 -ErrorAction Stop
-            if ($started.ReturnValue -ne 0) { throw "Could not start cart daemon (WMI code $($started.ReturnValue))" }
+            if ($started.ReturnValue -ne 0) { throw ($global:CartJavaSession.Messages.startFailed -f $started.ReturnValue) }
             return
         }
 
@@ -91,17 +95,18 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
         [Threading.CancellationToken]$Token, [switch]$StartDaemon, [switch]$Force,
         [string]$InvalidateInventory
     ) {
-        if (-not $Path -or -not [IO.Path]::IsPathFullyQualified($Path)) {
-            throw 'Set CART_INSTALL_ROOT to an absolute JDK installation root'
-        }
         $state = $global:CartJavaSession
+        $messages = $state.Messages
+        if (-not $Path -or -not [IO.Path]::IsPathFullyQualified($Path)) {
+            throw $messages.root
+        }
         $options = [IO.Pipes.PipeOptions]::Asynchronous -bor [IO.Pipes.PipeOptions]::CurrentUserOnly
         $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $state.PipeName, [IO.Pipes.PipeDirection]::InOut, $options)
         try {
             $Token.ThrowIfCancellationRequested()
             try { $pipe.Connect(0) }
             catch [TimeoutException] {
-                if (-not $StartDaemon) { throw 'cart daemon is unavailable; run cart refresh' }
+                if (-not $StartDaemon) { throw $messages.unavailable }
                 Start-CartDaemonProcess $state.Exe
                 [void]$pipe.ConnectAsync(500, $Token).GetAwaiter().GetResult()
             }
@@ -109,7 +114,7 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
             if ($InvalidateInventory) { $request.invalidate_inventory = $InvalidateInventory }
             $json = ConvertTo-Json -Compress -InputObject $request
             $bytes = [Text.Encoding]::UTF8.GetBytes($json)
-            if ($bytes.Length -gt 65536) { throw 'cart daemon request is too large' }
+            if ($bytes.Length -gt 65536) { throw $messages.largeRequest }
             $frame = [byte[]]::new($bytes.Length + 4)
             [Array]::Copy([BitConverter]::GetBytes([uint32]$bytes.Length), $frame, 4)
             [Array]::Copy($bytes, 0, $frame, 4, $bytes.Length)
@@ -121,7 +126,7 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
                 $received = 4
             }
             $size = [BitConverter]::ToUInt32($response, 0)
-            if ($size -eq 0 -or $size -gt 65536) { throw 'Invalid cart daemon response size' }
+            if ($size -eq 0 -or $size -gt 65536) { throw $messages.responseSize }
             $end = [int]$size + 4
             if ($received -lt $end) {
                 if ($response.Length -lt $end) { [Array]::Resize([ref]$response, $end) }
@@ -129,18 +134,18 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
             }
             $Token.ThrowIfCancellationRequested()
             $data = ConvertFrom-Json -AsHashtable -InputObject ([Text.Encoding]::UTF8.GetString($response, 4, $size)) -ErrorAction Stop
-            if ($data -isnot [Collections.IDictionary] -or $data.ok -isnot [bool]) { throw 'Invalid cart daemon response' }
-            if (-not $data.ok) { throw "cart daemon: $($data.error)" }
-            if ($data.value -isnot [Collections.IDictionary]) { throw 'Invalid cart daemon result' }
+            if ($data -isnot [Collections.IDictionary] -or $data.ok -isnot [bool]) { throw $messages.response }
+            if (-not $data.ok) { throw ($messages.daemonError -f $data.error) }
+            if ($data.value -isnot [Collections.IDictionary]) { throw $messages.result }
             if ($Operation -eq 'project') {
                 if (-not $data.value.Contains('java') -or ($null -ne $data.value.java -and
                     ($data.value.java -isnot [string] -or $data.value.java -notmatch '^\d+(\.\d+){0,3}$'))) {
-                    throw 'Invalid cart daemon project result'
+                    throw $messages.project
                 }
             } else {
                 foreach ($jdk in $data.value.Values) {
                     if ($jdk -isnot [string] -or -not [IO.Path]::IsPathFullyQualified($jdk)) {
-                        throw 'Invalid cart daemon inventory result'
+                        throw $messages.inventory
                     }
                 }
             }
@@ -226,7 +231,7 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
                                 $state.Installed = Invoke-CartDaemonRequest inventory $env:CART_INSTALL_ROOT $budget.Token
                                 $jdk = $state.Installed[$entry.Java]
                             }
-                            if (-not $jdk) { throw "OpenJDK $($entry.Java) is unavailable. Check cart list and run cart refresh." }
+                            if (-not $jdk) { throw ($state.Messages.missingJdk -f $entry.Java) }
                             Set-CartJavaHome $jdk
                             return
                         }
@@ -240,7 +245,9 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
         } catch {
             Set-CartJavaHome
             $message = if ($budget -and $budget.IsCancellationRequested) {
-                'daemon request timed out; run cart refresh'
+                $state.Messages.timeout
+            } elseif ($state.Chinese -and $_.TargetObject -isnot [string]) {
+                $state.Messages.operationFailed -f ('0x{0:X8}' -f $_.Exception.HResult)
             } else { $_.Exception.Message }
             Write-Warning "cart: $message" -WarningAction Continue
         } finally {
@@ -261,7 +268,7 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
             return
         }
         if ($args.Count -gt 0 -and $args[0] -eq 'use' -and $PWD.Provider.Name -ne 'FileSystem') {
-            throw 'Run cart use from a filesystem directory'
+            throw $global:CartJavaSession.Messages.filesystem
         }
         $state = $global:CartJavaSession
         if ($args.Count -eq 2 -and $args[0] -ceq 'use') {
@@ -272,7 +279,7 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
             $state.Installed = $result.installed
             $project = [IO.Path]::Combine($PWD.ProviderPath, 'cart.toml')
             $state.Configs.Remove($project)
-            "Using openjdk-$($result.version)"
+            $result.message
             Update-CartJavaEnvironment -StartDaemon -UpdatedProject $project
             return
         }

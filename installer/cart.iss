@@ -40,7 +40,7 @@ chinesesimplified.PowerShellDescription=选择打开终端时如何激活 cart�
 english.PowerShellDescription=Choose how cart is activated when you open a terminal.
 chinesesimplified.EnablePowerShell=在 PowerShell 7 中启用自动切换
 english.EnablePowerShell=Enable automatic switching in PowerShell 7
-chinesesimplified.EnableDaemon=启用后台加速（首次打开 Cart PowerShell 时启动）
+chinesesimplified.EnableDaemon=启用后台加速（首次激活 Cart 时启动）
 english.EnableDaemon=Use a background cache (starts when Cart first activates)
 chinesesimplified.PowerShellDetected=检测到 PowerShell %1。
 english.PowerShellDetected=Detected PowerShell %1.
@@ -112,11 +112,16 @@ chinesesimplified.CannotConfigureDaemon=无法配置 Cart 后台加速。请查�
 english.CannotConfigureDaemon=Could not configure the Cart background cache. See the setup log.
 chinesesimplified.CannotStopDaemon=无法停止此安装的 Cart 后台。请结束该后台进程后重试。
 english.CannotStopDaemon=Could not stop this installation's Cart background process. Close it, then try again.
-
 chinesesimplified.StoppingDaemon=正在停止此安装的 Cart 后台进程…
 english.StoppingDaemon=Stopping this installation's Cart background process…
 chinesesimplified.DaemonStopTimeout=等待此安装的 Cart 后台进程退出超时。请结束该进程后重试。
 english.DaemonStopTimeout=Timed out waiting for this installation's Cart background process. Close it, then try again.
+chinesesimplified.PowerShellProbeLog=PowerShell 检测结果：%1 %2 %3
+english.PowerShellProbeLog=PowerShell probe: %1 %2 %3
+chinesesimplified.ProfileRemoveLog=无法移除 Cart 的 PowerShell 启动配置块：%1
+english.ProfileRemoveLog=Could not remove the cart startup block from %1
+chinesesimplified.TempLogRecordFailed=无法记录供卸载时清理的临时安装日志。
+english.TempLogRecordFailed=Could not record the temporary setup log for uninstall.
 
 [Files]
 Source: "{#SetupHelper}"; Flags: dontcopy
@@ -133,6 +138,7 @@ Root: HKCU; Subkey: "Software\cart-cli\Setup"; Flags: uninsdeletekey
 
 [UninstallDelete]
 Type: files; Name: "{app}\setup\cart-daemon-init.ps1"
+Type: files; Name: "{app}\setup\cart-language"
 
 [Code]
 const
@@ -162,6 +168,14 @@ var
   CleanPath, CleanRoot, CleanLogs: Boolean;
   DaemonStopTimedOut: Boolean;
 
+function SetupLocale: String;
+begin
+  if ActiveLanguage = 'chinesesimplified' then
+    Result := 'zh-CN'
+  else
+    Result := 'en';
+end;
+
 procedure RecordTemporarySetupLog;
 var
   LogFile: String;
@@ -177,7 +191,7 @@ begin
 
   Log(TemporaryLogMarker);
   if not RegWriteStringValue(HKCU, TemporaryLogsKey, LogFile, '') then
-    Log('Could not record the temporary setup log for uninstall.');
+    Log(CustomMessage('TempLogRecordFailed'));
 end;
 
 procedure RemoveTemporarySetupLogs;
@@ -481,7 +495,7 @@ begin
     RegDeleteValue(HKCU, StateKey, 'ProfileCode');
     RegDeleteValue(HKCU, StateKey, 'ProfileCreated');
   end else
-    Log('Could not remove the cart startup block from ' + Path);
+    Log(FmtMessage(CustomMessage('ProfileRemoveLog'), [Path]));
 end;
 
 procedure ConfigureProfile;
@@ -546,6 +560,16 @@ begin
   SaveNumber('DaemonRequested', Ord(EnableDaemon.Checked));
 end;
 
+procedure SaveLanguage;
+var
+  Status: Integer;
+begin
+  if not ExecAndLogOutput(ExpandConstant('{app}\setup\cart-setup-helper.exe'),
+    'set-language "' + ExpandConstant('{app}\setup\cart-language') + '" ' + SetupLocale,
+    '', SW_HIDE, ewWaitUntilTerminated, Status, nil) or (Status <> 0) then
+    RaiseException(CustomMessage('CannotSaveSettings'));
+end;
+
 procedure DaemonStopOutput(const Line: String; const Error, FirstLine: Boolean);
 begin
   if not Error and (Line = 'cart-daemon-stopping') then begin
@@ -584,7 +608,7 @@ begin
     Controller := ExpandConstant('{tmp}\cart-daemon-stop.exe');
     if not FileExists(Controller) then
       ExtractTemporaryFile('cart-daemon-stop.exe');
-    Args := '--stop-installed-daemon "' + Exe + '"';
+    Args := '--stop-installed-daemon "' + Exe + '" ' + SetupLocale;
   end;
   Result := ExecAndLogOutput(Controller, Args, '', SW_HIDE, ewWaitUntilTerminated, Status, @DaemonStopOutput) and
     (Status = 0);
@@ -598,7 +622,7 @@ begin
   ExtractTemporaryFile('cart-setup-helper.exe');
   Helper := ExpandConstant('{tmp}\cart-setup-helper.exe');
   Ini := ExpandConstant('{tmp}\pwsh.ini');
-  if Exec(Helper, 'probe "' + Ini + '"', '', SW_HIDE, ewWaitUntilTerminated, Status) and (Status = 0) then begin
+  if Exec(Helper, 'probe "' + Ini + '" ' + SetupLocale, '', SW_HIDE, ewWaitUntilTerminated, Status) and (Status = 0) then begin
     ProbeExe := GetIniString(PowerShellSection, 'Executable', '', Ini);
     ProbeVersion := GetIniString(PowerShellSection, 'Version', '', Ini);
     ProbeProfile := GetIniString(PowerShellSection, 'Profile', '', Ini);
@@ -606,7 +630,7 @@ begin
     ProbeLanguage := GetIniString(PowerShellSection, 'Language', '', Ini);
     HasPowerShell := GetIniString(PowerShellSection, 'Supported', '0', Ini) = '1';
   end;
-  Log('PowerShell probe: ' + ProbeVersion + ' ' + ProbeLanguage + ' ' + ProbePolicy);
+  Log(FmtMessage(CustomMessage('PowerShellProbeLog'), [ProbeVersion, ProbeLanguage, ProbePolicy]));
 end;
 
 procedure CopyCommand(Sender: TObject);
@@ -795,6 +819,7 @@ begin
   SaveText('JavaShimHash', GetSHA256OfFile(ExpandConstant('{app}\java.exe')));
   SaveText('DataDir', DataRoot);
   SaveNumber('IntegrationRequested', Ord(EnableProfile.Checked));
+  SaveLanguage;
   ConfigureDaemon;
   ConfigureProfile;
 

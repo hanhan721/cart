@@ -145,3 +145,32 @@ fn java_exec_reports_usage_configuration_and_launch_errors() {
         &["21.0.9", "cart.toml", "is not installed", "cart list"],
     );
 }
+
+#[test]
+fn java_exec_localizes_errors_in_a_chinese_installation() {
+    let fixture = Fixture::new();
+    let setup = fixture.shims.join("setup");
+    fs::create_dir(&setup).unwrap();
+    fs::write(setup.join("cart-language"), "zh-CN").unwrap();
+    let cart = fixture.shims.join("cart.exe");
+    fs::copy(CART, &cart).unwrap();
+
+    fs::write(fixture.project.join("cart.toml"), "[invalid").unwrap();
+    let output = fixture
+        .command(&cart)
+        .args(["exec", "--", "java"])
+        .output()
+        .unwrap();
+    assert_error(output, &["无法解析", "cart.toml", "第 1 行", "TOML 语法"]);
+
+    fs::remove_file(fixture.project.join("cart.toml")).unwrap();
+    let output = fixture
+        .command(&cart)
+        .args(["exec", "--", "missing-executable.exe"])
+        .output()
+        .unwrap();
+    assert_error(
+        output,
+        &["无法启动", "missing-executable.exe", "找不到指定的文件、目录或程序"],
+    );
+}

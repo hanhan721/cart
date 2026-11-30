@@ -58,7 +58,7 @@ function Assert-UserSetting($Name, $Value, $Kind) {
     }
 }
 
-function Invoke-Installer([string]$Name, [string]$Installer = $Setup, [switch]$TemporaryLog, [switch]$ShimConflict, [string]$DaemonOption) {
+function Invoke-Installer([string]$Name, [string]$Installer = $Setup, [switch]$TemporaryLog, [switch]$ShimConflict, [string]$DaemonOption, [string]$Language = 'english') {
     $log = Join-Path $work "$Name.log"
     $logging = "/LOG=`"$log`""
     if ($TemporaryLog) {
@@ -66,7 +66,7 @@ function Invoke-Installer([string]$Name, [string]$Installer = $Setup, [switch]$T
         $existingLogs = @(Get-ChildItem -LiteralPath $temp -Filter 'Setup Log *.txt' -File).FullName
         $logging = '/LOG'
     }
-    $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$app`"", $logging)
+    $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LANG=$Language", "/DIR=`"$app`"", $logging)
     if ($DaemonOption -ne '') { $arguments += "/CARTDAEMON=$DaemonOption" }
     $result = Start-Process -FilePath $Installer -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
     if ($ShimConflict) {
@@ -101,6 +101,7 @@ function Invoke-Uninstall([string]$Name) {
     if (Test-Path -LiteralPath (Join-Path $app 'cart.exe')) { throw 'Uninstall left cart.exe installed.' }
     if (Test-Path -LiteralPath $shim) { throw 'Uninstall left the Java shim installed.' }
     if (Test-Path -LiteralPath $loader) { throw 'Uninstall left the Cart activation script installed.' }
+    if (Test-Path -LiteralPath $languageFile) { throw 'Uninstall left the Cart language setting installed.' }
     if (Get-InstalledDaemon) { throw 'Uninstall left the Cart background running.' }
     Assert-UserSetting CART_INSTALL_ROOT $installRootBefore ExpandString
     Assert-UserSetting Path $expectedPath ExpandString
@@ -115,12 +116,17 @@ function Get-InstalledDaemon {
     Get-Process -Name cart -ErrorAction Ignore | Where-Object { $_.Path -eq $cart }
 }
 
-function Assert-InstalledActivation([bool]$Background) {
+function Assert-InstalledActivation([bool]$Background, [switch]$Chinese) {
     $command = 'if ((Get-Command cart).CommandType -ne "Function" -or $null -eq $global:CartJavaSession.Installed) { exit 21 }; '
     $command += if ($Background) {
         'if (-not $global:CartJavaSession.PipeName) { exit 23 }'
     } else {
         'if ($global:CartJavaSession.PipeName) { exit 24 }'
+    }
+    $command += if ($Chinese) {
+        '; if (-not $global:CartJavaSession.Chinese) { exit 25 }'
+    } else {
+        '; if ($global:CartJavaSession.Chinese) { exit 26 }'
     }
     if ($ProbeShell) {
         & $shell -NoLogo -NoProfile -NonInteractive -Command ('. $env:CART_TEST_PROFILE; ' + $command)
@@ -134,6 +140,7 @@ $env:PSExecutionPolicyPreference = 'RemoteSigned'
 $cart = Join-Path $app 'cart.exe'
 $shim = Join-Path $app 'java.exe'
 $loader = Join-Path $app 'setup/cart-daemon-init.ps1'
+$languageFile = Join-Path $app 'setup/cart-language'
 New-Item -ItemType Directory -Path $app | Out-Null
 Set-Content -LiteralPath $shim -NoNewline -Value 'external java file'
 Invoke-Installer shim-conflict -ShimConflict
@@ -145,12 +152,13 @@ if ($PreviousSetup) {
     $env:CART_TEST_PREVIOUS_EXE = $cart
     & $shell -NoLogo -NoProfile -NonInteractive -Command 'Invoke-Expression (& $env:CART_TEST_PREVIOUS_EXE init pwsh --daemon | Out-String); if ($null -eq $global:CartJavaSession.Installed) { exit 27 }'
     if ($LASTEXITCODE -ne 0 -or @(Get-InstalledDaemon).Count -ne 1) { throw 'Could not start a background process from the previous Cart installation.' }
-    $log = Invoke-Installer upgrade
-    if ($log.Content -notmatch "Stopping this installation's Cart background process|正在停止此安装的 Cart 后台进程") { throw 'Upgrade did not report stopping the old daemon.' }
+    $log = Invoke-Installer upgrade -Language chinesesimplified
+    if ($log.Content -notmatch '正在停止此安装的 Cart 后台进程') { throw 'Upgrade did not report stopping the old daemon in Chinese.' }
 } else {
-    $log = Invoke-Installer first-install
+    $log = Invoke-Installer first-install -Language chinesesimplified
 }
-if ($log.Content -notmatch 'PowerShell probe: 7\.[0-9.]+ FullLanguage RemoteSigned') { throw 'Supported PowerShell was not detected.' }
+if ($log.Content -notmatch 'PowerShell 检测结果：7\.[0-9.]+ FullLanguage RemoteSigned') { throw 'Supported PowerShell was not reported in Chinese.' }
+if ((Get-Content -Raw -LiteralPath $languageFile) -cne 'zh-CN') { throw 'Setup did not save the Chinese language choice.' }
 if ((Get-FileHash -LiteralPath $shim).Hash -ne (Get-FileHash -LiteralPath $cart).Hash) { throw 'Setup installed the wrong Java shim.' }
 if (!(Test-Path -LiteralPath (Join-Path $data 'java'))) { throw 'Setup did not create the java directory.' }
 & $cart list
@@ -165,10 +173,10 @@ $env:Path = "$app;$env:Path"
 if (!(Test-Path -LiteralPath $loader) -or (Get-InstalledDaemon)) {
     throw 'Default setup must save a shared-cache loader without starting the daemon.'
 }
-Assert-InstalledActivation $true
+Assert-InstalledActivation $true -Chinese
 $firstDaemon = @(Get-InstalledDaemon)
 if ($firstDaemon.Count -ne 1) { throw 'The first shell did not leave exactly one background process.' }
-Assert-InstalledActivation $true
+Assert-InstalledActivation $true -Chinese
 if ((Get-InstalledDaemon).Id -ne $firstDaemon[0].Id) { throw 'The next shell did not reuse the same Cart daemon.' }
 & $env:ComSpec /d /c "where cart.exe && cart list"
 if ($LASTEXITCODE -ne 0) { throw 'CMD could not find and run the installed CLI.' }
@@ -178,26 +186,39 @@ if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell 5.1 could not run the insta
 
 $project = (New-Item -ItemType Directory -Path (Join-Path $work 'shim project')).FullName
 $originalProcessPath = $env:Path
+$originalOutputEncoding = [Console]::OutputEncoding
 Push-Location -LiteralPath $project
 try {
+    [Console]::OutputEncoding = [Text.Encoding]::UTF8
     $env:Path = "$app;$env:SystemRoot\System32;$env:SystemRoot"
     $env:CART_INSTALL_ROOT = $JdkFixtures
     $missing = & $env:ComSpec /d /c 'java --version' 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 1 -or $missing -notmatch 'cart use java@25') { throw "CMD did not get the Cart shim hint: $missing" }
-    & $cart use java@25
-    if ($LASTEXITCODE -ne 0) { throw 'Could not configure the shim test project.' }
+    if ($LASTEXITCODE -ne 1 -or $missing -notmatch '当前目录及其父目录均未配置 Java 版本。') { throw "CMD did not get the Chinese Cart shim hint: $missing" }
+    $selection = & $cart use java@25 | Out-String
+    if ($LASTEXITCODE -ne 0 -or $selection -notmatch '已将当前项目的 Java 版本设为 OpenJDK 25\.') { throw "CLI selection was not reported in Chinese: $selection" }
+    $env:CART_TEST_LOADER = $loader
+    $selection = & $shell -NoProfile -NonInteractive -Command '. $env:CART_TEST_LOADER; cart use java@25' | Out-String
+    if ($LASTEXITCODE -ne 0 -or $selection -notmatch '已将当前项目的 Java 版本设为 OpenJDK 25\.') { throw "PowerShell selection was not reported in Chinese: $selection" }
+    $env:CART_TEST_BAD_PROJECT = (New-Item -ItemType Directory -Path (Join-Path $work 'invalid project')).FullName
+    Set-Content -LiteralPath (Join-Path $env:CART_TEST_BAD_PROJECT 'cart.toml') -Value '[invalid'
+    $warning = & $shell -NoProfile -NonInteractive -Command 'Set-Location -LiteralPath $env:CART_TEST_BAD_PROJECT; . $env:CART_TEST_LOADER' 3>&1 | Out-String
+    if ($LASTEXITCODE -ne 0 -or $warning -notmatch '无法解析.*cart\.toml.*请检查第 1 行') { throw "PowerShell warning was not reported in Chinese: $warning" }
     $version = & $env:ComSpec /d /c 'where java.exe && java --version' | Out-String
     if ($LASTEXITCODE -ne 0 -or $version -notmatch '(?m)^openjdk 25\.') { throw "CMD did not launch the selected Java: $version" }
     $version = & $shell -NoProfile -NonInteractive -Command 'java --version; exit $LASTEXITCODE' | Out-String
     if ($LASTEXITCODE -ne 0 -or $version -notmatch '(?m)^openjdk 25\.') { throw "PowerShell did not launch the selected Java: $version" }
 } finally {
     Pop-Location
+    [Console]::OutputEncoding = $originalOutputEncoding
     $env:Path = $originalProcessPath
     $env:CART_INSTALL_ROOT = $data
 }
 
 Invoke-Installer disable-daemon -DaemonOption '0' | Out-Null
 if ((Test-Path -LiteralPath $loader) -or (Get-InstalledDaemon)) { throw 'Disabling the daemon did not stop it and remove the loader.' }
+if ((Get-Content -Raw -LiteralPath $languageFile) -cne 'en') { throw 'Setup did not save the English language choice on reinstall.' }
+$help = & $cart unknown-command 2>&1 | Out-String
+if ($LASTEXITCODE -ne 1 -or $help -notmatch 'Usage: cart') { throw "Reinstalled Cart did not use English: $help" }
 Assert-InstalledActivation $false
 Invoke-Installer reinstall-disabled | Out-Null
 if (Test-Path -LiteralPath $loader) { throw 'Reinstall did not remember the disabled daemon setting.' }

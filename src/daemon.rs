@@ -1,4 +1,5 @@
-use crate::{Inventory, Result, discover, read_project};
+use crate::messages::choose;
+use crate::{Inventory, Result, discover, display_error, read_project};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -341,7 +342,10 @@ pub fn stop_installed(executable: &Path) -> Result<()> {
         }
         if WaitForSingleObject(query.as_raw_handle(), 2000) != 0 {
             println!("cart-daemon-stop-timeout");
-            return Err("Timed out waiting for the installed Cart background process to stop"
+            return Err(choose(
+                "Timed out waiting for the installed Cart background process to stop",
+                "等待此安装的 Cart 后台进程退出超时。",
+            )
             .into());
         }
     }
@@ -438,7 +442,9 @@ struct Cache {
 }
 
 fn slot<T>(map: &CacheSlots<T>, path: &Path) -> Result<Arc<Mutex<Option<T>>>> {
-    let mut map = map.lock().map_err(|_| "cart cache lock failed")?;
+    let mut map = map
+        .lock()
+        .map_err(|_| choose("cart cache lock failed", "无法访问 Cart 缓存。"))?;
     if map.len() >= MAX_CACHE && !map.contains_key(path) {
         // Avoid replacing slots still in use by other requests.
         map.retain(|_, cached| Arc::strong_count(cached) > 1);
@@ -448,16 +454,25 @@ fn slot<T>(map: &CacheSlots<T>, path: &Path) -> Result<Arc<Mutex<Option<T>>>> {
 
 impl Cache {
     fn request(&self, request: &Value) -> Result<Value> {
-        let path = PathBuf::from(request["path"].as_str().ok_or("Missing path")?);
+        let path = PathBuf::from(
+            request["path"]
+                .as_str()
+                .ok_or(choose("Missing path", "后台请求缺少路径。"))?,
+        );
         if !path.is_absolute() {
-            return Err("Expected an absolute path".into());
+            return Err(choose("Expected an absolute path", "请求路径必须是绝对路径。").into());
         }
         let key = fs::canonicalize(&path)?;
         let force = request["force"].as_bool().unwrap_or(false);
         match request["op"].as_str() {
             Some("inventory") => {
                 let slot = slot(&self.inventories, &key)?;
-                let mut inventory = slot.lock().map_err(|_| "cart inventory lock failed")?;
+                let mut inventory = slot.lock().map_err(|_| {
+                    choose(
+                        "cart inventory lock failed",
+                        "无法访问 Cart 后台的 JDK 清单缓存。",
+                    )
+                })?;
                 if force || inventory.is_none() {
                     *inventory = Some(discover(&path)?);
                 }
@@ -475,11 +490,21 @@ impl Cache {
                     // The shell already has the inventory from `use`. Reload lazily for other shells.
                     self.inventories
                         .lock()
-                        .map_err(|_| "cart inventory lock failed")?
+                        .map_err(|_| {
+                            choose(
+                                "cart inventory lock failed",
+                                "无法访问 Cart 后台的 JDK 清单缓存。",
+                            )
+                        })?
                         .remove(&root);
                 }
                 let slot = slot(&self.configs, &key)?;
-                let mut config = slot.lock().map_err(|_| "cart project lock failed")?;
+                let mut config = slot.lock().map_err(|_| {
+                    choose(
+                        "cart project lock failed",
+                        "无法访问 Cart 后台的项目配置缓存。",
+                    )
+                })?;
                 for _ in 0..2 {
                     let modified = fs::metadata(&path)?.modified()?;
                     if let Some((cached, java)) = config.as_ref() {
@@ -495,9 +520,13 @@ impl Cache {
                         return Ok(value);
                     }
                 }
-                Err("cart.toml changed while reading; retry cart refresh".into())
+                Err(choose(
+                    "cart.toml changed while reading; retry cart refresh",
+                    "读取期间 cart.toml 发生了变化。请运行 `cart refresh` 重试。",
+                )
+                .into())
             }
-            _ => Err("Unknown cart daemon request".into()),
+            _ => Err(choose("Unknown cart daemon request", "无法识别此后台请求。").into()),
         }
     }
 }
@@ -508,18 +537,22 @@ fn handle_request(pipe: &OwnedHandle, cache: &Cache) -> Result<()> {
     read_exact(pipe, &mut header, deadline)?;
     let size = u32::from_le_bytes(header) as usize;
     if size == 0 || size > MAX_FRAME {
-        return Err("Invalid cart request size".into());
+        return Err(choose("Invalid cart request size", "Cart 后台的请求大小无效。").into());
     }
     let mut bytes = vec![0; size];
     read_exact(pipe, &mut bytes, deadline)?;
     let request = serde_json::from_slice(&bytes)?;
     let value = match cache.request(&request) {
         Ok(value) => json!({"ok": true, "value": value}),
-        Err(error) => json!({"ok": false, "error": error.to_string()}),
+        Err(error) => json!({"ok": false, "error": display_error(error.as_ref())}),
     };
     let payload = serde_json::to_vec(&value)?;
     if payload.len() > MAX_FRAME {
-        return Err("Cart response is too large".into());
+        return Err(choose(
+            "Cart response is too large",
+            "Cart 后台的响应超出大小限制。",
+        )
+        .into());
     }
     let mut frame = Vec::with_capacity(payload.len() + 4);
     frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());

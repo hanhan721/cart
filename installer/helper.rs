@@ -8,6 +8,10 @@ use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "../src/messages.rs"]
+mod messages;
+use messages::{choose, io_error};
+
 const START: &str = "# >>> cart setup >>>";
 const END: &str = "# <<< cart setup <<<";
 const PROBE: &str = "$PSVersionTable.PSVersion.ToString(); \
@@ -153,7 +157,15 @@ impl Encoding {
             [0xef, 0xbb, 0xbf, rest @ ..] => (Self::Utf8Bom, rest),
             _ => (Self::Utf8, bytes),
         };
-        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Unknown profile encoding");
+        let invalid = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                choose(
+                    "Unknown profile encoding",
+                    "无法识别 PowerShell 配置文件的编码。",
+                ),
+            )
+        };
         let decoded = match encoding {
             Self::Utf8 | Self::Utf8Bom => {
                 String::from_utf8(text.to_vec()).map_err(|_| invalid())?
@@ -203,7 +215,10 @@ fn update_profile(
 ) -> io::Result<()> {
     let original = match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
-            return Err(io::Error::other("The PowerShell profile is a symbolic link"));
+            return Err(io::Error::other(choose(
+                "The PowerShell profile is a symbolic link",
+                "PowerShell 配置文件是符号链接。",
+            )));
         }
         Ok(_) => Some(fs::read(path)?),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -214,7 +229,10 @@ fn update_profile(
         .lines()
         .any(|line| line.starts_with("# SIG # Begin signature block"))
     {
-        return Err(io::Error::other("The PowerShell profile is signed"));
+        return Err(io::Error::other(choose(
+            "The PowerShell profile is signed",
+            "PowerShell 配置文件带有数字签名。",
+        )));
     }
     // Include the separator in the managed block so removal restores the preceding text exactly.
     let block = |command: &str, newline| {
@@ -239,7 +257,10 @@ fn update_profile(
         if let Some((old, newline)) = previous_block {
             text = text.replacen(&old, &block(command, newline), 1);
         } else if text.lines().any(|line| line == START || line == END) {
-            return Err(io::Error::other("The existing cart profile block has been edited"));
+            return Err(io::Error::other(choose(
+                "The existing cart profile block has been edited",
+                "PowerShell 配置文件中由 Cart 管理的配置块已被编辑。",
+            )));
         } else if install {
             let newline = text.find('\n').map_or("\r\n", |at| {
                 if text[..at].ends_with('\r') {
@@ -256,13 +277,19 @@ fn update_profile(
 
     if created && text.is_empty() {
         if Some(fs::read(path)?) != original {
-            return Err(io::Error::other("The PowerShell profile changed during setup"));
+            return Err(io::Error::other(choose(
+                "The PowerShell profile changed during setup",
+                "PowerShell 配置文件在安装期间发生了变化。",
+            )));
         }
         return fs::remove_file(path);
     }
 
     let parent = path.parent().ok_or_else(|| {
-        io::Error::other("Invalid profile path")
+        io::Error::other(choose(
+            "Invalid profile path",
+            "PowerShell 配置文件的路径无效。",
+        ))
     })?;
     fs::create_dir_all(parent)?;
     let temporary = path.with_extension(format!("cart-{}.tmp", std::process::id()));
@@ -277,7 +304,10 @@ fn update_profile(
         (None, Err(error)) if error.kind() == io::ErrorKind::NotFound => {
             fs::rename(&temporary, path)
         }
-        _ => Err(io::Error::other("The PowerShell profile changed during setup")),
+        _ => Err(io::Error::other(choose(
+            "The PowerShell profile changed during setup",
+            "PowerShell 配置文件在安装期间发生了变化。",
+        ))),
     });
     if result.is_err() {
         let _ = fs::remove_file(temporary);
@@ -292,15 +322,22 @@ fn write_daemon_loader(executable: &Path, path: &Path) -> io::Result<()> {
         .output()?;
     if !output.status.success() || output.stdout.is_empty() {
         let detail = String::from_utf8_lossy(&output.stderr);
-        let context = "Could not generate the Cart activation script";
+        let context = choose(
+            "Could not generate the Cart activation script",
+            "无法生成 Cart 激活脚本",
+        );
         return Err(io::Error::other(format!("{context}: {}", detail.trim())));
     }
+    write_replace(path, &output.stdout)
+}
+
+fn write_replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temporary = path.with_extension(format!("cart-{}.tmp", std::process::id()));
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&temporary)?;
-    let written = file.write_all(&output.stdout);
+    let written = file.write_all(bytes);
     drop(file);
     let result = written.and_then(|()| fs::rename(&temporary, path));
     if result.is_err() {
@@ -312,6 +349,15 @@ fn write_daemon_loader(executable: &Path, path: &Path) -> io::Result<()> {
 fn run(args: &[OsString]) -> io::Result<()> {
     match args {
         [action, path] if action == "probe" => write_probe(Path::new(path)),
+        [action, path, locale] if action == "probe" => {
+            messages::set_locale(&locale.to_string_lossy());
+            write_probe(Path::new(path))
+        }
+        [action, path, locale] if action == "set-language" => {
+            let locale = locale.to_string_lossy();
+            messages::set_locale(&locale);
+            write_replace(Path::new(path), locale.as_bytes())
+        }
         [action, exe, path] if action == "daemon-loader" => {
             write_daemon_loader(Path::new(exe), Path::new(path))
         }
@@ -337,7 +383,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
         }
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Unknown setup helper command",
+            choose("Unknown setup helper command", "无法识别此安装辅助命令。"),
         )),
     }
 }
@@ -346,7 +392,7 @@ fn main() -> ExitCode {
     match run(&env::args_os().skip(1).collect::<Vec<_>>()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{error}");
+            eprintln!("{}", io_error(&error));
             ExitCode::FAILURE
         }
     }
