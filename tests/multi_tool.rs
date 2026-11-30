@@ -1,0 +1,185 @@
+#![cfg(windows)]
+
+#[allow(dead_code)]
+mod support;
+
+use std::fs;
+use std::path::Path;
+use std::process::{Output, Stdio};
+use support::{CART, Fixture, configure, install_probe, probe};
+
+fn stdout(output: Output) -> String {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn versioned_executable(exe: &Path, output: &str) {
+    install_probe(exe);
+    fs::write(exe.with_extension("version"), output).unwrap();
+}
+
+#[test]
+fn directory_versions_are_authoritative_and_doctor_reports_the_binary_version() {
+    let fixture = Fixture::new();
+    let java = fixture.tools.join("java/21/bin/java.exe");
+    versioned_executable(&java, "openjdk 25.0.2 2026-01-20");
+    fs::write(
+        java.parent().unwrap().parent().unwrap().join("release"),
+        "JAVA_VERSION=\"25.0.2\"",
+    )
+    .unwrap();
+    versioned_executable(
+        &fixture.tools.join("go/1.24.2/bin/go.exe"),
+        "go version go1.24.2 windows/amd64",
+    );
+    fs::create_dir_all(fixture.tools.join("java/22")).unwrap();
+    versioned_executable(
+        &fixture.tools.join("java/openjdk-23/bin/java.exe"),
+        "openjdk 23",
+    );
+    let list = stdout(
+        fixture
+            .command(CART)
+            .args(["list", "java"])
+            .output()
+            .unwrap(),
+    );
+    let versions: Vec<_> = list
+        .lines()
+        .map(|line| line.split_once('\t').unwrap().0)
+        .collect();
+    assert_eq!(versions, ["java@21", "java@22"]);
+    stdout(
+        fixture
+            .command(CART)
+            .args(["use", "java@21"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        stdout(
+            fixture
+                .command(CART)
+                .args(["exec", "--", "java", "--version"])
+                .output()
+                .unwrap()
+        )
+        .trim(),
+        "openjdk 25.0.2 2026-01-20"
+    );
+    let doctor = fixture.command(CART).arg("doctor").output().unwrap();
+    let report = String::from_utf8(doctor.stdout).unwrap();
+    assert!(!doctor.status.success());
+    assert!(report.contains("Directory version 21, executable version 25.0.2"));
+    assert!(report.contains(&java.display().to_string().replace('/', "\\")));
+    let missing = fixture
+        .command(CART)
+        .args(["doctor", "java@22"])
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("Executable is missing"));
+    let go = stdout(
+        fixture
+            .command(CART)
+            .args(["doctor", "go@1.24.2"])
+            .output()
+            .unwrap(),
+    );
+    assert!(go.contains("Directory version 1.24.2, executable version 1.24.2"));
+}
+
+#[test]
+fn custom_rules_select_versions_and_project_tools_inherit_independently() {
+    let fixture = Fixture::new();
+    let java = fixture.install("21.0.2");
+    fs::write(java.join("bin/java.version"), "openjdk 21.0.2").unwrap();
+    let node = fixture.tools.join("node/22.14.0/node.exe");
+    versioned_executable(&node, "v22.14.0");
+    let older = fixture.tools.join("c++/1.1/bin/c++.exe");
+    let compiler = fixture.tools.join("c++/1.10/bin/c++.exe");
+    versioned_executable(&older, "c++.exe (GCC) 1.1");
+    versioned_executable(&compiler, "c++.exe (GCC) 1.10");
+    fs::write(
+        fixture.tools.join("tools.toml"),
+        "[tools.\"c++\"]\nexe = 'bin\\c++.exe'\nhome_env = ['COMPILER_HOME']\n",
+    )
+    .unwrap();
+    configure(&fixture.project, "21.0.2");
+    let child = fixture.project.join("child");
+    fs::create_dir(&child).unwrap();
+    let mut node_use = fixture
+        .command(CART)
+        .current_dir(&child)
+        .args(["use", "node@22"])
+        .spawn()
+        .unwrap();
+    let mut compiler_use = fixture
+        .command(CART)
+        .current_dir(&child)
+        .args(["use", "c++@1"])
+        .spawn()
+        .unwrap();
+    assert!(node_use.wait().unwrap().success());
+    assert!(compiler_use.wait().unwrap().success());
+    let project = fs::read_to_string(child.join("cart.toml")).unwrap();
+    let parsed: toml_edit::DocumentMut = project.parse().unwrap();
+    assert_eq!(parsed["tools"]["node"]["version"].as_str(), Some("22.14.0"));
+    assert_eq!(parsed["tools"]["c++"]["version"].as_str(), Some("1.10"));
+
+    let output = fixture
+        .command(CART)
+        .current_dir(&child)
+        .args(["exec", "--"])
+        .arg(probe())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(513));
+    let output = String::from_utf8(output.stdout).unwrap();
+    assert!(output.contains(&format!("JAVA_HOME={}", java.display())));
+    let child_path = output
+        .lines()
+        .find_map(|line| line.strip_prefix("PATH="))
+        .unwrap();
+    let child_path: Vec<_> = std::env::split_paths(child_path).collect();
+    assert_eq!(
+        child_path,
+        [
+            compiler.parent().unwrap().to_path_buf(),
+            java.join("bin"),
+            node.parent().unwrap().to_path_buf(),
+            fixture.shims.clone(),
+        ]
+    );
+    assert!(output.contains(&format!(
+        "COMPILER_HOME={}",
+        fixture.tools.join("c++").join("1.10").display()
+    )));
+    assert_eq!(
+        stdout(
+            fixture
+                .command(CART)
+                .current_dir(&child)
+                .args(["exec", "c++@1.1", "--", "c++", "--version"])
+                .output()
+                .unwrap()
+        )
+        .trim(),
+        "c++.exe (GCC) 1.1"
+    );
+    let report = stdout(
+        fixture
+            .command(CART)
+            .current_dir(&child)
+            .arg("doctor")
+            .output()
+            .unwrap(),
+    );
+    assert!(report.contains("Directory version 1.10, executable version 1.10"));
+    assert!(report.contains("Directory version 22.14.0, executable version 22.14.0"));
+}

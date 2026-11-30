@@ -221,9 +221,9 @@ struct PipeAddress {
 }
 
 impl PipeAddress {
-    fn new() -> io::Result<Self> {
+    fn new(version: u32) -> io::Result<Self> {
         let (sid, session) = identity()?;
-        let name = wide(&format!(r"\\.\pipe\cart-v1-{sid}-{session}"));
+        let name = wide(&format!(r"\\.\pipe\cart-v{version}-{sid}-{session}"));
         let mut descriptor = null_mut();
         let sddl = wide(&format!("O:{sid}D:P(A;;GA;;;{sid})"));
         unsafe {
@@ -274,7 +274,14 @@ impl Drop for PipeAddress {
 }
 
 pub fn stop_installed(executable: &Path) -> Result<()> {
-    let address = PipeAddress::new()?;
+    for version in [2, 1] {
+        stop_installed_version(executable, version)?;
+    }
+    Ok(())
+}
+
+fn stop_installed_version(executable: &Path, version: u32) -> Result<()> {
+    let address = PipeAddress::new(version)?;
     let name = OsString::from_wide(&address.name[..address.name.len() - 1]);
     let deadline = Instant::now() + REQUEST_TIMEOUT;
     let pipe = loop {
@@ -437,7 +444,7 @@ type CacheSlots<T> = Mutex<HashMap<PathBuf, Arc<Mutex<Option<T>>>>>;
 
 #[derive(Default)]
 struct Cache {
-    configs: CacheSlots<(SystemTime, Option<String>)>,
+    configs: CacheSlots<(SystemTime, crate::Project)>,
     inventories: CacheSlots<Inventory>,
 }
 
@@ -470,13 +477,14 @@ impl Cache {
                 let mut inventory = slot.lock().map_err(|_| {
                     choose(
                         "cart inventory lock failed",
-                        "无法访问 Cart 后台的 JDK 清单缓存。",
+                        "无法访问 Cart 后台的工具清单缓存。",
                     )
                 })?;
                 if force || inventory.is_none() {
+                    *inventory = None;
                     *inventory = Some(discover(&path)?);
                 }
-                Ok(json!(inventory.as_ref()))
+                Ok(crate::inventory_data(inventory.as_ref().expect("inventory is loaded")))
             }
             Some("project")
                 if path
@@ -493,7 +501,7 @@ impl Cache {
                         .map_err(|_| {
                             choose(
                                 "cart inventory lock failed",
-                                "无法访问 Cart 后台的 JDK 清单缓存。",
+                                "无法访问 Cart 后台的工具清单缓存。",
                             )
                         })?
                         .remove(&root);
@@ -507,16 +515,16 @@ impl Cache {
                 })?;
                 for _ in 0..2 {
                     let modified = fs::metadata(&path)?.modified()?;
-                    if let Some((cached, java)) = config.as_ref() {
+                    if let Some((cached, tools)) = config.as_ref() {
                         if !force && *cached == modified {
-                            return Ok(json!({"java": java, "parsed": false}));
+                            return Ok(json!({"tools": tools, "parsed": false}));
                         }
                     }
-                    let java = read_project(&path);
+                    let tools = read_project(&path);
                     if fs::metadata(&path)?.modified()? == modified {
-                        let java = java?;
-                        let value = json!({"java": java, "parsed": true});
-                        *config = Some((modified, java));
+                        let tools = tools?;
+                        let value = json!({"tools": tools, "parsed": true});
+                        *config = Some((modified, tools));
                         return Ok(value);
                     }
                 }
@@ -598,7 +606,7 @@ mod tests {
         let cache = Cache::default();
         let request = json!({"op":"project", "path":path});
         let initial_time = fs::metadata(&path).unwrap().modified().unwrap();
-        assert_eq!(cache.request(&request).unwrap()["java"], "21.0.2");
+        assert_eq!(cache.request(&request).unwrap()["tools"]["java"], "21.0.2");
         fs::write(
             &path,
             "[tools]\njava = { distribution = 'openjdk', version = '25.0.2' }\n",
@@ -620,14 +628,14 @@ mod tests {
             let b = scope.spawn(work);
             (a.join().unwrap(), b.join().unwrap())
         });
-        assert_eq!(a["java"], "25.0.2");
-        assert_eq!(b["java"], "25.0.2");
+        assert_eq!(a["tools"]["java"], "25.0.2");
+        assert_eq!(b["tools"]["java"], "25.0.2");
         assert_ne!(a["parsed"], b["parsed"]);
     }
 }
 
 pub fn serve() -> Result<()> {
-    let address = PipeAddress::new()?;
+    let address = PipeAddress::new(2)?;
     let mut pipe = match address.listen(true) {
         Ok(pipe) => pipe,
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(()),

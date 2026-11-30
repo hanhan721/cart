@@ -34,14 +34,8 @@ impl Fixture {
     }
 
     pub fn install(&self, version: &str) -> PathBuf {
-        let home = self.tools.join("java").join(format!("openjdk-{version}"));
-        fs::create_dir_all(home.join("bin")).unwrap();
-        fs::write(
-            home.join("release"),
-            format!("JAVA_VERSION=\"{version}\"\n"),
-        )
-        .unwrap();
-        fs::copy(probe(), home.join("bin/java.exe")).unwrap();
+        let home = self.tools.join("java").join(version);
+        install_probe(&home.join("bin/java.exe"));
         home
     }
 
@@ -61,6 +55,11 @@ impl Fixture {
             .env("PATH", &self.shims);
         command
     }
+}
+
+pub fn install_probe(executable: &Path) {
+    fs::create_dir_all(executable.parent().unwrap()).unwrap();
+    fs::copy(probe(), executable).unwrap();
 }
 
 impl Drop for Fixture {

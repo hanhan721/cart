@@ -58,7 +58,7 @@ Write-Project $other '25.0.2'
 
 $versions = & $Cart list | Out-String
 foreach ($version in '21.0.1', '21.0.2', '25.0.2') {
-    if (-not $versions.Contains("openjdk-$version`t")) { throw "Missing OpenJDK $version" }
+    if (-not $versions.Contains("java@$version`t")) { throw "Missing OpenJDK $version" }
 }
 
 $baseline = foreach ($index in 1..200) {
@@ -147,7 +147,7 @@ $changed = foreach ($index in 1..40) {
     Write-Project $project $version
     [IO.File]::SetLastWriteTimeUtc($projectFile, [datetime]'2026-01-01' + [timespan]::FromSeconds($index))
     (Measure-Command { Set-Location -LiteralPath $project }).TotalMilliseconds
-    if ((Split-Path -Leaf $env:JAVA_HOME) -ne "openjdk-$version") { throw 'Changed project config did not apply' }
+    if ((Split-Path -Leaf $env:JAVA_HOME) -ne $version) { throw 'Changed project config did not apply' }
 }
 
 [ordered]@{
@@ -159,3 +159,52 @@ $changed = foreach ($index in 1..40) {
     ConfigChangedP95Ms = Get-P95 $changed
 } | ConvertTo-Json
 if ((Get-P95 $warm) -ge 20) { throw 'Warm cd P95 exceeded 20 ms' }
+
+$multi = Join-Path $work 'multi'
+$nested = Join-Path $multi 'nested'
+$tools = Join-Path $work 'multi-tools'
+$java = Join-Path $tools 'java\21.0.2\bin\java.exe'
+$node = Join-Path $tools 'node\22.14.0\node.exe'
+$compiler = Join-Path $tools 'c++\1.1\bin\c++.exe'
+$compilerAlternate = Join-Path $tools 'c++\1.1\other\c++.exe'
+foreach ($exe in $java, $node, $compiler, $compilerAlternate) {
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $exe))
+    Copy-Item -LiteralPath $Cart -Destination $exe
+}
+[void][IO.Directory]::CreateDirectory($nested)
+Write-Project $multi '21.0.2'
+@'
+[tools]
+node = { version = "22.14.0" }
+"c++" = { version = "1.1" }
+'@ | Set-Content -LiteralPath (Join-Path $nested 'cart.toml')
+$rules = Join-Path $tools 'tools.toml'
+@'
+[tools."c++"]
+exe = 'bin\c++.exe'
+home_env = ["CART_TEST_COMPILER_HOME"]
+'@ | Set-Content -LiteralPath $rules
+$env:CART_TEST_COMPILER_HOME = 'external-compiler'
+Set-Location -LiteralPath $work
+$env:CART_INSTALL_ROOT = $tools
+cart refresh
+Set-Location -LiteralPath $nested
+if ((Get-Command java.exe).Source -ne $java -or (Get-Command node.exe).Source -ne $node -or
+    (Get-Command c++.exe).Source -ne $compiler -or
+    $env:CART_TEST_COMPILER_HOME -ne (Join-Path $tools 'c++\1.1')) {
+    throw 'Parent and child projects did not activate Java, Node.js, and the custom tool together'
+}
+(Get-Content -Raw -LiteralPath $rules).Replace('bin\c++.exe', 'other\c++.exe') | Set-Content -LiteralPath $rules
+cart refresh
+if ((Get-Command c++.exe).Source -ne $compilerAlternate) { throw 'Refresh did not reload the changed tool rule' }
+Remove-Item -LiteralPath $node
+cart refresh
+if ((Get-Command java.exe).Source -ne $java -or (Get-Command c++.exe).Source -ne $compilerAlternate -or
+    $env:Path.Split([IO.Path]::PathSeparator) -contains (Split-Path -Parent $node)) {
+    throw 'A missing Node executable changed the other tools or stayed on PATH'
+}
+Set-Location -LiteralPath $work
+if ($env:Path -cne $originalPath -or $env:JAVA_HOME -ne 'external-java' -or
+    $env:JDK_HOME -ne 'external-jdk' -or $env:CART_TEST_COMPILER_HOME -ne 'external-compiler') {
+    throw 'Leaving a multi-tool project did not restore the session environment'
+}

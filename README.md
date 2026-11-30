@@ -1,10 +1,10 @@
 # cart
 
-cart 在 Windows 的 PowerShell 7.2+ 会话内，按当前项目的配置切换本机 OpenJDK。
+cart 在 Windows 的 PowerShell 7.2+ 会话内，按当前项目的配置切换本机工具版本。内置 Java、Node.js、Go 和 Python 规则，也支持在本机添加其他工具。
 
 ## 安装
 
-运行 `cart-<版本>-windows-x64-setup.exe`，选择程序目录和工具目录。两者默认分别为 `%LOCALAPPDATA%\Programs\cart` 和 `%LOCALAPPDATA%\cart\data`。安装器会将程序目录加入当前用户的 `Path`，并把工具目录设为 `CART_INSTALL_ROOT`。安装后关闭并重新打开 Windows Terminal 或 IDE，再运行 `cart list`。将解压好的 `openjdk-*` JDK 放进工具目录的 `java\` 子目录。
+运行 `cart-<版本>-windows-x64-setup.exe`，选择程序目录和工具目录。两者默认分别为 `%LOCALAPPDATA%\Programs\cart` 和 `%LOCALAPPDATA%\cart\data`。安装器会将程序目录加入当前用户的 `Path`，并把工具目录设为 `CART_INSTALL_ROOT`。安装后关闭并重新打开 Windows Terminal 或 IDE，再运行 `cart list`。
 
 安装器默认勾选 PowerShell 7 自动切换和后台加速。首次在 PowerShell 中激活 Cart 时启动后台，此后同一 Windows 用户和登录会话中的终端共享缓存。可在安装时取消勾选后台加速，继续使用每个终端自己的缓存。重装会保留选择，静默安装可用 `/CARTDAEMON=0` 或 `/CARTDAEMON=1` 覆盖。
 
@@ -18,7 +18,18 @@ cart 在 Windows 的 PowerShell 7.2+ 会话内，按当前项目的配置切换�
 
 ## 使用
 
-将预先解压的 OpenJDK 放在安装根目录的 `java\` 下，每套 JDK 使用 `openjdk-*` 目录名。目录内应有 `release` 和 `bin\java.exe`。将 `cart.exe` 放到 `Path` 后，在需要自动切换的终端运行：
+将解压好的工具放到 `CART_INSTALL_ROOT\<工具>\<版本>`。保留包内的文件布局，版本目录名使用由点分隔的 1 至 4 段数字。
+
+```text
+java\21.0.2\bin\java.exe
+node\22.14.0\node.exe
+go\1.24.2\bin\go.exe
+python\3.13.2\python.exe
+```
+
+升级时，手动将旧的 JDK 目录改为版本号，例如把 `java\openjdk-21.0.2` 改为 `java\21.0.2`。原有 `cart.toml` 中的精确版本号可以继续使用。
+
+将 `cart.exe` 放到 `Path` 后，在需要自动切换的终端运行：
 
 ```powershell
 $env:CART_INSTALL_ROOT = 'D:\tools\cart'
@@ -26,25 +37,44 @@ cart.exe init pwsh | Out-String | Invoke-Expression
 cart list
 Set-Location D:\projects\my-app
 cart use java@21
+cart use node@22
 java -version
 ```
 
-`cart use java@21` 将本机已安装的最高 21 系列补丁写入当前目录的 `cart.toml`。例如：
+`cart list` 列出所有有规则的工具版本，`cart list java` 只列 Java。单段版本号选择该系列的最高已安装版本。多段版本号优先匹配同名目录，再按版本前缀选择最高版本。`cart use` 将选中的精确版本写入当前目录的 `cart.toml`。
 
 ```toml
 [tools]
 java = { distribution = "openjdk", version = "21.0.2" }
+node = { version = "22.14.0" }
 ```
 
-项目可提交此文件。切目录时，子目录继承最近的 Java 配置；文件路径和修改时间都未变时复用解析结果。在原地修改配置、切 Git 分支或增加本机 JDK 后，可执行 `cart refresh` 立即应用。离开已配置的目录时，cart 恢复激活前的 Java 环境变量并移除自己加入的 `Path` 条目。
+项目可提交此文件。切目录时，每个工具分别继承最近的配置。离开已配置的目录时，Cart 恢复接管的环境变量并移除自己加入的 `Path` 条目。在原地修改配置、切 Git 分支或增加本机工具后，可以运行 `cart refresh` 立即应用。
+
+### 自定义工具
+
+在安装根目录创建 `tools.toml`。下面这条规则适用于 `c++\1.1\bin\c++.exe`。
+
+```toml
+[tools."c++"]
+exe = 'bin\c++.exe'
+version_args = ["--version"]
+```
+
+同一工具的所有版本共用一条规则。`exe` 相对于各自的版本根目录，其所在目录会加入 `Path`。`version_args` 可省略，默认使用 `["--version"]`。可选的 `home_env` 是环境变量名列表，启用工具时将这些变量设为版本根目录。自定义同名规则会整条覆盖内置规则。编辑规则后运行 `cart refresh`。
+
+### 核对实际版本
+
+`cart doctor` 核对当前项目选中的工具。也可以运行 `cart doctor java@21.0.2` 检查精确指定的安装。诊断运行规则指定的可执行文件，并对比程序报告的版本与目录名。例如，把 Java 25 放进 `java\21` 后，`cart list java` 会显示 `java@21`，诊断会报告版本不一致。
 
 ## 一次性运行命令
 
-`cart exec` 为一次命令及其子进程设置 Java 环境。省略版本时使用当前目录或父目录的项目配置。整条目录链都没有 Java 配置时，命令继承调用者的环境。显式指定 `java@25` 时，会使用已安装的最高 25 系列补丁版本。
+`cart exec` 为一次命令及其子进程设置工具环境。省略版本时使用项目选中的全部工具。整条目录链都没有工具配置时，命令继承调用者的环境。显式指定 `java@25` 时，只应用已安装的最高 25 系列 Java 版本。
 
 ```powershell
 cart exec -- java --version
 cart exec java@25 -- java --version
+cart exec node@22 -- node --version
 cart exec -- .\mvnw.cmd clean
 ```
 
@@ -69,7 +99,7 @@ $env:CART_INSTALL_ROOT = 'D:\tools\cart'
 
 后台通过命名管道服务同一登录会话，关闭终端后继续运行。通过安装器升级、关闭后台加速或卸载时，安装器会停止当前登录会话内属于该安装的后台。手动移动程序时，可以先结束旧后台，再重新生成激活脚本。
 
-每次 `cd` 先检查当前会话的配置缓存。缓存未命中时，等后台回复的总预算为 20 ms，激活和 `cart refresh` 的预算为 500 ms。安装器配置的首次激活若无法从后台获取 JDK 清单，会用当前终端自己的缓存。已连接的后台超时或不可用时，Cart 提示本次注入未完成并恢复原 Java 环境，目录切换仍成功。执行 `cart refresh` 可以刷新当前项目。
+每次 `cd` 先检查当前会话的配置缓存。缓存未命中时，等后台回复的总预算为 20 ms，激活和 `cart refresh` 的预算为 500 ms。安装器配置的首次激活若无法从后台获取工具清单，会用当前终端自己的缓存。已连接的后台超时或不可用时，Cart 提示本次注入未完成并恢复原环境，目录切换仍成功。执行 `cart refresh` 可以刷新当前项目、工具规则和安装清单。
 
 ## 构建和验证
 
@@ -90,4 +120,4 @@ pwsh -NoProfile -File tests/pwsh.ps1 -Cart target/release/cart.exe -InstallRoot 
 pwsh -NoProfile -File tests/daemon.ps1 -Cart target/release/cart.exe -InstallRoot target/cart-fixtures
 ```
 
-端到端测试使用复制到 `target/cart-fixtures/java` 的 OpenJDK 21.0.1、21.0.2 和 25.0.2。运行后台测试前，请使用没有其他 cart 后台运行的 Windows 登录会话。后台测试支持 `-Measure` 来记录激活、目录切换和内存数据。若要限制测试使用某个 E 核，可传入本机对应的 `-AffinityMask`。
+端到端测试使用 `target/cart-fixtures/java/21.0.1`、`target/cart-fixtures/java/21.0.2` 和 `target/cart-fixtures/java/25.0.2` 中的 OpenJDK。运行后台测试前，请使用没有其他 cart 后台运行的 Windows 登录会话。后台测试支持 `-Measure` 来记录激活、目录切换和内存数据。若要限制测试使用某个 E 核，可传入本机对应的 `-AffinityMask`。

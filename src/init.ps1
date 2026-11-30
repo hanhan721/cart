@@ -9,18 +9,21 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
         $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
         try {
             $session = [Diagnostics.Process]::GetCurrentProcess()
-            try { "cart-v1-$($identity.User.Value)-$($session.SessionId)" }
+            try { "cart-v2-$($identity.User.Value)-$($session.SessionId)" }
             finally { $session.Dispose() }
         } finally { $identity.Dispose() }
     }
     if (Get-Variable -Name CartJavaSession -Scope Global -ErrorAction Ignore) {
+        if (-not $global:CartJavaSession.ContainsKey('ActiveEnv')) {
+            throw $payload.messages.reopen
+        }
         $global:CartJavaSession.Exe = $payload.exe
         $global:CartJavaSession.PipeName = $pipeName
         $global:CartJavaSession.Installed = $payload.installed
         $global:CartJavaSession.Messages = $payload.messages
         $global:CartJavaSession.Chinese = $payload.chinese
         $global:CartJavaSession.Configs.Clear()
-        Update-CartJavaEnvironment -StartDaemon
+        Update-CartEnvironment -StartDaemon
         return
     }
 
@@ -31,14 +34,14 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
         Messages = $payload.messages
         Chinese = $payload.chinese
         Configs = @{}
-        OriginalJavaHome = $env:JAVA_HOME
-        OriginalJdkHome = $env:JDK_HOME
-        ActiveJdk = $null
-        AddedBin = $null
+        OriginalEnv = @{}
+        ActiveEnv = @{}
+        ActivePathKey = ''
+        AddedPaths = [string[]]@()
         PathWasUnset = $false
     }
 
-    function global:Invoke-CartJavaData([string[]]$Arguments) {
+    function global:Invoke-CartData([string[]]$Arguments) {
         $start = [Diagnostics.ProcessStartInfo]::new($global:CartJavaSession.Exe)
         $start.UseShellExecute = $false
         $start.CreateNoWindow = $true
@@ -138,14 +141,27 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
             if (-not $data.ok) { throw ($messages.daemonError -f $data.error) }
             if ($data.value -isnot [Collections.IDictionary]) { throw $messages.result }
             if ($Operation -eq 'project') {
-                if (-not $data.value.Contains('java') -or ($null -ne $data.value.java -and
-                    ($data.value.java -isnot [string] -or $data.value.java -notmatch '^\d+(\.\d+){0,3}$'))) {
-                    throw $messages.project
+                if ($data.value.tools -isnot [Collections.IDictionary]) { throw $messages.project }
+                foreach ($version in $data.value.tools.get_Values()) {
+                    if ($null -ne $version -and ($version -isnot [string] -or $version -notmatch '^\d+(\.\d+){0,3}$')) {
+                        throw $messages.project
+                    }
                 }
             } else {
-                foreach ($jdk in $data.value.Values) {
-                    if ($jdk -isnot [string] -or -not [IO.Path]::IsPathFullyQualified($jdk)) {
-                        throw $messages.inventory
+                foreach ($versions in $data.value.get_Values()) {
+                    if ($versions -isnot [Collections.IDictionary]) { throw $messages.inventory }
+                    foreach ($entry in $versions.get_Values()) {
+                        if ($entry -isnot [Collections.IDictionary] -or
+                            $entry.home -isnot [string] -or -not [IO.Path]::IsPathFullyQualified($entry.home) -or
+                            $entry.exe -isnot [string] -or -not [IO.Path]::IsPathFullyQualified($entry.exe) -or
+                            $entry.home_env -isnot [array]) {
+                            throw $messages.inventory
+                        }
+                        foreach ($name in $entry.home_env) {
+                            if ($name -isnot [string] -or -not $name -or $name -eq 'PATH' -or $name.Contains('=')) {
+                                throw $messages.inventory
+                            }
+                        }
                     }
                 }
             }
@@ -155,43 +171,53 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
         }
     }
 
-    function global:Set-CartJavaHome([string]$Jdk) {
+    function global:Set-CartEnvironment([string[]]$Paths = @(), [hashtable]$Variables = @{}) {
         $state = $global:CartJavaSession
-        if ([string]$state.ActiveJdk -eq $Jdk) { return }
-
-        if ($state.AddedBin -and $null -ne $env:Path) {
+        $pathKey = $Paths -join [char]0
+        if ($state.ActivePathKey -cne $pathKey) {
             $entries = [Collections.Generic.List[string]]::new()
-            $entries.AddRange($env:Path.Split([IO.Path]::PathSeparator))
-            for ($index = 0; $index -lt $entries.Count; $index++) {
-                if ($entries[$index] -ceq $state.AddedBin) {
-                    $entries.RemoveAt($index)
-                    break
-                }
+            if ($null -ne $env:Path) {
+                $entries.AddRange($env:Path.Split([IO.Path]::PathSeparator))
             }
-            $env:Path = if ($entries.Count -gt 0 -or -not $state.PathWasUnset) {
+            foreach ($owned in $state.AddedPaths) {
+                # Remove one occurrence, preserving paths already present before activation.
+                [void]$entries.Remove($owned)
+            }
+            $pathWasUnset = $null -eq $env:Path -or
+                ($state.AddedPaths.Count -gt 0 -and $state.PathWasUnset -and $entries.Count -eq 0)
+            $state.AddedPaths = [string[]]@()
+            $existingPrefix = $entries.Count -ge $Paths.Count
+            for ($i = 0; $existingPrefix -and $i -lt $Paths.Count; $i++) {
+                $existingPrefix = $entries[$i] -eq $Paths[$i]
+            }
+            if (-not $existingPrefix) {
+                $entries.InsertRange(0, $Paths)
+                $state.AddedPaths = $Paths
+            }
+            $state.ActivePathKey = $pathKey
+            $state.PathWasUnset = $pathWasUnset
+            $env:Path = if ($entries.Count -gt 0 -or -not $pathWasUnset) {
                 $entries -join [IO.Path]::PathSeparator
             }
         }
-        $state.AddedBin = $null
-        $state.ActiveJdk = $Jdk
-        if (-not $Jdk) {
-            $env:JAVA_HOME = $state.OriginalJavaHome
-            $env:JDK_HOME = $state.OriginalJdkHome
-            return
+        foreach ($name in @($state.OriginalEnv.get_Keys())) {
+            if (-not $Variables.ContainsKey($name)) {
+                [Environment]::SetEnvironmentVariable($name, $state.OriginalEnv[$name])
+                $state.OriginalEnv.Remove($name)
+            }
         }
-
-        $bin = [IO.Path]::Combine($Jdk, 'bin')
-        $first = ([string]$env:Path).Split([IO.Path]::PathSeparator, 2)[0]
-        if ($first -ne $bin) {
-            $state.PathWasUnset = $null -eq $env:Path
-            $env:Path = if ($null -eq $env:Path) { $bin } else { $bin + [IO.Path]::PathSeparator + $env:Path }
-            $state.AddedBin = $bin
+        foreach ($name in $Variables.get_Keys()) {
+            if (-not $state.OriginalEnv.ContainsKey($name)) {
+                $state.OriginalEnv[$name] = [Environment]::GetEnvironmentVariable($name)
+            }
+            if ($state.ActiveEnv[$name] -cne $Variables[$name]) {
+                [Environment]::SetEnvironmentVariable($name, $Variables[$name])
+            }
         }
-        $env:JAVA_HOME = $Jdk
-        $env:JDK_HOME = $Jdk
+        $state.ActiveEnv = $Variables
     }
 
-    function global:Update-CartJavaEnvironment {
+    function global:Update-CartEnvironment {
         param([switch]$StartDaemon, [switch]$Refresh, [string]$UpdatedProject)
         $state = $global:CartJavaSession
         $budget = $null
@@ -201,7 +227,10 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
                 if (-not $UpdatedProject) {
                     $state.Installed = Invoke-CartDaemonRequest inventory $env:CART_INSTALL_ROOT $budget.Token -StartDaemon -Force:$Refresh
                 }
+            } elseif ($Refresh) {
+                $state.Installed = Invoke-CartData @('--inventory')
             }
+            $selected = @{}
             if ($PWD.Provider.Name -eq 'FileSystem') {
                 $directory = [IO.DirectoryInfo]::new($PWD.ProviderPath)
                 while ($null -ne $directory) {
@@ -219,21 +248,15 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
                                     Invoke-CartDaemonRequest project $file.FullName $budget.Token -Force:$Refresh
                                 }
                             } else {
-                                Invoke-CartJavaData @('--read-project', $file.FullName)
+                                Invoke-CartData @('--read-project', $file.FullName)
                             }
-                            $entry = @{ Modified = $modified; Java = $config.java }
+                            $entry = @{ Modified = $modified; Tools = $config.tools }
                             $state.Configs[$file.FullName] = $entry
                         }
-                        if ($null -ne $entry.Java) {
-                            $jdk = if ($state.Installed) { $state.Installed[$entry.Java] }
-                            if (-not $jdk -and $state.PipeName) {
-                                if (-not $budget) { $budget = [Threading.CancellationTokenSource]::new(20) }
-                                $state.Installed = Invoke-CartDaemonRequest inventory $env:CART_INSTALL_ROOT $budget.Token
-                                $jdk = $state.Installed[$entry.Java]
+                        foreach ($tool in $entry.Tools.get_Keys()) {
+                            if (-not $selected.ContainsKey($tool)) {
+                                $selected[$tool] = $entry.Tools[$tool]
                             }
-                            if (-not $jdk) { throw ($state.Messages.missingJdk -f $entry.Java) }
-                            Set-CartJavaHome $jdk
-                            return
                         }
                     } else {
                         $state.Configs.Remove($file.FullName)
@@ -241,9 +264,42 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
                     $directory = $directory.Parent
                 }
             }
-            Set-CartJavaHome
+            $paths = [Collections.Generic.List[string]]::new()
+            $seenPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            $variables = @{}
+            $reloaded = $false
+            $names = [string[]]@($selected.get_Keys())
+            [Array]::Sort($names, [StringComparer]::Ordinal)
+            foreach ($tool in $names) {
+                $version = $selected[$tool]
+                if ($null -eq $version) {
+                    Write-Warning ('cart: ' + ($state.Messages.invalidTool -f $tool)) -WarningAction Continue
+                    continue
+                }
+                $install = if ($state.Installed -and $state.Installed[$tool]) { $state.Installed[$tool][$version] }
+                if (-not $install -and $state.PipeName -and -not $reloaded) {
+                    if (-not $budget) { $budget = [Threading.CancellationTokenSource]::new(20) }
+                    $state.Installed = Invoke-CartDaemonRequest inventory $env:CART_INSTALL_ROOT $budget.Token
+                    $reloaded = $true
+                    $install = if ($state.Installed[$tool]) { $state.Installed[$tool][$version] }
+                }
+                if (-not $install) {
+                    Write-Warning ('cart: ' + ($state.Messages.missingTool -f $tool, $version)) -WarningAction Continue
+                    continue
+                }
+                if (-not [IO.File]::Exists($install.exe)) {
+                    Write-Warning ('cart: ' + ($state.Messages.missingExe -f $install.exe)) -WarningAction Continue
+                    continue
+                }
+                $bin = [IO.Path]::GetDirectoryName($install.exe)
+                if ($seenPaths.Add($bin)) { $paths.Add($bin) }
+                foreach ($name in $install.home_env) {
+                    if (-not $variables.ContainsKey($name)) { $variables[$name] = $install.home }
+                }
+            }
+            Set-CartEnvironment ($paths.ToArray()) $variables
         } catch {
-            Set-CartJavaHome
+            Set-CartEnvironment
             $message = if ($budget -and $budget.IsCancellationRequested) {
                 $state.Messages.timeout
             } elseif ($state.Chinese -and $_.TargetObject -isnot [string]) {
@@ -259,12 +315,8 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
         if ($args.Count -eq 1 -and $args[0] -eq 'refresh') {
             $state = $global:CartJavaSession
             $state.Configs.Clear()
-            if ($state.PipeName) {
-                Update-CartJavaEnvironment -StartDaemon -Refresh
-            } else {
-                $state.Installed = Invoke-CartJavaData @('--inventory')
-                Update-CartJavaEnvironment
-            }
+            $state.Installed = $null
+            Update-CartEnvironment -StartDaemon -Refresh
             return
         }
         if ($args.Count -gt 0 -and $args[0] -eq 'use' -and $PWD.Provider.Name -ne 'FileSystem') {
@@ -272,7 +324,7 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
         }
         $state = $global:CartJavaSession
         if ($args.Count -eq 2 -and $args[0] -ceq 'use') {
-            $encoded = & $state.Exe --use-java $args[1]
+            $encoded = & $state.Exe --use-tool $args[1]
             if ($LASTEXITCODE -ne 0) { return }
             $result = [Text.Encoding]::UTF8.GetString([Convert]::FromHexString($encoded)) |
                 ConvertFrom-Json -AsHashtable
@@ -280,7 +332,7 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
             $project = [IO.Path]::Combine($PWD.ProviderPath, 'cart.toml')
             $state.Configs.Remove($project)
             $result.message
-            Update-CartJavaEnvironment -StartDaemon -UpdatedProject $project
+            Update-CartEnvironment -StartDaemon -UpdatedProject $project
             return
         }
         & $state.Exe @args
@@ -288,9 +340,9 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
 
     $hook = [EventHandler[System.Management.Automation.LocationChangedEventArgs]] {
         param($sender, $eventArgs)
-        end { Update-CartJavaEnvironment }
+        end { Update-CartEnvironment }
     }
     $invoke = $ExecutionContext.SessionState.InvokeCommand
     $invoke.LocationChangedAction = [Delegate]::Combine($invoke.LocationChangedAction, $hook)
-    Update-CartJavaEnvironment -StartDaemon
+    Update-CartEnvironment -StartDaemon
 }

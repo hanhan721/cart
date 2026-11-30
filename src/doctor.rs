@@ -1,0 +1,229 @@
+use crate::messages::chinese;
+use crate::tools::{self, Installation};
+use crate::{Result, discover, install_root, project_selection, project_version};
+use std::env;
+use std::io::{self, Read};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_OUTPUT: u64 = 64 * 1024;
+
+pub fn run(target: Option<&str>) -> Result<()> {
+    let selection = if let Some(target) = target {
+        let (tool, version) = tools::request(target)?;
+        vec![(tool, Some(version.to_owned()), None)]
+    } else {
+        project_selection(&env::current_dir()?, None)?
+            .into_iter()
+            .map(|(tool, (version, file))| (tool, version, Some(file)))
+            .collect()
+    };
+    if selection.is_empty() {
+        return Err(crate::choose(
+            "No tool versions are configured. Run cart doctor <tool>@<version>.",
+            "当前项目未配置工具版本。请运行 cart doctor 工具@版本。",
+        )
+        .into());
+    }
+    let installed = discover(&install_root()?)?;
+    let mut failed = false;
+    for (tool, version, file) in selection {
+        let result = (|| -> Result<bool> {
+            let version = if let Some(file) = &file {
+                project_version(&tool, version.as_deref(), file)?
+            } else {
+                version.as_deref().expect("explicit version")
+            };
+            let install = tools::exact(&installed, &tool, version)?;
+            report(&tool, version, install)
+        })();
+        match result {
+            Ok(matches) => failed |= !matches,
+            Err(error) => {
+                eprintln!("{tool}: {}", crate::display_error(error.as_ref()));
+                failed = true;
+            }
+        }
+    }
+    if failed {
+        Err(crate::choose("Tool diagnostics failed", "工具诊断未通过。").into())
+    } else {
+        Ok(())
+    }
+}
+
+fn report(tool: &str, version: &str, install: &Installation) -> Result<bool> {
+    println!("{tool}@{version}\t{}", install.exe.display());
+    let (stdout, stderr) = probe(tool, install)?;
+    let reported = reported_version(&stdout).or_else(|| reported_version(&stderr));
+    match reported {
+        Some(actual) => {
+            let matches = actual == version;
+            if chinese() {
+                println!(
+                    "目录版本 {version}，程序版本 {actual}{}",
+                    if matches {
+                        "。"
+                    } else {
+                        "，版本不一致。"
+                    }
+                );
+            } else {
+                println!(
+                    "Directory version {version}, executable version {actual}{}",
+                    if matches { "" } else { " (mismatch)" }
+                );
+            }
+            Ok(matches)
+        }
+        None => {
+            let output = format!("{stdout}\n{stderr}");
+            Err(if chinese() {
+                format!("无法从程序输出识别版本：{}", output.trim())
+            } else {
+                format!(
+                    "Could not identify a version in the executable output: {}",
+                    output.trim()
+                )
+            }
+            .into())
+        }
+    }
+}
+
+fn reported_version(output: &str) -> Option<&str> {
+    for line in output.lines().filter(|line| !line.trim().is_empty()) {
+        let mut words = line.split_whitespace();
+        let first = words.next()?;
+        if let Some(version) = clean_version(first) {
+            return Some(version);
+        }
+        if matches!(
+            first.to_ascii_lowercase().as_str(),
+            "openjdk" | "java" | "go" | "python"
+        ) {
+            let second = words.next().unwrap_or_default();
+            let candidate = if second == "version" {
+                words.next().unwrap_or_default()
+            } else {
+                second
+            };
+            if let Some(version) = clean_version(candidate) {
+                return Some(version);
+            }
+        }
+    }
+    let first_line = output.lines().find(|line| !line.trim().is_empty())?;
+    let mut versions = first_line.split_whitespace().filter_map(clean_version);
+    let version = versions.next()?;
+    versions.next().is_none().then_some(version)
+}
+
+fn clean_version(word: &str) -> Option<&str> {
+    let word = word.trim_matches(['"', '\'', '(', ')', ',', ':']);
+    let word = word
+        .strip_prefix("go")
+        .or_else(|| word.strip_prefix('v'))
+        .unwrap_or(word);
+    tools::version_parts(word).map(|_| word)
+}
+
+fn probe(tool: &str, install: &Installation) -> Result<(String, String)> {
+    install.check_exe()?;
+    let mut command = Command::new(&install.exe);
+    command
+        .args(&install.version_args)
+        .current_dir(&install.home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for name in &install.home_env {
+        command.env(name, &install.home);
+    }
+    if tool == "go" {
+        command.env("GOTOOLCHAIN", "local");
+    }
+    let mut child = command.spawn()?;
+    let deadline = Instant::now() + TIMEOUT;
+    let stdout = capture(child.stdout.take().expect("stdout pipe"));
+    let stderr = capture(child.stderr.take().expect("stderr pipe"));
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            result => {
+                if child.kill().is_ok() {
+                    let _ = child.wait();
+                }
+                return Err(result.err().unwrap_or_else(timeout).into());
+            }
+        }
+    };
+    let stdout = received(stdout, deadline)?;
+    let stderr = received(stderr, deadline)?;
+    if !status.success() {
+        let output = format!("{stdout}\n{stderr}");
+        return Err(if chinese() {
+            format!("版本命令失败（{status}）：{}", output.trim())
+        } else {
+            format!("Version command failed ({status}): {}", output.trim())
+        }
+        .into());
+    }
+    Ok((stdout, stderr))
+}
+
+fn capture(stream: impl Read + Send + 'static) -> Receiver<io::Result<Vec<u8>>> {
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || {
+        let mut stream = stream.take(MAX_OUTPUT);
+        let mut captured = Vec::new();
+        let result = stream
+            .read_to_end(&mut captured)
+            .and_then(|_| io::copy(&mut stream.into_inner(), &mut io::sink()))
+            .map(|_| captured);
+        let _ = send.send(result);
+    });
+    receive
+}
+
+fn received(output: Receiver<io::Result<Vec<u8>>>, deadline: Instant) -> io::Result<String> {
+    let output = output
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|_| timeout())??;
+    Ok(String::from_utf8_lossy(&output).into_owned())
+}
+
+fn timeout() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        crate::choose(
+            "Version command timed out after 5 seconds",
+            "版本命令执行超过 5 秒。",
+        ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reported_version;
+
+    #[test]
+    fn reads_common_version_command_formats() {
+        for (output, expected) in [
+            ("v22.14.0", "22.14.0"),
+            ("go version go1.24.2 windows/amd64", "1.24.2"),
+            ("openjdk 25.0.2 2026-01-20\nbuild 25.0.2+10", "25.0.2"),
+            ("openjdk version \"21.0.2\" 2024-01-16", "21.0.2"),
+            ("Python 3.13.2", "3.13.2"),
+            ("c++.exe (GCC) 1.1", "1.1"),
+        ] {
+            assert_eq!(reported_version(output), Some(expected));
+        }
+        assert_eq!(reported_version("1.2 or 3.4"), Some("1.2"));
+        assert_eq!(reported_version("version unknown"), None);
+    }
+}

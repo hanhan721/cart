@@ -1,12 +1,10 @@
 use crate::messages::{chinese, choose, io_error};
-use crate::{
-    Inventory, Result, discover, display_error, install_root, read_error, read_project, select,
-    version_usage,
-};
+use crate::tools::{self, Installation};
+use crate::{Result, discover, install_root, project_selection, project_version};
+use std::collections::BTreeMap;
 use std::env;
 use std::ffi::{OsStr, OsString};
-use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 pub fn dispatch(args: &[OsString]) -> Option<Result<i32>> {
@@ -28,8 +26,8 @@ pub fn dispatch(args: &[OsString]) -> Option<Result<i32>> {
 
 fn exec(args: &[OsString]) -> Result<i32> {
     let usage = choose(
-        "Usage: cart exec [java@<major>] -- <program> [args...]",
-        "用法：cart exec [java@主版本号] -- <程序> [参数...]",
+        "Usage: cart exec [<tool>@<version>] -- <program> [args...]",
+        "用法：cart exec [工具@版本] -- <程序> [参数...]",
     );
     let (request, program, program_args) = match args {
         [separator, program, rest @ ..] if separator == "--" => (None, program, rest),
@@ -42,26 +40,29 @@ fn exec(args: &[OsString]) -> Result<i32> {
         return Err(usage.into());
     }
 
-    let jdk = match request {
-        Some(request) => {
-            let request = request.to_str().ok_or_else(version_usage)?;
-            let installed = installed_jdks()?;
-            let version = select(&installed, request).map_err(|error| {
-                if chinese() {
-                    error
-                } else {
-                    format!("{error}. Run `cart list` to see installed versions").into()
-                }
-            })?;
-            Some(installed[&version].clone())
-        }
-        None => project_jdk(&env::current_dir()?)?,
-    };
-    run_child(program, program_args, jdk.as_deref())
+    if let Some(request) = request {
+        let (tool, version) = tools::request(request.to_str().ok_or_else(tools::version_usage)?)?;
+        let installed = discover(&install_root()?)?;
+        let (_, installation) = tools::select(&installed, &tool, version)?;
+        installation.check_exe()?;
+        return run_child(program, program_args, &[installation]);
+    }
+    let project = project_selection(&env::current_dir()?, None)?;
+    if project.is_empty() {
+        return run_child(program, program_args, &[]);
+    }
+    let installed = discover(&install_root()?)?;
+    let mut active = Vec::new();
+    for (tool, (version, file)) in &project {
+        let version = project_version(tool, version.as_deref(), file)?;
+        active.push(configured_installation(&installed, tool, version, file)?);
+    }
+    run_child(program, program_args, &active)
 }
 
 fn shim(args: &[OsString]) -> Result<i32> {
-    let jdk = project_jdk(&env::current_dir()?)?.ok_or_else(|| choose(concat!(
+    let project = project_selection(&env::current_dir()?, Some("java"))?;
+    let (version, file) = project.get("java").ok_or_else(|| choose(concat!(
         "No Java version is configured for this directory.\n",
         "Run `cart list` to see installed versions, then select one, for example `cart use java@25`.\n",
         "For a one-time run, for example: `cart exec java@25 -- java --version`."
@@ -70,72 +71,66 @@ fn shim(args: &[OsString]) -> Result<i32> {
         "运行 `cart list` 查看已安装的版本，再用 `cart use java@25` 为当前目录选择 Java 25。\n",
         "如需临时运行一次，可用 `cart exec java@25 -- java --version`。"
     )))?;
-    run_child(OsStr::new("java.exe"), args, Some(&jdk))
+    let version = project_version("java", version.as_deref(), file)?;
+    let installed = discover(&install_root()?)?;
+    let installation = configured_installation(&installed, "java", version, file)?;
+    run_child(installation.exe.as_os_str(), args, &[installation])
 }
 
-fn project_jdk(directory: &Path) -> Result<Option<PathBuf>> {
-    for directory in directory.ancestors() {
-        let file = directory.join("cart.toml");
-        let version = match read_project(&file) {
-            Ok(Some(version)) => version,
-            Ok(None) => continue,
-            Err(error)
-                if error
-                    .downcast_ref::<io::Error>()
-                    .is_some_and(|error| error.kind() == io::ErrorKind::NotFound) =>
-            {
-                continue;
-            }
-            Err(error) if chinese() => {
-                return Err(match error.downcast::<io::Error>() {
-                    Ok(error) => read_error(&file, *error).into(),
-                    Err(error) => error,
-                });
-            }
-            Err(error) => return Err(format!("{}: {error}", file.display()).into()),
-        };
-        return installed_jdks()?.remove(&version).map(Some).ok_or_else(|| {
-            if chinese() { format!(
-                "“{}”指定的 OpenJDK {version} 未安装。请将该版本放入 CART_INSTALL_ROOT 下的 java 目录，或用 `cart use java@主版本号` 选择已安装的版本。", file.display()
-            ) } else { format!(
-                "OpenJDK {version} configured in {} is not installed. Install it under CART_INSTALL_ROOT or run `cart list` and select an installed version with `cart use java@<major>`",
-                file.display()
-            ) }
-            .into()
-        });
-    }
-    Ok(None)
+fn configured_installation<'a>(
+    installed: &'a tools::Inventory,
+    tool: &str,
+    version: &str,
+    file: &Path,
+) -> Result<&'a Installation> {
+    let installation = tools::exact(installed, tool, version)
+        .map_err(|error| format!("{}: {error}", file.display()))?;
+    installation.check_exe()?;
+    Ok(installation)
 }
 
-fn installed_jdks() -> Result<Inventory> {
-    let root = install_root()?;
-    discover(&root).map_err(|error| {
-        if chinese() {
-            display_error(error.as_ref()).into()
-        } else {
-            format!("{}: {error}", root.join("java").display()).into()
-        }
-    })
-}
-
-fn run_child(program: &OsStr, args: &[OsString], jdk: Option<&Path>) -> Result<i32> {
-    let selected_java = jdk
-        .filter(|_| {
-            program.eq_ignore_ascii_case("java") || program.eq_ignore_ascii_case("java.exe")
+fn run_child(program: &OsStr, args: &[OsString], active: &[&Installation]) -> Result<i32> {
+    let program = active
+        .iter()
+        .find(|install| {
+            [install.exe.file_name(), install.exe.file_stem()]
+                .into_iter()
+                .flatten()
+                .any(|name| program.eq_ignore_ascii_case(name))
         })
-        .map(|home| home.join("bin/java.exe"));
-    let program = selected_java.as_deref().map_or(program, Path::as_os_str);
+        .map_or(program, |install| install.exe.as_os_str());
     let mut command = Command::new(program);
     command.args(args);
-    if let Some(home) = jdk {
+    if !active.is_empty() {
+        let mut paths: Vec<&Path> = Vec::new();
+        let mut variables = BTreeMap::new();
+        for install in active {
+            let bin = install
+                .exe
+                .parent()
+                .expect("absolute executable path has a parent");
+            if !paths
+                .iter()
+                .any(|path| path.as_os_str().eq_ignore_ascii_case(bin.as_os_str()))
+            {
+                paths.push(bin);
+            }
+            for name in &install.home_env {
+                variables
+                    .entry(name.to_uppercase())
+                    .or_insert((&name[..], &install.home));
+            }
+        }
         let inherited_path = env::var_os("PATH");
-        let entries = std::iter::once(home.join("bin"))
+        let entries = paths
+            .into_iter()
+            .map(Path::to_path_buf)
             .chain(inherited_path.iter().flat_map(env::split_paths));
-        command.env("JAVA_HOME", home).env("JDK_HOME", home).env(
+        command.envs(variables.into_values()).env(
             "PATH",
             env::join_paths(entries).map_err(|error| {
                 if chinese() {
-                    "无法构造子进程的 PATH。请检查 JDK 路径和当前 PATH。".to_owned()
+                    "无法构造子进程的 PATH。请检查工具路径和当前 PATH。".to_owned()
                 } else {
                     error.to_string()
                 }

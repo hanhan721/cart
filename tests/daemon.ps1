@@ -15,7 +15,7 @@ if ($AffinityMask) { [Diagnostics.Process]::GetCurrentProcess().ProcessorAffinit
 
 function Assert-Java([string]$Expected) {
     $java = (Get-Command java.exe -CommandType Application -TotalCount 1).Source
-    if ((Split-Path -Leaf $env:JAVA_HOME) -ne "openjdk-$Expected" -or
+    if ((Split-Path -Leaf $env:JAVA_HOME) -ne $Expected -or
         $env:JAVA_HOME -ne $env:JDK_HOME -or $java -ne (Join-Path $env:JAVA_HOME 'bin/java.exe')) {
         throw "Expected Java $Expected in $PWD at line $($MyInvocation.ScriptLineNumber), got JAVA_HOME=$env:JAVA_HOME, java=$java"
     }
@@ -42,7 +42,7 @@ if ($ChildProject) {
 }
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-try { $pipeName = "cart-v1-$($identity.User.Value)-$((Get-Process -Id $PID).SessionId)" }
+try { $pipeName = "cart-v2-$($identity.User.Value)-$((Get-Process -Id $PID).SessionId)" }
 finally { $identity.Dispose() }
 
 function Connect-Probe {
@@ -207,7 +207,7 @@ try {
                 $warnings = @(Set-Location -LiteralPath $destination 3>&1)
                 [Diagnostics.Stopwatch]::GetElapsedTime($start).TotalMilliseconds
                 if (($warnings -join ' ') -match 'daemon request timed out') { $timeoutCount++ }
-                if ($env:JAVA_HOME -notlike "*\openjdk-$expected") { $failureCount++ }
+                if ((Split-Path -Leaf $env:JAVA_HOME) -ne $expected) { $failureCount++ }
             }
             $scenarios[$case] = Get-Stats $durations
         }
@@ -263,7 +263,34 @@ try {
     cart refresh
     Assert-Java '21.0.2'
     if (@(Find-TestDaemon).Count -ne 1) { throw 'cart refresh did not restart the daemon' }
-    [ordered]@{ Verified = $true; OfflineMs = $offline; StallMs = $faults[0]; MalformedResponseRejected = $true } |
+
+    $customRoot = Join-Path $work 'custom-tools'
+    $java = Join-Path $customRoot 'java\21.0.2\bin\java.exe'
+    $keys = Join-Path $customRoot 'keys\1.0\bin\keys.exe'
+    $alternate = Join-Path $customRoot 'keys\1.0\other\keys.exe'
+    foreach ($file in $java, $keys, $alternate) {
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $file))
+        Copy-Item -LiteralPath $exe -Destination $file
+    }
+    $nested = Join-Path $uncached 'nested'
+    [void][IO.Directory]::CreateDirectory($nested)
+    Set-Content -LiteralPath (Join-Path $nested 'cart.toml') -Value '[tools]', 'keys = { version = "1.0" }'
+    $rules = Join-Path $customRoot 'tools.toml'
+    Set-Content -LiteralPath $rules -Value '[tools.keys]', "exe = 'bin\keys.exe'"
+    $env:CART_INSTALL_ROOT = $customRoot
+    cart refresh
+    Set-Location -LiteralPath $nested
+    if ((Get-Command java.exe).Source -ne $java -or (Get-Command keys.exe).Source -ne $keys) {
+        throw 'Daemon activation did not combine inherited Java with the custom tool'
+    }
+    Set-Content -LiteralPath $rules -Value '[tools.keys]', "exe = 'other\keys.exe'"
+    cart refresh
+    if ((Get-Command keys.exe).Source -ne $alternate) { throw 'Daemon refresh did not reload rules' }
+    Set-Location -LiteralPath $work
+    if ($env:Path -cne $originalPath -or $env:JAVA_HOME -ne 'original-java' -or $env:JDK_HOME -ne 'original-jdk') {
+        throw 'Daemon activation did not restore the original environment'
+    }
+    [ordered]@{ Verified = $true; OfflineMs = $offline; StallMs = $faults[0]; MalformedResponseRejected = $true; MultiToolRefresh = $true } |
         ConvertTo-Json -Compress
 } finally {
     Stop-TestDaemon
