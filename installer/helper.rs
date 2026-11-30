@@ -194,12 +194,16 @@ impl Encoding {
     }
 }
 
-fn update_profile(path: &Path, command: &str, install: bool, created: bool) -> io::Result<()> {
+fn update_profile(
+    path: &Path,
+    command: &str,
+    install: bool,
+    created: bool,
+    previous: Option<&str>,
+) -> io::Result<()> {
     let original = match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
-            return Err(io::Error::other(
-                "The PowerShell profile is a symbolic link",
-            ));
+            return Err(io::Error::other("The PowerShell profile is a symbolic link"));
         }
         Ok(_) => Some(fs::read(path)?),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -213,45 +217,53 @@ fn update_profile(path: &Path, command: &str, install: bool, created: bool) -> i
         return Err(io::Error::other("The PowerShell profile is signed"));
     }
     // Include the separator in the managed block so removal restores the preceding text exactly.
-    let block = |newline| format!("{newline}{START}{newline}{command}{newline}{END}{newline}");
+    let block = |command: &str, newline| {
+        format!("{newline}{START}{newline}{command}{newline}{END}{newline}")
+    };
     let current = ["\r\n", "\n"]
         .into_iter()
-        .map(block)
+        .map(|newline| block(command, newline))
         .find(|part| text.contains(part));
     if let Some(current) = current {
         if install {
             return Ok(());
         }
         text = text.replacen(&current, "", 1);
-    } else if text.lines().any(|line| line == START || line == END) {
-        return Err(io::Error::other(
-            "The existing cart profile block has been edited",
-        ));
-    } else if install {
-        let newline = text.find('\n').map_or("\r\n", |at| {
-            if text[..at].ends_with('\r') {
-                "\r\n"
-            } else {
-                "\n"
-            }
-        });
-        text.push_str(&block(newline));
     } else {
-        return Ok(());
+        let previous_block = previous.and_then(|previous| {
+            ["\r\n", "\n"].into_iter().find_map(|newline| {
+                let old = block(previous, newline);
+                text.contains(&old).then_some((old, newline))
+            })
+        });
+        if let Some((old, newline)) = previous_block {
+            text = text.replacen(&old, &block(command, newline), 1);
+        } else if text.lines().any(|line| line == START || line == END) {
+            return Err(io::Error::other("The existing cart profile block has been edited"));
+        } else if install {
+            let newline = text.find('\n').map_or("\r\n", |at| {
+                if text[..at].ends_with('\r') {
+                    "\r\n"
+                } else {
+                    "\n"
+                }
+            });
+            text.push_str(&block(command, newline));
+        } else {
+            return Ok(());
+        }
     }
 
     if created && text.is_empty() {
         if Some(fs::read(path)?) != original {
-            return Err(io::Error::other(
-                "The PowerShell profile changed during setup",
-            ));
+            return Err(io::Error::other("The PowerShell profile changed during setup"));
         }
         return fs::remove_file(path);
     }
 
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::other("Invalid profile path"))?;
+    let parent = path.parent().ok_or_else(|| {
+        io::Error::other("Invalid profile path")
+    })?;
     fs::create_dir_all(parent)?;
     let temporary = path.with_extension(format!("cart-{}.tmp", std::process::id()));
     let mut file = OpenOptions::new()
@@ -265,9 +277,7 @@ fn update_profile(path: &Path, command: &str, install: bool, created: bool) -> i
         (None, Err(error)) if error.kind() == io::ErrorKind::NotFound => {
             fs::rename(&temporary, path)
         }
-        _ => Err(io::Error::other(
-            "The PowerShell profile changed during setup",
-        )),
+        _ => Err(io::Error::other("The PowerShell profile changed during setup")),
     });
     if result.is_err() {
         let _ = fs::remove_file(temporary);
@@ -275,9 +285,43 @@ fn update_profile(path: &Path, command: &str, install: bool, created: bool) -> i
     result
 }
 
+fn write_daemon_loader(executable: &Path, path: &Path) -> io::Result<()> {
+    let output = Command::new(executable)
+        .args(["init", "pwsh", "--daemon"])
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .output()?;
+    if !output.status.success() || output.stdout.is_empty() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        let context = "Could not generate the Cart activation script";
+        return Err(io::Error::other(format!("{context}: {}", detail.trim())));
+    }
+    let temporary = path.with_extension(format!("cart-{}.tmp", std::process::id()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)?;
+    let written = file.write_all(&output.stdout);
+    drop(file);
+    let result = written.and_then(|()| fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
 fn run(args: &[OsString]) -> io::Result<()> {
     match args {
         [action, path] if action == "probe" => write_probe(Path::new(path)),
+        [action, exe, path] if action == "daemon-loader" => {
+            write_daemon_loader(Path::new(exe), Path::new(path))
+        }
+        [action, path, command, previous] if action == "profile-replace" => update_profile(
+            Path::new(path),
+            &command.to_string_lossy(),
+            true,
+            false,
+            Some(&previous.to_string_lossy()),
+        ),
         [action, path, command]
             if action == "profile-add"
                 || action == "profile-remove"
@@ -288,6 +332,7 @@ fn run(args: &[OsString]) -> io::Result<()> {
                 &command.to_string_lossy(),
                 action == "profile-add",
                 action == "profile-remove-created",
+                None,
             )
         }
         _ => Err(io::Error::new(

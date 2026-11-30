@@ -58,7 +58,7 @@ function Assert-UserSetting($Name, $Value, $Kind) {
     }
 }
 
-function Invoke-Installer([string]$Name, [string]$Installer = $Setup, [switch]$TemporaryLog, [switch]$ShimConflict) {
+function Invoke-Installer([string]$Name, [string]$Installer = $Setup, [switch]$TemporaryLog, [switch]$ShimConflict, [string]$DaemonOption) {
     $log = Join-Path $work "$Name.log"
     $logging = "/LOG=`"$log`""
     if ($TemporaryLog) {
@@ -66,8 +66,9 @@ function Invoke-Installer([string]$Name, [string]$Installer = $Setup, [switch]$T
         $existingLogs = @(Get-ChildItem -LiteralPath $temp -Filter 'Setup Log *.txt' -File).FullName
         $logging = '/LOG'
     }
-    $result = Start-Process -FilePath $Installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', `
-        "/DIR=`"$app`"", $logging -WindowStyle Hidden -Wait -PassThru
+    $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$app`"", $logging)
+    if ($DaemonOption -ne '') { $arguments += "/CARTDAEMON=$DaemonOption" }
+    $result = Start-Process -FilePath $Installer -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
     if ($ShimConflict) {
         if ($result.ExitCode -eq 0 -or (Get-Content -Raw -LiteralPath $log) -notmatch 'already exists and is not the Java launcher|已存在，且不是此安装管理的 Java 启动器') {
             throw "Setup did not report the Java shim conflict. See $log"
@@ -99,6 +100,8 @@ function Invoke-Uninstall([string]$Name) {
     if ($result.ExitCode -ne 0) { throw "Uninstall failed with exit code $($result.ExitCode). See $log" }
     if (Test-Path -LiteralPath (Join-Path $app 'cart.exe')) { throw 'Uninstall left cart.exe installed.' }
     if (Test-Path -LiteralPath $shim) { throw 'Uninstall left the Java shim installed.' }
+    if (Test-Path -LiteralPath $loader) { throw 'Uninstall left the Cart activation script installed.' }
+    if (Get-InstalledDaemon) { throw 'Uninstall left the Cart background running.' }
     Assert-UserSetting CART_INSTALL_ROOT $installRootBefore ExpandString
     Assert-UserSetting Path $expectedPath ExpandString
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($profileFile)) -ne $originalProfile) {
@@ -108,8 +111,29 @@ function Invoke-Uninstall([string]$Name) {
     if (!(Test-Path -LiteralPath (Join-Path $data 'java/keep.txt'))) { throw 'Uninstall removed tool data.' }
 }
 
+function Get-InstalledDaemon {
+    Get-Process -Name cart -ErrorAction Ignore | Where-Object { $_.Path -eq $cart }
+}
+
+function Assert-InstalledActivation([bool]$Background) {
+    $command = 'if ((Get-Command cart).CommandType -ne "Function" -or $null -eq $global:CartJavaSession.Installed) { exit 21 }; '
+    $command += if ($Background) {
+        'if (-not $global:CartJavaSession.PipeName) { exit 23 }'
+    } else {
+        'if ($global:CartJavaSession.PipeName) { exit 24 }'
+    }
+    if ($ProbeShell) {
+        & $shell -NoLogo -NoProfile -NonInteractive -Command ('. $env:CART_TEST_PROFILE; ' + $command)
+    } else {
+        & $shell -NoLogo -NonInteractive -Command $command
+    }
+    if ($LASTEXITCODE -ne 0) { throw "Cart activation did not match background mode $Background (exit $LASTEXITCODE)." }
+}
+
 $env:PSExecutionPolicyPreference = 'RemoteSigned'
+$cart = Join-Path $app 'cart.exe'
 $shim = Join-Path $app 'java.exe'
+$loader = Join-Path $app 'setup/cart-daemon-init.ps1'
 New-Item -ItemType Directory -Path $app | Out-Null
 Set-Content -LiteralPath $shim -NoNewline -Value 'external java file'
 Invoke-Installer shim-conflict -ShimConflict
@@ -118,13 +142,15 @@ Remove-Item -LiteralPath $shim
 
 if ($PreviousSetup) {
     Invoke-Installer previous-install -Installer $PreviousSetup | Out-Null
-    if (Test-Path -LiteralPath $shim) { throw 'The previous installer already contains a Java shim.' }
+    $env:CART_TEST_PREVIOUS_EXE = $cart
+    & $shell -NoLogo -NoProfile -NonInteractive -Command 'Invoke-Expression (& $env:CART_TEST_PREVIOUS_EXE init pwsh --daemon | Out-String); if ($null -eq $global:CartJavaSession.Installed) { exit 27 }'
+    if ($LASTEXITCODE -ne 0 -or @(Get-InstalledDaemon).Count -ne 1) { throw 'Could not start a background process from the previous Cart installation.' }
     $log = Invoke-Installer upgrade
+    if ($log.Content -notmatch "Stopping this installation's Cart background process|正在停止此安装的 Cart 后台进程") { throw 'Upgrade did not report stopping the old daemon.' }
 } else {
     $log = Invoke-Installer first-install
 }
 if ($log.Content -notmatch 'PowerShell probe: 7\.[0-9.]+ FullLanguage RemoteSigned') { throw 'Supported PowerShell was not detected.' }
-$cart = Join-Path $app 'cart.exe'
 if ((Get-FileHash -LiteralPath $shim).Hash -ne (Get-FileHash -LiteralPath $cart).Hash) { throw 'Setup installed the wrong Java shim.' }
 if (!(Test-Path -LiteralPath (Join-Path $data 'java'))) { throw 'Setup did not create the java directory.' }
 & $cart list
@@ -136,13 +162,14 @@ $profileText = Get-Content -Raw -LiteralPath $profileFile
 if ($profileText -notmatch '# >>> cart setup >>>') { throw 'Setup did not add the profile startup block.' }
 
 $env:Path = "$app;$env:Path"
-$assertActivated = 'if ((Get-Command cart).CommandType -ne "Function") { exit 21 }'
-if ($ProbeShell) {
-    & $shell -NoLogo -NoProfile -NonInteractive -Command ('. $env:CART_TEST_PROFILE; ' + $assertActivated)
-} else {
-    & $shell -NoLogo -NonInteractive -Command $assertActivated
+if (!(Test-Path -LiteralPath $loader) -or (Get-InstalledDaemon)) {
+    throw 'Default setup must save a shared-cache loader without starting the daemon.'
 }
-if ($LASTEXITCODE -ne 0) { throw 'A new PowerShell session did not activate cart.' }
+Assert-InstalledActivation $true
+$firstDaemon = @(Get-InstalledDaemon)
+if ($firstDaemon.Count -ne 1) { throw 'The first shell did not leave exactly one background process.' }
+Assert-InstalledActivation $true
+if ((Get-InstalledDaemon).Id -ne $firstDaemon[0].Id) { throw 'The next shell did not reuse the same Cart daemon.' }
 & $env:ComSpec /d /c "where cart.exe && cart list"
 if ($LASTEXITCODE -ne 0) { throw 'CMD could not find and run the installed CLI.' }
 $desktopPowerShell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
@@ -169,7 +196,14 @@ try {
     $env:CART_INSTALL_ROOT = $data
 }
 
-Invoke-Installer reinstall | Out-Null
+Invoke-Installer disable-daemon -DaemonOption '0' | Out-Null
+if ((Test-Path -LiteralPath $loader) -or (Get-InstalledDaemon)) { throw 'Disabling the daemon did not stop it and remove the loader.' }
+Assert-InstalledActivation $false
+Invoke-Installer reinstall-disabled | Out-Null
+if (Test-Path -LiteralPath $loader) { throw 'Reinstall did not remember the disabled daemon setting.' }
+Invoke-Installer enable-daemon -DaemonOption '1' | Out-Null
+if (!(Test-Path -LiteralPath $loader) -or (Get-InstalledDaemon)) { throw 'Enabling the daemon did not wait for the first shell.' }
+Assert-InstalledActivation $true
 Assert-UserSetting Path "$app;$expectedPath" ExpandString
 if ((Get-FileHash -LiteralPath $shim).Hash -ne (Get-FileHash -LiteralPath $cart).Hash) { throw 'Reinstall installed the wrong Java shim.' }
 if ((Get-Content -Raw -LiteralPath $profileFile) -cne $profileText) { throw 'Reinstall changed the already configured profile.' }
@@ -186,7 +220,7 @@ if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($profileFile)) -ne $origin
 }
 $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
 if ($link.Arguments -notmatch '^-NoLogo -NoProfile -NoExit -Command "(.*)"$') { throw 'Unexpected Cart PowerShell shortcut arguments.' }
-& $link.TargetPath -NoLogo -NoProfile -NonInteractive -Command ($Matches[1] + '; if ((Get-Command cart).CommandType -ne "Function") { exit 22 }')
+& $link.TargetPath -NoLogo -NoProfile -NonInteractive -Command ($Matches[1] + '; if ((Get-Command cart).CommandType -ne "Function" -or (-not $global:CartJavaSession.PipeName)) { exit 22 }')
 if ($LASTEXITCODE -ne 0) { throw 'The Cart PowerShell shortcut did not activate cart under Restricted policy.' }
 Invoke-Uninstall restricted-uninstall
 

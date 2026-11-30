@@ -1,9 +1,10 @@
 use crate::{Inventory, Result, discover, read_project};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
@@ -69,6 +70,15 @@ unsafe extern "system" {
         information: *mut ProcessInfo,
     ) -> i32;
     fn GetCurrentProcess() -> RawHandle;
+    fn GetNamedPipeServerProcessId(pipe: RawHandle, process_id: *mut u32) -> i32;
+    fn OpenProcess(access: u32, inherit: i32, process_id: u32) -> RawHandle;
+    fn QueryFullProcessImageNameW(
+        process: RawHandle,
+        flags: u32,
+        name: *mut u16,
+        size: *mut u32,
+    ) -> i32;
+    fn TerminateProcess(process: RawHandle, exit_code: u32) -> i32;
     fn ProcessIdToSessionId(pid: u32, session: *mut u32) -> i32;
     fn LocalFree(memory: RawHandle) -> RawHandle;
     fn CreateEventW(
@@ -260,6 +270,82 @@ impl Drop for PipeAddress {
             LocalFree(self.descriptor);
         }
     }
+}
+
+pub fn stop_installed(executable: &Path) -> Result<()> {
+    let address = PipeAddress::new()?;
+    let name = OsString::from_wide(&address.name[..address.name.len() - 1]);
+    let deadline = Instant::now() + REQUEST_TIMEOUT;
+    let pipe = loop {
+        match fs::OpenOptions::new().read(true).write(true).open(&name) {
+            Ok(pipe) => break pipe,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.raw_os_error() == Some(231) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20)); // ERROR_PIPE_BUSY
+            }
+            Err(error) => return Err(error.into()),
+        }
+    };
+    let mut pid = 0;
+    unsafe {
+        checked(GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid))?;
+    }
+    drop(pipe);
+
+    // Keep a handle while checking the path so PID reuse cannot change the target.
+    let query = unsafe { OpenProcess(0x101000, 0, pid) }; // SYNCHRONIZE | QUERY_LIMITED_INFORMATION
+    if query.is_null() {
+        let error = io::Error::last_os_error();
+        return if error.raw_os_error() == Some(87) {
+            Ok(())
+        } else {
+            Err(error.into())
+        };
+    }
+    let query = unsafe { OwnedHandle::from_raw_handle(query) };
+    let mut image = vec![0; 32768];
+    let mut size = image.len() as u32;
+    unsafe {
+        if WaitForSingleObject(query.as_raw_handle(), 0) == 0 {
+            return Ok(());
+        }
+        checked(QueryFullProcessImageNameW(
+            query.as_raw_handle(),
+            0,
+            image.as_mut_ptr(),
+            &mut size,
+        ))?;
+    }
+    let image = PathBuf::from(OsString::from_wide(&image[..size as usize]));
+    if fs::canonicalize(image)? != fs::canonicalize(executable)? {
+        return Ok(());
+    }
+
+    // The daemon holds only in-memory caches. Wait for its image to unlock before copying files.
+    println!("cart-daemon-stopping");
+    unsafe {
+        let process = OpenProcess(1, 0, pid); // PROCESS_TERMINATE
+        if process.is_null() {
+            let error = io::Error::last_os_error();
+            return if WaitForSingleObject(query.as_raw_handle(), 0) == 0 {
+                Ok(())
+            } else {
+                Err(error.into())
+            };
+        }
+        let process = OwnedHandle::from_raw_handle(process);
+        if let Err(error) = checked(TerminateProcess(process.as_raw_handle(), 0))
+            && WaitForSingleObject(query.as_raw_handle(), 0) != 0
+        {
+            return Err(error.into());
+        }
+        if WaitForSingleObject(query.as_raw_handle(), 2000) != 0 {
+            println!("cart-daemon-stop-timeout");
+            return Err("Timed out waiting for the installed Cart background process to stop"
+            .into());
+        }
+    }
+    Ok(())
 }
 
 fn pipe_io(

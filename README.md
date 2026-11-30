@@ -6,9 +6,13 @@ cart 在 Windows 的 PowerShell 7.2+ 会话内，按当前项目的配置切换�
 
 运行 `cart-<版本>-windows-x64-setup.exe`，选择程序目录和工具目录。两者默认分别为 `%LOCALAPPDATA%\Programs\cart` 和 `%LOCALAPPDATA%\cart\data`。安装器会将程序目录加入当前用户的 `Path`，并把工具目录设为 `CART_INSTALL_ROOT`。安装后关闭并重新打开 Windows Terminal 或 IDE，再运行 `cart list`。将解压好的 `openjdk-*` JDK 放进工具目录的 `java\` 子目录。
 
-安装器默认勾选 PowerShell 7 自动切换。遇到脚本策略限制时，可以从开始菜单打开 **Cart PowerShell**。缺少 PowerShell 7.2+ 时，向导提供可复制的 WinGet 命令和[微软官方安装页](https://learn.microsoft.com/powershell/scripting/install/install-powershell-on-windows)。更新后重新运行同一个 Setup 即可配置自动切换。
+安装器默认勾选 PowerShell 7 自动切换和后台加速。首次在 PowerShell 中激活 Cart 时启动后台，此后同一 Windows 用户和登录会话中的终端共享缓存。可在安装时取消勾选后台加速，继续使用每个终端自己的缓存。重装会保留选择，静默安装可用 `/CARTDAEMON=0` 或 `/CARTDAEMON=1` 覆盖。
+
+遇到脚本策略限制时，可以从开始菜单打开 **Cart PowerShell**。缺少 PowerShell 7.2+ 时，向导提供可复制的 WinGet 命令和[微软官方安装页](https://learn.microsoft.com/powershell/scripting/install/install-powershell-on-windows)。更新后重新运行同一个 Setup 即可配置自动切换。
 
 安装器也会安装 `java.exe` 启动器。重新打开 CMD 或 PowerShell 后，如果 `PATH` 优先找到这个启动器，直接输入 `java` 就会按当前项目选用 JDK，无需加载 PowerShell 配置。已有 Java 排在前面时会优先使用它。重装沿用已选目录。
+
+安装器会在覆盖文件前自动停止当前登录会话中属于该安装的旧后台，包括早期版本手动启动的后台。
 
 从 Windows 的「已安装的应用」或程序目录中的 `unins000.exe` 启动卸载。卸载时可以分别选择移除安装器添加的用户 `PATH` 项、恢复安装前的 `CART_INSTALL_ROOT`，以及删除安装时用 `/LOG` 生成并记录的临时日志。可用选项默认勾选，静默卸载采用相同默认值。用 `/LOG=路径` 保存的诊断日志、JDK 和项目配置会保留。cart 守护进程的缓存存放在内存中。
 
@@ -48,9 +52,9 @@ cart exec -- .\mvnw.cmd clean
 
 直接输入 `java` 命中 Cart 启动器时，如果没有项目配置，Cart 会提示用 `cart list` 查看已安装版本，再用 `cart use java@25` 为项目选版本，或用 `cart exec java@25 -- java --version` 运行一次。用 `where.exe java` 查看命令候选路径，用 `java --version` 验证当前目录能否运行 Java。
 
-## 可选后台加速
+## 后台加速
 
-在稳定的本机路径保存一次激活脚本：
+安装器会预生成激活脚本，供新终端直接加载。如果手动配置 Cart，可以把脚本保存到稳定的本机路径。
 
 ```powershell
 cart.exe init pwsh --daemon | Set-Content -Encoding utf8 'D:\tools\cart\activate.ps1'
@@ -63,9 +67,9 @@ $env:CART_INSTALL_ROOT = 'D:\tools\cart'
 . 'D:\tools\cart\activate.ps1'
 ```
 
-同一 Windows 用户和登录会话共享一个后台。首次激活会按需启动它，后续终端直接连接命名管道。关闭终端或长时间闲置时，后台继续运行。需要停止时，可以在任务管理器中结束后台的 `cart.exe`。升级或移动程序时，先结束旧后台，再重新生成激活脚本。
+后台通过命名管道服务同一登录会话，关闭终端后继续运行。通过安装器升级、关闭后台加速或卸载时，安装器会停止当前登录会话内属于该安装的后台。手动移动程序时，可以先结束旧后台，再重新生成激活脚本。
 
-每次 `cd` 先检查当前会话的配置缓存。缓存未命中时，等后台回复的总预算为 20 ms；激活和 `cart refresh` 的预算为 500 ms。后台超时或不可用时，cart 提示本次注入未完成，恢复原 Java 环境，目录切换仍成功。执行 `cart refresh` 可以重启后台并刷新当前项目。
+每次 `cd` 先检查当前会话的配置缓存。缓存未命中时，等后台回复的总预算为 20 ms，激活和 `cart refresh` 的预算为 500 ms。安装器配置的首次激活若无法从后台获取 JDK 清单，会用当前终端自己的缓存。已连接的后台超时或不可用时，Cart 提示本次注入未完成并恢复原 Java 环境，目录切换仍成功。执行 `cart refresh` 可以刷新当前项目。
 
 ## 构建和验证
 

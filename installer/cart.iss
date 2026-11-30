@@ -40,6 +40,8 @@ chinesesimplified.PowerShellDescription=选择打开终端时如何激活 cart�
 english.PowerShellDescription=Choose how cart is activated when you open a terminal.
 chinesesimplified.EnablePowerShell=在 PowerShell 7 中启用自动切换
 english.EnablePowerShell=Enable automatic switching in PowerShell 7
+chinesesimplified.EnableDaemon=启用后台加速（首次打开 Cart PowerShell 时启动）
+english.EnableDaemon=Use a background cache (starts when Cart first activates)
 chinesesimplified.PowerShellDetected=检测到 PowerShell %1。
 english.PowerShellDetected=Detected PowerShell %1.
 chinesesimplified.PowerShellLanguageMode=自动切换需要 FullLanguage 模式。仍可使用 cart 命令行工具。
@@ -106,9 +108,19 @@ chinesesimplified.UninstallLogDeleteFailed=未能删除以下临时安装日志�
 english.UninstallLogDeleteFailed=Could not delete the following temporary setup log:%n%1
 chinesesimplified.JavaShimConflict=程序目录中的 %1 已存在，且不是此安装管理的 Java 启动器。请先处理该文件，或选择其他程序目录。
 english.JavaShimConflict=%1 already exists and is not the Java launcher managed by this installation. Move the file or choose another program directory before continuing.
+chinesesimplified.CannotConfigureDaemon=无法配置 Cart 后台加速。请查看安装日志。
+english.CannotConfigureDaemon=Could not configure the Cart background cache. See the setup log.
+chinesesimplified.CannotStopDaemon=无法停止此安装的 Cart 后台。请结束该后台进程后重试。
+english.CannotStopDaemon=Could not stop this installation's Cart background process. Close it, then try again.
+
+chinesesimplified.StoppingDaemon=正在停止此安装的 Cart 后台进程…
+english.StoppingDaemon=Stopping this installation's Cart background process…
+chinesesimplified.DaemonStopTimeout=等待此安装的 Cart 后台进程退出超时。请结束该进程后重试。
+english.DaemonStopTimeout=Timed out waiting for this installation's Cart background process. Close it, then try again.
 
 [Files]
 Source: "{#SetupHelper}"; Flags: dontcopy
+Source: "{#CartExe}"; DestName: "cart-daemon-stop.exe"; Flags: dontcopy
 Source: "{#CartExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#CartExe}"; DestDir: "{app}"; DestName: "java.exe"; Flags: ignoreversion
 Source: "{#SetupHelper}"; DestDir: "{app}\setup"; Flags: ignoreversion
@@ -118,6 +130,9 @@ Name: "{userprograms}\cart\Cart PowerShell"; Filename: "{code:PowerShellExecutab
 
 [Registry]
 Root: HKCU; Subkey: "Software\cart-cli\Setup"; Flags: uninsdeletekey
+
+[UninstallDelete]
+Type: files; Name: "{app}\setup\cart-daemon-init.ps1"
 
 [Code]
 const
@@ -138,13 +153,14 @@ const
 var
   DataPage: TInputDirWizardPage;
   PowerShellPage: TWizardPage;
-  EnableProfile: TNewCheckBox;
+  EnableProfile, EnableDaemon: TNewCheckBox;
   ProbeExe, ProbeVersion, ProbeProfile, ProbePolicy, ProbeLanguage: String;
   HasPowerShell, ProfileEnabled: Boolean;
   PreviousApp, PreviousData: String;
   CommandBox: TNewEdit;
   FinishNote: String;
   CleanPath, CleanRoot, CleanLogs: Boolean;
+  DaemonStopTimedOut: Boolean;
 
 procedure RecordTemporarySetupLog;
 var
@@ -405,18 +421,26 @@ begin
   Result := ProbeExe;
 end;
 
+function PowerShellLiteral(Value: String): String;
+begin
+  StringChangeEx(Value, '''', '''''', True);
+  StringChangeEx(Value, #$2018, #$2018#$2018, True);
+  StringChangeEx(Value, #$2019, #$2019#$2019, True);
+  StringChangeEx(Value, #$201A, #$201A#$201A, True);
+  StringChangeEx(Value, #$201B, #$201B#$201B, True);
+  Result := '''' + Value + '''';
+end;
+
 function ActivationCode(Param: String): String;
 var
-  Exe: String;
+  Exe, Loader: String;
 begin
-  Exe := ExpandConstant('{app}\cart.exe');
-  StringChangeEx(Exe, '''', '''''', True);
-  StringChangeEx(Exe, #$2018, #$2018#$2018, True);
-  StringChangeEx(Exe, #$2019, #$2019#$2019, True);
-  StringChangeEx(Exe, #$201A, #$201A#$201A, True);
-  StringChangeEx(Exe, #$201B, #$201B#$201B, True);
-  Exe := '''' + Exe + '''';
-  Result := '& { if (Test-Path -LiteralPath ' + Exe + ') { $cartInit = & ' + Exe +
+  Exe := PowerShellLiteral(ExpandConstant('{app}\cart.exe'));
+  Loader := PowerShellLiteral(ExpandConstant('{app}\setup\cart-daemon-init.ps1'));
+  Result := '& { if (Test-Path -LiteralPath ' + Loader + ') { $cartInit = Get-Content -LiteralPath ' + Loader +
+    ' -Raw -Encoding utf8 -ErrorAction SilentlyContinue; if ($cartInit) { Invoke-Expression $cartInit; ' +
+    'if ($null -ne $global:CartJavaSession.Installed) { return } } }; ' +
+    'if (Test-Path -LiteralPath ' + Exe + ') { $cartInit = & ' + Exe +
     ' init pwsh | Out-String; if ($LASTEXITCODE -eq 0 -and $cartInit) { Invoke-Expression $cartInit } } }';
 end;
 
@@ -425,13 +449,17 @@ begin
   Result := HasPowerShell and (ProbeLanguage = 'FullLanguage') and EnableProfile.Checked;
 end;
 
-function EditProfile(const Action, Path, Code: String): Boolean;
+function EditProfile(const Action, Path, Code, PreviousCode: String): Boolean;
 var
   Status: Integer;
+  Args: String;
   Output: TExecOutput;
 begin
+  Args := Action + ' "' + Path + '" "' + Code + '"';
+  if PreviousCode <> '' then
+    Args := Args + ' "' + PreviousCode + '"';
   Result := ExecAndCaptureOutput(ExpandConstant('{app}\setup\cart-setup-helper.exe'),
-    Action + ' "' + Path + '" "' + Code + '"', '', SW_SHOWNORMAL, ewWaitUntilTerminated, Status, Output) and
+    Args, '', SW_HIDE, ewWaitUntilTerminated, Status, Output) and
     (Status = 0);
   if not Result and (GetArrayLength(Output.StdErr) > 0) then
     Log(Output.StdErr[0]);
@@ -448,7 +476,7 @@ begin
   Action := 'profile-remove';
   if StateNumber('ProfileCreated') = 1 then
     Action := 'profile-remove-created';
-  if EditProfile(Action, Path, Code) then begin
+  if EditProfile(Action, Path, Code, '') then begin
     RegDeleteValue(HKCU, StateKey, 'ProfilePath');
     RegDeleteValue(HKCU, StateKey, 'ProfileCode');
     RegDeleteValue(HKCU, StateKey, 'ProfileCreated');
@@ -458,7 +486,7 @@ end;
 
 procedure ConfigureProfile;
 var
-  Code, PreviousProfile: String;
+  Action, Code, PreviousCode, PreviousProfile: String;
   Created: Boolean;
 begin
   if not WantShortcut then begin
@@ -482,13 +510,84 @@ begin
   end;
   Created := not FileExists(ProbeProfile);
   Code := ActivationCode('');
-  if EditProfile('profile-add', ProbeProfile, Code) then begin
+  PreviousCode := StateText('ProfileCode');
+  Action := 'profile-add';
+  if (PreviousProfile = ProbeProfile) and (PreviousCode <> '') and (PreviousCode <> Code) then
+    Action := 'profile-replace'
+  else
+    PreviousCode := '';
+  if EditProfile(Action, ProbeProfile, Code, PreviousCode) then begin
     ProfileEnabled := True;
     SaveText('ProfilePath', ProbeProfile);
     SaveText('ProfileCode', Code);
     if PreviousProfile <> ProbeProfile then
       SaveNumber('ProfileCreated', Ord(Created));
   end;
+end;
+
+procedure ConfigureDaemon;
+var
+  Exe, Loader: String;
+  Output: TExecOutput;
+  Status: Integer;
+begin
+  Exe := ExpandConstant('{app}\cart.exe');
+  Loader := ExpandConstant('{app}\setup\cart-daemon-init.ps1');
+  if WantShortcut and EnableDaemon.Checked then begin
+    if not ExecAndCaptureOutput(ExpandConstant('{app}\setup\cart-setup-helper.exe'),
+      'daemon-loader "' + Exe + '" "' + Loader + '"', '', SW_HIDE, ewWaitUntilTerminated, Status, Output) or
+      (Status <> 0) then begin
+      if GetArrayLength(Output.StdErr) > 0 then
+        Log(Output.StdErr[0]);
+      RaiseException(CustomMessage('CannotConfigureDaemon'));
+    end;
+  end else if FileExists(Loader) and not DeleteFile(Loader) then
+    RaiseException(CustomMessage('CannotConfigureDaemon'));
+  SaveNumber('DaemonRequested', Ord(EnableDaemon.Checked));
+end;
+
+procedure DaemonStopOutput(const Line: String; const Error, FirstLine: Boolean);
+begin
+  if not Error and (Line = 'cart-daemon-stopping') then begin
+    Log(CustomMessage('StoppingDaemon'));
+    if not IsUninstaller then
+      WizardForm.PreparingLabel.Caption := CustomMessage('StoppingDaemon');
+  end else if not Error and (Line = 'cart-daemon-stop-timeout') then begin
+    DaemonStopTimedOut := True;
+    Log(CustomMessage('DaemonStopTimeout'));
+  end else
+    Log(Line);
+end;
+
+function DaemonStopFailure: String;
+begin
+  if DaemonStopTimedOut then
+    Result := CustomMessage('DaemonStopTimeout')
+  else
+    Result := CustomMessage('CannotStopDaemon');
+end;
+
+function StopInstalledDaemon(Directory: String): Boolean;
+var
+  Exe, Controller, Args: String;
+  Status: Integer;
+begin
+  DaemonStopTimedOut := False;
+  Exe := AddBackslash(Directory) + 'cart.exe';
+  Result := (Directory = '') or not FileExists(Exe);
+  if Result then
+    exit;
+  if IsUninstaller then begin
+    Controller := Exe;
+    Args := '--stop-installed-daemon';
+  end else begin
+    Controller := ExpandConstant('{tmp}\cart-daemon-stop.exe');
+    if not FileExists(Controller) then
+      ExtractTemporaryFile('cart-daemon-stop.exe');
+    Args := '--stop-installed-daemon "' + Exe + '"';
+  end;
+  Result := ExecAndLogOutput(Controller, Args, '', SW_HIDE, ewWaitUntilTerminated, Status, @DaemonStopOutput) and
+    (Status = 0);
 end;
 
 procedure ProbePowerShell;
@@ -522,6 +621,11 @@ var
 begin
   if not ShellExec('open', OfficialPowerShell, '', '', SW_SHOWNORMAL, ewNoWait, ErrorCode) then
     MsgBox(OfficialPowerShell, mbInformation, MB_OK);
+end;
+
+procedure UpdateDaemonOption(Sender: TObject);
+begin
+  EnableDaemon.Enabled := EnableProfile.Enabled and EnableProfile.Checked;
 end;
 
 procedure InitializeWizard;
@@ -558,6 +662,17 @@ begin
   EnableProfile.SetBounds(0, ScaleY(58), PowerShellPage.SurfaceWidth, ScaleY(22));
   EnableProfile.Checked := (PreviousApp = '') or (StateNumber('IntegrationRequested') <> 0);
 
+  EnableDaemon := TNewCheckBox.Create(PowerShellPage);
+  EnableDaemon.Parent := PowerShellPage.Surface;
+  EnableDaemon.Caption := CustomMessage('EnableDaemon');
+  EnableDaemon.SetBounds(ScaleX(18), ScaleY(84), PowerShellPage.SurfaceWidth - ScaleX(18), ScaleY(22));
+  EnableDaemon.Checked := not RegValueExists(HKCU, StateKey, 'DaemonRequested') or (StateNumber('DaemonRequested') <> 0);
+  case ExpandConstant('{param:CARTDAEMON|}') of
+    '0': EnableDaemon.Checked := False;
+    '1': EnableDaemon.Checked := True;
+  end;
+  EnableProfile.OnClick := @UpdateDaemonOption;
+
   if HasPowerShell then begin
     Status.Caption := FmtMessage(CustomMessage('PowerShellDetected'), [ProbeVersion]);
     if ProbeLanguage <> 'FullLanguage' then begin
@@ -565,10 +680,12 @@ begin
       EnableProfile.Enabled := False;
     end else if (ProbePolicy = 'Restricted') or (ProbePolicy = 'AllSigned') then
       Status.Caption := Status.Caption + ' ' + CustomMessage('PowerShellPolicy');
+    UpdateDaemonOption(nil);
     exit;
   end;
 
   EnableProfile.Visible := False;
+  EnableDaemon.Visible := False;
   if ProbeVersion = '' then begin
     Status.Caption := CustomMessage('PowerShellMissing');
     Command := 'winget install' + StablePackage;
@@ -660,6 +777,9 @@ begin
       Result := FmtMessage(CustomMessage('CannotWriteJdkDirectory'), [Directory])
     else if not DeleteFile(TestFile) then
       Result := FmtMessage(CustomMessage('CannotRemoveWriteTest'), [Directory]);
+    if Result = '' then
+      if not StopInstalledDaemon(PreviousApp) then
+        Result := DaemonStopFailure;
   end;
 end;
 
@@ -675,6 +795,7 @@ begin
   SaveText('JavaShimHash', GetSHA256OfFile(ExpandConstant('{app}\java.exe')));
   SaveText('DataDir', DataRoot);
   SaveNumber('IntegrationRequested', Ord(EnableProfile.Checked));
+  ConfigureDaemon;
   ConfigureProfile;
 
   FinishNote := FmtMessage(CustomMessage('FinishNote'), [AddBackslash(DataRoot) + 'java']);
@@ -714,8 +835,10 @@ begin
   CleanRoot := StateText('OwnedRoot') <> '';
   CleanLogs := RegGetValueNames(HKCU, TemporaryLogsKey, Files) and (GetArrayLength(Files) > 0);
   Result := True;
-  if UninstallSilent then
+  if UninstallSilent then begin
+    Result := StopInstalledDaemon(StateText('AppDir'));
     exit;
+  end;
 
 #if Ver >= EncodeVer(6, 6, 0)
   Form := CreateCustomForm(416, 175, True, True);
@@ -759,6 +882,10 @@ begin
     end;
   finally
     Form.Free;
+  end;
+  if Result and not StopInstalledDaemon(StateText('AppDir')) then begin
+    MsgBox(DaemonStopFailure, mbError, MB_OK);
+    Result := False;
   end;
 end;
 

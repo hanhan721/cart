@@ -247,6 +247,12 @@ fn run(args: &[String]) -> Result<()> {
         ["--serve"] => daemon::serve(),
         #[cfg(windows)]
         ["--launch"] => daemon::launch(),
+        #[cfg(windows)]
+        ["--stop-installed-daemon"] => daemon::stop_installed(&env::current_exe()?),
+        #[cfg(windows)]
+        ["--stop-installed-daemon", path] if Path::new(path).is_absolute() => {
+            daemon::stop_installed(Path::new(path))
+        }
         ["refresh"] => Err("Activate cart in PowerShell before running cart refresh".into()),
         ["--inventory"] => print_json(json!(discover(&install_root()?)?)),
         ["--read-project", file] => print_json(json!({"java": read_project(Path::new(file))?})),
