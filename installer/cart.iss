@@ -104,10 +104,13 @@ chinesesimplified.UninstallCleanLogs=删除此安装记录的临时安装日志
 english.UninstallCleanLogs=Delete temporary logs recorded by this installation
 chinesesimplified.UninstallLogDeleteFailed=未能删除以下临时安装日志：%n%1
 english.UninstallLogDeleteFailed=Could not delete the following temporary setup log:%n%1
+chinesesimplified.JavaShimConflict=程序目录中的 %1 已存在，且不是此安装管理的 Java 启动器。请先处理该文件，或选择其他程序目录。
+english.JavaShimConflict=%1 already exists and is not the Java launcher managed by this installation. Move the file or choose another program directory before continuing.
 
 [Files]
 Source: "{#SetupHelper}"; Flags: dontcopy
 Source: "{#CartExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#CartExe}"; DestDir: "{app}"; DestName: "java.exe"; Flags: ignoreversion
 Source: "{#SetupHelper}"; DestDir: "{app}\setup"; Flags: ignoreversion
 
 [Icons]
@@ -612,16 +615,36 @@ begin
     NewLine + NewLine + CustomMessage('AddUserPath');
 end;
 
+function CanInstallJavaShim(const Filename: String): Boolean;
+var
+  InstalledHash: String;
+begin
+  Result := not FileExists(Filename) and not DirExists(Filename);
+  if Result then
+    exit;
+  InstalledHash := StateText('JavaShimHash');
+  if (PreviousApp = '') or (InstalledHash = '') then
+    exit;
+  try
+    Result := CompareText(GetSHA256OfFile(Filename), InstalledHash) = 0;
+  except
+    Result := False;
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Directory, TestFile: String;
+  Directory, ShimPath, TestFile: String;
 begin
   Result := '';
   Directory := WizardDirValue;
+  ShimPath := AddBackslash(Directory) + 'java.exe';
   if not IsAbsoluteDirectory(Directory) then
     Result := CustomMessage('InvalidProgramDirectory')
   else if (PreviousApp <> '') and (CompareText(Directory, PreviousApp) <> 0) then
     Result := FmtMessage(CustomMessage('ReinstallProgramDirectory'), [PreviousApp])
+  else if not CanInstallJavaShim(ShimPath) then
+    Result := FmtMessage(CustomMessage('JavaShimConflict'), [ShimPath])
   else if not IsAbsoluteDirectory(DataRoot) then
     Result := CustomMessage('InvalidToolDirectory')
   else if (PreviousData <> '') and (CompareText(DataRoot, PreviousData) <> 0) then
@@ -649,6 +672,7 @@ begin
   SetDataRoot(DataRoot);
   AddUserPath(ExpandConstant('{app}'));
   SaveText('AppDir', ExpandConstant('{app}'));
+  SaveText('JavaShimHash', GetSHA256OfFile(ExpandConstant('{app}\java.exe')));
   SaveText('DataDir', DataRoot);
   SaveNumber('IntegrationRequested', Ord(EnableProfile.Checked));
   ConfigureProfile;

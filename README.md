@@ -8,7 +8,7 @@ cart 在 Windows 的 PowerShell 7.2+ 会话内，按当前项目的配置切换�
 
 安装器默认勾选 PowerShell 7 自动切换。遇到脚本策略限制时，可以从开始菜单打开 **Cart PowerShell**。缺少 PowerShell 7.2+ 时，向导提供可复制的 WinGet 命令和[微软官方安装页](https://learn.microsoft.com/powershell/scripting/install/install-powershell-on-windows)。更新后重新运行同一个 Setup 即可配置自动切换。
 
-CMD 和 Windows PowerShell 5.1 可以运行 `cart list` 和 `cart use java@21`。其中 `cart use` 会保存项目配置，进入已激活的 PowerShell 7.2+ 会话后才会应用 Java 环境。重装沿用已选目录。
+安装器也会安装 `java.exe` 启动器。重新打开 CMD 或 PowerShell 后，如果 `PATH` 优先找到这个启动器，直接输入 `java` 就会按当前项目选用 JDK，无需加载 PowerShell 配置。已有 Java 排在前面时会优先使用它。重装沿用已选目录。
 
 从 Windows 的「已安装的应用」或程序目录中的 `unins000.exe` 启动卸载。卸载时可以分别选择移除安装器添加的用户 `PATH` 项、恢复安装前的 `CART_INSTALL_ROOT`，以及删除安装时用 `/LOG` 生成并记录的临时日志。可用选项默认勾选，静默卸载采用相同默认值。用 `/LOG=路径` 保存的诊断日志、JDK 和项目配置会保留。cart 守护进程的缓存存放在内存中。
 
@@ -33,6 +33,20 @@ java = { distribution = "openjdk", version = "21.0.2" }
 ```
 
 项目可提交此文件。切目录时，子目录继承最近的 Java 配置；文件路径和修改时间都未变时复用解析结果。在原地修改配置、切 Git 分支或增加本机 JDK 后，可执行 `cart refresh` 立即应用。离开已配置的目录时，cart 恢复激活前的 Java 环境变量并移除自己加入的 `Path` 条目。
+
+## 一次性运行命令
+
+`cart exec` 为一次命令及其子进程设置 Java 环境。省略版本时使用当前目录或父目录的项目配置。整条目录链都没有 Java 配置时，命令继承调用者的环境。显式指定 `java@25` 时，会使用已安装的最高 25 系列补丁版本。
+
+```powershell
+cart exec -- java --version
+cart exec java@25 -- java --version
+cart exec -- .\mvnw.cmd clean
+```
+
+命令可以是原生可执行文件，也可以是显式指定的 `.cmd` 或 `.bat`。`cart exec` 不修改项目配置或当前终端的环境。Maven Wrapper 等程序可以从子进程环境读取 `JAVA_HOME`。
+
+直接输入 `java` 命中 Cart 启动器时，如果没有项目配置，Cart 会提示用 `cart list` 查看已安装版本，再用 `cart use java@25` 为项目选版本，或用 `cart exec java@25 -- java --version` 运行一次。用 `where.exe java` 查看命令候选路径，用 `java --version` 验证当前目录能否运行 Java。
 
 ## 可选后台加速
 

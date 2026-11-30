@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][string]$Setup,
     [Parameter(Mandatory)][string]$Work,
     [Parameter(Mandatory)][string]$JdkFixtures,
+    [string]$PreviousSetup,
     [string]$OldPowerShell,
     [string]$ProbeShell,
     [string]$TempRoot
@@ -11,6 +12,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $Setup = (Resolve-Path -LiteralPath $Setup).Path
 $JdkFixtures = (Resolve-Path -LiteralPath $JdkFixtures).Path
+if ($PreviousSetup) { $PreviousSetup = (Resolve-Path -LiteralPath $PreviousSetup).Path }
 $tempPrefix = if ($TempRoot) {
     $temp = (Get-Item -LiteralPath $TempRoot).FullName
     $env:TEMP = $temp
@@ -56,7 +58,7 @@ function Assert-UserSetting($Name, $Value, $Kind) {
     }
 }
 
-function Invoke-Installer([string]$Name, [switch]$TemporaryLog) {
+function Invoke-Installer([string]$Name, [string]$Installer = $Setup, [switch]$TemporaryLog, [switch]$ShimConflict) {
     $log = Join-Path $work "$Name.log"
     $logging = "/LOG=`"$log`""
     if ($TemporaryLog) {
@@ -64,8 +66,14 @@ function Invoke-Installer([string]$Name, [switch]$TemporaryLog) {
         $existingLogs = @(Get-ChildItem -LiteralPath $temp -Filter 'Setup Log *.txt' -File).FullName
         $logging = '/LOG'
     }
-    $result = Start-Process -FilePath $Setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', `
+    $result = Start-Process -FilePath $Installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', `
         "/DIR=`"$app`"", $logging -WindowStyle Hidden -Wait -PassThru
+    if ($ShimConflict) {
+        if ($result.ExitCode -eq 0 -or (Get-Content -Raw -LiteralPath $log) -notmatch 'already exists and is not the Java launcher|已存在，且不是此安装管理的 Java 启动器') {
+            throw "Setup did not report the Java shim conflict. See $log"
+        }
+        return
+    }
     if ($result.ExitCode -ne 0) { throw "Setup failed with exit code $($result.ExitCode). See $log" }
     if ($TemporaryLog) {
         $newLogs = @(Get-ChildItem -LiteralPath $temp -Filter 'Setup Log *.txt' -File | Where-Object {
@@ -90,6 +98,7 @@ function Invoke-Uninstall([string]$Name) {
         "/LOG=`"$log`"" -WindowStyle Hidden -Wait -PassThru
     if ($result.ExitCode -ne 0) { throw "Uninstall failed with exit code $($result.ExitCode). See $log" }
     if (Test-Path -LiteralPath (Join-Path $app 'cart.exe')) { throw 'Uninstall left cart.exe installed.' }
+    if (Test-Path -LiteralPath $shim) { throw 'Uninstall left the Java shim installed.' }
     Assert-UserSetting CART_INSTALL_ROOT $installRootBefore ExpandString
     Assert-UserSetting Path $expectedPath ExpandString
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($profileFile)) -ne $originalProfile) {
@@ -100,9 +109,23 @@ function Invoke-Uninstall([string]$Name) {
 }
 
 $env:PSExecutionPolicyPreference = 'RemoteSigned'
-$log = Invoke-Installer first-install
+$shim = Join-Path $app 'java.exe'
+New-Item -ItemType Directory -Path $app | Out-Null
+Set-Content -LiteralPath $shim -NoNewline -Value 'external java file'
+Invoke-Installer shim-conflict -ShimConflict
+if ((Get-Content -Raw -LiteralPath $shim) -cne 'external java file') { throw 'Setup overwrote the existing java.exe.' }
+Remove-Item -LiteralPath $shim
+
+if ($PreviousSetup) {
+    Invoke-Installer previous-install -Installer $PreviousSetup | Out-Null
+    if (Test-Path -LiteralPath $shim) { throw 'The previous installer already contains a Java shim.' }
+    $log = Invoke-Installer upgrade
+} else {
+    $log = Invoke-Installer first-install
+}
 if ($log.Content -notmatch 'PowerShell probe: 7\.[0-9.]+ FullLanguage RemoteSigned') { throw 'Supported PowerShell was not detected.' }
 $cart = Join-Path $app 'cart.exe'
+if ((Get-FileHash -LiteralPath $shim).Hash -ne (Get-FileHash -LiteralPath $cart).Hash) { throw 'Setup installed the wrong Java shim.' }
 if (!(Test-Path -LiteralPath (Join-Path $data 'java'))) { throw 'Setup did not create the java directory.' }
 & $cart list
 if ($LASTEXITCODE -ne 0) { throw 'cart list must work with an empty tool directory.' }
@@ -126,8 +149,29 @@ $desktopPowerShell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/
 & $desktopPowerShell -NoProfile -NonInteractive -Command 'cart list; exit $LASTEXITCODE'
 if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell 5.1 could not run the installed CLI.' }
 
+$project = (New-Item -ItemType Directory -Path (Join-Path $work 'shim project')).FullName
+$originalProcessPath = $env:Path
+Push-Location -LiteralPath $project
+try {
+    $env:Path = "$app;$env:SystemRoot\System32;$env:SystemRoot"
+    $env:CART_INSTALL_ROOT = $JdkFixtures
+    $missing = & $env:ComSpec /d /c 'java --version' 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 1 -or $missing -notmatch 'cart use java@25') { throw "CMD did not get the Cart shim hint: $missing" }
+    & $cart use java@25
+    if ($LASTEXITCODE -ne 0) { throw 'Could not configure the shim test project.' }
+    $version = & $env:ComSpec /d /c 'where java.exe && java --version' | Out-String
+    if ($LASTEXITCODE -ne 0 -or $version -notmatch '(?m)^openjdk 25\.') { throw "CMD did not launch the selected Java: $version" }
+    $version = & $shell -NoProfile -NonInteractive -Command 'java --version; exit $LASTEXITCODE' | Out-String
+    if ($LASTEXITCODE -ne 0 -or $version -notmatch '(?m)^openjdk 25\.') { throw "PowerShell did not launch the selected Java: $version" }
+} finally {
+    Pop-Location
+    $env:Path = $originalProcessPath
+    $env:CART_INSTALL_ROOT = $data
+}
+
 Invoke-Installer reinstall | Out-Null
 Assert-UserSetting Path "$app;$expectedPath" ExpandString
+if ((Get-FileHash -LiteralPath $shim).Hash -ne (Get-FileHash -LiteralPath $cart).Hash) { throw 'Reinstall installed the wrong Java shim.' }
 if ((Get-Content -Raw -LiteralPath $profileFile) -cne $profileText) { throw 'Reinstall changed the already configured profile.' }
 & $shell -NoProfile -File (Join-Path $PSScriptRoot 'pwsh.ps1') -Cart $cart -InstallRoot $JdkFixtures
 if ($LASTEXITCODE -ne 0) { throw 'Installed cart failed the Java switching test.' }

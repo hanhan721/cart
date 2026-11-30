@@ -20,4 +20,4 @@
 
 - Claude Code 的 `CLAUDE_ENV_FILE` 支持 Bash 会话注入。Windows PowerShell 对包含路径分隔符的变量值有限制，接入前需验证启动继承。[Claude Code Hooks](https://code.claude.com/docs/en/hooks#persist-environment-variables)
 - Gemini CLI 可加载项目 `.env`，也能用 `BeforeTool` 改写 shell 调用。Cursor 的 `preToolUse` 可更新 Shell 输入，需实测 CLI。Copilot CLI 的 hook `env` 作用于 hook 进程，OpenCode 则需按实际版本核对 shell 插件接口。[Gemini CLI Hooks](https://geminicli.com/docs/hooks/reference/#beforetool) · [Cursor Hooks](https://cursor.com/docs/hooks) · [Copilot CLI Hooks](https://docs.github.com/en/copilot/reference/hooks-reference)
-- 可以参考 mise 的 Java shim，为命中 shim 且环境未生效的调用返回非零状态，并提示 `cart exec -- java --version`。无项目 Java 配置且没有其他可用 Java 时，可提示 `cart exec java@<版本> -- java --version`。如果工具先找到真正的 `java.exe`，或 Wrapper 直接通过 `JAVA_HOME` 启动 Java，则由用户或 Agent 直接用 `cart exec` 包住原命令。[mise Shims](https://mise.jdx.dev/dev-tools/shims.html)
+- 安装器提供 Java shim。Agent 的 `PATH` 命中它时，`java` 会使用当前项目配置，无配置时会提示 `cart use` 和显式版本的 `cart exec`。如果 Agent 优先找到其他 Java，或 Wrapper 通过 `JAVA_HOME` 启动 Java，用 `cart exec` 包住原命令以应用 Cart 的项目环境。

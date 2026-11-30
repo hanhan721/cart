@@ -10,6 +10,8 @@ use toml_edit::{DocumentMut, InlineTable, Item, Table, value};
 
 #[cfg(windows)]
 mod daemon;
+#[cfg(windows)]
+mod java_exec;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Inventory = BTreeMap<String, PathBuf>;
@@ -248,15 +250,30 @@ fn run(args: &[String]) -> Result<()> {
         ["refresh"] => Err("Activate cart in PowerShell before running cart refresh".into()),
         ["--inventory"] => print_json(json!(discover(&install_root()?)?)),
         ["--read-project", file] => print_json(json!({"java": read_project(Path::new(file))?})),
-        _ => Err(
-            "Usage: cart list | cart use java@<major> | cart init pwsh [--daemon] | cart refresh"
-                .into(),
-        ),
+        _ => Err(concat!(
+            "Usage: cart list | cart use java@<major> | cart init pwsh [--daemon] | cart refresh",
+            " | cart exec [java@<major>] -- <program> [args...]"
+        )
+        .into()),
     }
 }
 
 fn main() -> ExitCode {
-    let args: Vec<_> = env::args().skip(1).collect();
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    #[cfg(windows)]
+    if let Some(result) = java_exec::dispatch(&args) {
+        match result {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("cart: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    let args: Vec<_> = args
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
