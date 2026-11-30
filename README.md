@@ -2,6 +2,16 @@
 
 cart 在 Windows 的 PowerShell 7.2+ 会话内，按当前项目的配置切换本机 OpenJDK。
 
+## 安装
+
+运行 `cart-<版本>-windows-x64-setup.exe`，选择程序目录和工具目录。两者默认分别为 `%LOCALAPPDATA%\Programs\cart` 和 `%LOCALAPPDATA%\cart\data`。安装器会将程序目录加入当前用户的 `Path`，并把工具目录设为 `CART_INSTALL_ROOT`。安装后关闭并重新打开 Windows Terminal 或 IDE，再运行 `cart list`。将解压好的 `openjdk-*` JDK 放进工具目录的 `java\` 子目录。
+
+安装器默认勾选 PowerShell 7 自动切换。遇到脚本策略限制时，可以从开始菜单打开 **Cart PowerShell**。缺少 PowerShell 7.2+ 时，向导提供可复制的 WinGet 命令和[微软官方安装页](https://learn.microsoft.com/powershell/scripting/install/install-powershell-on-windows)。更新后重新运行同一个 Setup 即可配置自动切换。
+
+CMD 和 Windows PowerShell 5.1 可以运行 `cart list` 和 `cart use java@21`。其中 `cart use` 会保存项目配置，进入已激活的 PowerShell 7.2+ 会话后才会应用 Java 环境。重装沿用已选目录。
+
+从 Windows 的「已安装的应用」或程序目录中的 `unins000.exe` 启动卸载。卸载时可以分别选择移除安装器添加的用户 `PATH` 项、恢复安装前的 `CART_INSTALL_ROOT`，以及删除安装时用 `/LOG` 生成并记录的临时日志。可用选项默认勾选，静默卸载采用相同默认值。用 `/LOG=路径` 保存的诊断日志、JDK 和项目配置会保留。cart 守护进程的缓存存放在内存中。
+
 ## 使用
 
 将预先解压的 OpenJDK 放在安装根目录的 `java\` 下，每套 JDK 使用 `openjdk-*` 目录名。目录内应有 `release` 和 `bin\java.exe`。将 `cart.exe` 放到 `Path` 后，在需要自动切换的终端运行：
@@ -44,6 +54,10 @@ $env:CART_INSTALL_ROOT = 'D:\tools\cart'
 每次 `cd` 先检查当前会话的配置缓存。缓存未命中时，等后台回复的总预算为 20 ms；激活和 `cart refresh` 的预算为 500 ms。后台超时或不可用时，cart 提示本次注入未完成，恢复原 Java 环境，目录切换仍成功。执行 `cart refresh` 可以重启后台并刷新当前项目。
 
 ## 构建和验证
+
+安装 Inno Setup 6.5 或更新版本后，在仓库根目录用 `pwsh -NoProfile -File installer/build.ps1` 构建安装包。可用 `-Iscc <路径>` 指定编译器。产物位于 `target/installer/`。
+
+在隔离的 Windows 用户中运行 `pwsh -NoProfile -File tests/installer.ps1 -Setup target/installer/cart-0.1.0-windows-x64-setup.exe -Work target/installer-smoke -JdkFixtures target/cart-fixtures -TempRoot "$env:LOCALAPPDATA\Temp"`，验证普通权限下使用标准临时目录的安装、重装、卸载和终端激活。`-Work` 指定尚未创建的测试目录。
 
 用 mise 安装项目锁定的 Rust，并在本次构建中使用 Windows GNU 工具链自带的链接器。
 

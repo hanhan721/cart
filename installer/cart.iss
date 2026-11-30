@@ -1,0 +1,752 @@
+[Setup]
+AppId=cart-cli
+AppName=cart
+AppVersion={#CartVersion}
+DefaultDirName={localappdata}\Programs\cart
+DefaultGroupName=cart
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64os
+ArchitecturesInstallIn64BitMode=x64os
+ChangesEnvironment=yes
+CloseApplications=no
+WizardStyle=modern
+ShowLanguageDialog=yes
+LanguageDetectionMethod=none
+UsePreviousLanguage=no
+OutputBaseFilename=cart-{#CartVersion}-windows-x64-setup
+UninstallDisplayIcon={app}\cart.exe
+
+[Languages]
+Name: chinesesimplified; MessagesFile: "ChineseSimplified.isl"
+Name: english; MessagesFile: "compiler:Default.isl"
+
+[Messages]
+chinesesimplified.SelectLanguageTitle=选择安装语言 / Select Setup Language
+chinesesimplified.SelectLanguageLabel=请选择安装语言。%nSelect the language to use during installation.
+
+[CustomMessages]
+chinesesimplified.ToolStorageTitle=工具存放位置
+english.ToolStorageTitle=Tool storage
+chinesesimplified.ToolStorageDescription=选择 cart 查找 JDK 的位置。
+english.ToolStorageDescription=Choose where cart will find your JDKs.
+chinesesimplified.ToolStoragePrompt=请选择一个可写入的目录，用于存放 JDK 和以后添加的工具。
+english.ToolStoragePrompt=Select a writable directory for JDKs and future tools.
+chinesesimplified.ToolDirectory=工具目录
+english.ToolDirectory=Tool directory
+chinesesimplified.PowerShellTitle=PowerShell 集成
+english.PowerShellTitle=PowerShell integration
+chinesesimplified.PowerShellDescription=选择打开终端时如何激活 cart。
+english.PowerShellDescription=Choose how cart is activated when you open a terminal.
+chinesesimplified.EnablePowerShell=在 PowerShell 7 中启用自动切换
+english.EnablePowerShell=Enable automatic switching in PowerShell 7
+chinesesimplified.PowerShellDetected=检测到 PowerShell %1。
+english.PowerShellDetected=Detected PowerShell %1.
+chinesesimplified.PowerShellLanguageMode=自动切换需要 FullLanguage 模式。仍可使用 cart 命令行工具。
+english.PowerShellLanguageMode=Automatic switching requires FullLanguage mode. The cart CLI is available.
+chinesesimplified.PowerShellPolicy=当前脚本策略不允许安装程序添加启动配置。请从开始菜单打开 Cart PowerShell。
+english.PowerShellPolicy=Your script policy prevents Setup from adding a startup block. Use Cart PowerShell from the Start menu.
+chinesesimplified.PowerShellMissing=未找到 PowerShell 7。可以先安装 cart，再在装好 PowerShell 后配置自动切换。
+english.PowerShellMissing=PowerShell 7 was not found. You can install cart now and set up automatic switching after installing PowerShell.
+chinesesimplified.PowerShellTooOld=检测到 PowerShell %1。自动切换需要 PowerShell 7.2 或更新版本。
+english.PowerShellTooOld=Detected PowerShell %1. Automatic switching requires PowerShell 7.2 or later.
+chinesesimplified.CopyCommand=复制命令
+english.CopyCommand=Copy command
+chinesesimplified.OfficialDownload=官方下载
+english.OfficialDownload=Official download
+chinesesimplified.ReinstallToolDirectory=此安装使用工具目录 %1。若要更换，请先卸载 cart，再重新运行安装程序。
+english.ReinstallToolDirectory=This installation uses %1. To choose another tool directory, uninstall and then run Setup again.
+chinesesimplified.InvalidToolDirectory=请选择不含分号的绝对路径作为工具目录。
+english.InvalidToolDirectory=Choose an absolute tool directory without semicolons.
+chinesesimplified.AddUserPath=将 cart 添加到当前用户的 PATH
+english.AddUserPath=Add cart to the current user PATH
+chinesesimplified.InvalidProgramDirectory=请选择不含分号的绝对路径作为程序目录。
+english.InvalidProgramDirectory=Choose an absolute program directory without semicolons.
+chinesesimplified.ReinstallProgramDirectory=现有的 cart 安装使用程序目录 %1。若要更换，请先卸载 cart。
+english.ReinstallProgramDirectory=An existing cart installation uses %1. Run its uninstaller before changing the program directory.
+chinesesimplified.ReuseToolDirectory=安装程序必须沿用现有的工具目录。
+english.ReuseToolDirectory=Setup must reuse the existing tool directory.
+chinesesimplified.CannotCreateJdkDirectory=无法创建 JDK 目录：%1
+english.CannotCreateJdkDirectory=Cannot create the JDK directory: %1
+chinesesimplified.CannotWriteJdkDirectory=无法写入 JDK 目录：%1
+english.CannotWriteJdkDirectory=Cannot write to the JDK directory: %1
+chinesesimplified.CannotRemoveWriteTest=无法删除此目录下的临时写入测试文件：%1
+english.CannotRemoveWriteTest=Cannot remove the temporary write test in: %1
+chinesesimplified.CannotSaveSettings=无法保存 cart 安装设置。
+english.CannotSaveSettings=Cannot save cart setup settings.
+chinesesimplified.CannotReadUserPath=无法读取当前用户的 PATH。
+english.CannotReadUserPath=Cannot read the user PATH.
+chinesesimplified.UnsupportedUserPath=当前用户的 PATH 使用了不受支持的注册表值类型。
+english.UnsupportedUserPath=The user PATH has an unsupported registry type.
+chinesesimplified.CannotAddUserPath=无法将 cart 添加到当前用户的 PATH。
+english.CannotAddUserPath=Cannot add cart to the user PATH.
+chinesesimplified.CannotReadToolDirectory=无法读取当前的工具目录设置。
+english.CannotReadToolDirectory=Cannot read the current tools directory setting.
+chinesesimplified.UnsupportedToolDirectory=CART_INSTALL_ROOT 使用了不受支持的注册表值类型。
+english.UnsupportedToolDirectory=CART_INSTALL_ROOT has an unsupported registry type.
+chinesesimplified.CannotSetToolDirectory=无法为当前用户设置 CART_INSTALL_ROOT。
+english.CannotSetToolDirectory=Cannot set CART_INSTALL_ROOT for the current user.
+chinesesimplified.FinishNote=关闭并重新打开终端，然后运行 cart list。请将解压后的 openjdk-* JDK 放入以下目录：%n%1
+english.FinishNote=Close and reopen your terminal, then run cart list. Place each unpacked openjdk-* JDK in:%n%1
+chinesesimplified.FinishPowerShellMissing=安装或升级 PowerShell 后，重新运行安装程序以启用自动切换。
+english.FinishPowerShellMissing=After installing or upgrading PowerShell, run Setup again to enable automatic switching.
+chinesesimplified.FinishPowerShellShortcut=从开始菜单打开 Cart PowerShell，即可使用自动切换。
+english.FinishPowerShellShortcut=Open Cart PowerShell from the Start menu to use automatic switching.
+chinesesimplified.UninstallCleanupTitle=卸载 cart
+english.UninstallCleanupTitle=Uninstall cart
+chinesesimplified.UninstallCleanupPrompt=请选择要同时清理的项目。卸载会移除 cart 和安装器添加的 PowerShell 集成，并保留 JDK 和项目配置。
+english.UninstallCleanupPrompt=Choose what else to clean up. Uninstall removes cart and its PowerShell integration and keeps your JDKs and project configuration.
+chinesesimplified.UninstallCleanPath=移除安装器加入用户 PATH 的目录
+english.UninstallCleanPath=Remove the directory added to your user PATH
+chinesesimplified.UninstallRestoreRoot=恢复安装前的 CART_INSTALL_ROOT
+english.UninstallRestoreRoot=Restore the previous CART_INSTALL_ROOT
+chinesesimplified.UninstallCleanLogs=删除此安装记录的临时安装日志
+english.UninstallCleanLogs=Delete temporary logs recorded by this installation
+chinesesimplified.UninstallLogDeleteFailed=未能删除以下临时安装日志：%n%1
+english.UninstallLogDeleteFailed=Could not delete the following temporary setup log:%n%1
+
+[Files]
+Source: "{#SetupHelper}"; Flags: dontcopy
+Source: "{#CartExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SetupHelper}"; DestDir: "{app}\setup"; Flags: ignoreversion
+
+[Icons]
+Name: "{userprograms}\cart\Cart PowerShell"; Filename: "{code:PowerShellExecutable}"; Parameters: "-NoLogo -NoProfile -NoExit -Command ""{code:ActivationCode}"""; WorkingDir: "{%USERPROFILE}"; Check: WantShortcut
+
+[Registry]
+Root: HKCU; Subkey: "Software\cart-cli\Setup"; Flags: uninsdeletekey
+
+[Code]
+const
+  StateKey = 'Software\cart-cli\Setup';
+  TemporaryLogsKey = 'Software\cart-cli\Setup\TemporaryLogs';
+  TemporaryLogMarker = 'cart setup: disposable temporary install log';
+  EnvironmentKey = 'Environment';
+  DataVariable = 'CART_INSTALL_ROOT';
+  PowerShellSection = 'PowerShell';
+  OfficialPowerShell = 'https://learn.microsoft.com/powershell/scripting/install/install-powershell-on-windows';
+  StablePackage = ' --id Microsoft.PowerShell --exact --source winget';
+  HKeyCurrentUser = $80000001;
+  RegSz = 1;
+  RegExpandSz = 2;
+  StringTypesNoExpand = $10000006;
+  WmCopy = $0301;
+
+var
+  DataPage: TInputDirWizardPage;
+  PowerShellPage: TWizardPage;
+  EnableProfile: TNewCheckBox;
+  ProbeExe, ProbeVersion, ProbeProfile, ProbePolicy, ProbeLanguage: String;
+  HasPowerShell, ProfileEnabled: Boolean;
+  PreviousApp, PreviousData: String;
+  CommandBox: TNewEdit;
+  FinishNote: String;
+  CleanPath, CleanRoot, CleanLogs: Boolean;
+
+procedure RecordTemporarySetupLog;
+var
+  LogFile: String;
+  I: Integer;
+begin
+  LogFile := ExpandConstant('{log}');
+  if LogFile = '' then
+    exit;
+  { Leave logs saved to an explicit /LOG=filename alone. }
+  for I := 1 to ParamCount do
+    if Pos('/LOG=', Uppercase(ParamStr(I))) = 1 then
+      exit;
+
+  Log(TemporaryLogMarker);
+  if not RegWriteStringValue(HKCU, TemporaryLogsKey, LogFile, '') then
+    Log('Could not record the temporary setup log for uninstall.');
+end;
+
+procedure RemoveTemporarySetupLogs;
+var
+  Files: TArrayOfString;
+  I: Integer;
+  Content: AnsiString;
+begin
+  if not RegGetValueNames(HKCU, TemporaryLogsKey, Files) then
+    exit;
+  for I := 0 to GetArrayLength(Files) - 1 do begin
+    { A different installer may have reused the temporary filename. }
+    if LoadStringFromFile(Files[I], Content) and (Pos(TemporaryLogMarker, Content) > 0) then
+      if not DeleteFile(Files[I]) and FileExists(Files[I]) then
+        SuppressibleMsgBox(FmtMessage(CustomMessage('UninstallLogDeleteFailed'), [Files[I]]),
+          mbInformation, MB_OK, IDOK);
+  end;
+end;
+
+function RegGetValueW(Key: LongWord; SubKey, Name: String; Flags: LongWord;
+  var ValueType: LongWord; Data: LongWord; var DataSize: LongWord): Longint;
+  external 'RegGetValueW@advapi32.dll stdcall';
+
+function RegSetKeyValueW(Key: LongWord; SubKey, Name: String; ValueType: LongWord;
+  Value: String; DataSize: LongWord): Longint;
+  external 'RegSetKeyValueW@advapi32.dll stdcall';
+
+function EnvType(const Name: String): LongWord;
+var
+  Size: LongWord;
+begin
+  Result := 0;
+  Size := 0;
+  if RegGetValueW(HKeyCurrentUser, EnvironmentKey, Name, StringTypesNoExpand, Result, 0, Size) <> 0 then
+    Result := 0;
+end;
+
+function WriteEnv(const Name, Value: String; ValueType: LongWord): Boolean;
+begin
+  if ValueType = 0 then
+    ValueType := RegExpandSz;
+  Result := RegSetKeyValueW(HKeyCurrentUser, EnvironmentKey, Name, ValueType, Value + #0, (Length(Value) + 1) * 2) = 0;
+end;
+
+function StateText(const Name: String): String;
+begin
+  Result := '';
+  RegQueryStringValue(HKCU, StateKey, Name, Result);
+end;
+
+function StateNumber(const Name: String): LongWord;
+begin
+  Result := 0;
+  RegQueryDWordValue(HKCU, StateKey, Name, Result);
+end;
+
+procedure SaveText(const Name, Value: String);
+begin
+  if not RegWriteStringValue(HKCU, StateKey, Name, Value) then
+    RaiseException(CustomMessage('CannotSaveSettings'));
+end;
+
+procedure SaveNumber(const Name: String; Value: LongWord);
+begin
+  if not RegWriteDWordValue(HKCU, StateKey, Name, Value) then
+    RaiseException(CustomMessage('CannotSaveSettings'));
+end;
+
+function DataRoot: String;
+begin
+  Result := RemoveBackslashUnlessRoot(Trim(DataPage.Values[0]));
+end;
+
+function IsAbsoluteDirectory(const Path: String): Boolean;
+begin
+  Result := (((Length(Path) >= 3) and (Path[2] = ':') and (Path[3] = '\')) or
+    (Copy(Path, 1, 2) = '\\')) and (Pos(';', Path) = 0);
+end;
+
+function FindCharacter(const Text, Character: String; First: Integer): Integer;
+var
+  Index: Integer;
+begin
+  { Pos can return an ANSI byte offset. Copy and Delete index UTF-16 strings. }
+  for Index := First to Length(Text) do
+    if Copy(Text, Index, 1) = Character then begin
+      Result := Index;
+      exit;
+    end;
+  Result := 0;
+end;
+
+function NextPathEntry(var Remaining: String; var HasEntry: Boolean): String;
+var
+  Delimiter: Integer;
+begin
+  Delimiter := FindCharacter(Remaining, ';', 1);
+  HasEntry := Delimiter > 0;
+  if HasEntry then begin
+    Result := Copy(Remaining, 1, Delimiter - 1);
+    Delete(Remaining, 1, Delimiter);
+  end else
+    Result := Remaining;
+end;
+
+function ExpandPathEntry(Entry: String): String;
+var
+  Close: Integer;
+  Value: String;
+begin
+  Result := '';
+  while Entry <> '' do begin
+    if Entry[1] = '%' then begin
+      Close := FindCharacter(Entry, '%', 2);
+      if Close > 2 then begin
+        Value := GetEnv(Copy(Entry, 2, Close - 2));
+        if Value = '' then
+          Value := Copy(Entry, 1, Close);
+        Result := Result + Value;
+        Delete(Entry, 1, Close);
+        continue;
+      end;
+    end;
+    Result := Result + Copy(Entry, 1, 1);
+    Delete(Entry, 1, 1);
+  end;
+end;
+
+function PathContains(Remaining, Directory: String; ValueType: LongWord): Boolean;
+var
+  More: Boolean;
+  Entry: String;
+begin
+  Result := True;
+  repeat
+    Entry := NextPathEntry(Remaining, More);
+    if CompareText(Entry, Directory) = 0 then
+      exit;
+    Entry := RemoveQuotes(Trim(Entry));
+    if (ValueType = RegExpandSz) and (Pos('%', Entry) > 0) then
+      Entry := ExpandPathEntry(Entry);
+    StringChangeEx(Entry, '/', '\', True);
+    if CompareText(RemoveBackslashUnlessRoot(Entry), Directory) = 0 then
+      exit;
+  until not More;
+  Result := False;
+end;
+
+procedure AddUserPath(const Directory: String);
+var
+  Current, Updated: String;
+  ValueType: LongWord;
+begin
+  Current := '';
+  ValueType := EnvType('Path');
+  if ValueType <> 0 then begin
+    if not RegQueryStringValue(HKCU, EnvironmentKey, 'Path', Current) then
+      RaiseException(CustomMessage('CannotReadUserPath'));
+  end else if RegValueExists(HKCU, EnvironmentKey, 'Path') then
+    RaiseException(CustomMessage('UnsupportedUserPath'));
+  if PathContains(Current, Directory, ValueType) then
+    exit;
+  Updated := Directory;
+  if Current <> '' then
+    Updated := Updated + ';' + Current;
+  if not WriteEnv('Path', Updated, ValueType) then
+    RaiseException(CustomMessage('CannotAddUserPath'));
+  SaveText('PathEntry', Directory);
+  SaveNumber('PathCreated', Ord(ValueType = 0));
+end;
+
+procedure RemoveUserPath;
+var
+  OwnedEntry, Remaining, Entry, Updated: String;
+  More, Removed, Kept: Boolean;
+begin
+  OwnedEntry := StateText('PathEntry');
+  if (OwnedEntry = '') or not RegQueryStringValue(HKCU, EnvironmentKey, 'Path', Remaining) then
+    exit;
+  Updated := '';
+  Removed := False;
+  Kept := False;
+  repeat
+    Entry := NextPathEntry(Remaining, More);
+    if (not Removed) and (Entry = OwnedEntry) then
+      Removed := True
+    else begin
+      if Kept then
+        Updated := Updated + ';';
+      Updated := Updated + Entry;
+      Kept := True;
+    end;
+  until not More;
+  if Removed then begin
+    if (Updated = '') and (StateNumber('PathCreated') = 1) then
+      RegDeleteValue(HKCU, EnvironmentKey, 'Path')
+    else
+      WriteEnv('Path', Updated, EnvType('Path'));
+  end;
+end;
+
+procedure SetDataRoot(const Root: String);
+var
+  Current: String;
+  ValueType: LongWord;
+begin
+  Current := '';
+  ValueType := EnvType(DataVariable);
+  if ValueType <> 0 then begin
+    if not RegQueryStringValue(HKCU, EnvironmentKey, DataVariable, Current) then
+      RaiseException(CustomMessage('CannotReadToolDirectory'));
+  end else if RegValueExists(HKCU, EnvironmentKey, DataVariable) then
+    RaiseException(CustomMessage('UnsupportedToolDirectory'));
+  if Current = Root then
+    exit;
+  SaveText('PreviousRoot', Current);
+  SaveNumber('PreviousRootType', ValueType);
+  if not WriteEnv(DataVariable, Root, RegSz) then
+    RaiseException(CustomMessage('CannotSetToolDirectory'));
+  SaveText('OwnedRoot', Root);
+end;
+
+procedure RestoreDataRoot;
+var
+  Current, OwnedRoot: String;
+  PreviousType: LongWord;
+begin
+  OwnedRoot := StateText('OwnedRoot');
+  if (OwnedRoot = '') or not RegQueryStringValue(HKCU, EnvironmentKey, DataVariable, Current) or
+    (Current <> OwnedRoot) then
+    exit;
+  PreviousType := StateNumber('PreviousRootType');
+  if PreviousType = 0 then
+    RegDeleteValue(HKCU, EnvironmentKey, DataVariable)
+  else
+    WriteEnv(DataVariable, StateText('PreviousRoot'), PreviousType);
+end;
+
+function PowerShellExecutable(Param: String): String;
+begin
+  Result := ProbeExe;
+end;
+
+function ActivationCode(Param: String): String;
+var
+  Exe: String;
+begin
+  Exe := ExpandConstant('{app}\cart.exe');
+  StringChangeEx(Exe, '''', '''''', True);
+  StringChangeEx(Exe, #$2018, #$2018#$2018, True);
+  StringChangeEx(Exe, #$2019, #$2019#$2019, True);
+  StringChangeEx(Exe, #$201A, #$201A#$201A, True);
+  StringChangeEx(Exe, #$201B, #$201B#$201B, True);
+  Exe := '''' + Exe + '''';
+  Result := '& { if (Test-Path -LiteralPath ' + Exe + ') { $cartInit = & ' + Exe +
+    ' init pwsh | Out-String; if ($LASTEXITCODE -eq 0 -and $cartInit) { Invoke-Expression $cartInit } } }';
+end;
+
+function WantShortcut: Boolean;
+begin
+  Result := HasPowerShell and (ProbeLanguage = 'FullLanguage') and EnableProfile.Checked;
+end;
+
+function EditProfile(const Action, Path, Code: String): Boolean;
+var
+  Status: Integer;
+  Output: TExecOutput;
+begin
+  Result := ExecAndCaptureOutput(ExpandConstant('{app}\setup\cart-setup-helper.exe'),
+    Action + ' "' + Path + '" "' + Code + '"', '', SW_SHOWNORMAL, ewWaitUntilTerminated, Status, Output) and
+    (Status = 0);
+  if not Result and (GetArrayLength(Output.StdErr) > 0) then
+    Log(Output.StdErr[0]);
+end;
+
+procedure RemoveProfile;
+var
+  Path, Code, Action: String;
+begin
+  Path := StateText('ProfilePath');
+  Code := StateText('ProfileCode');
+  if (Path = '') or (Code = '') then
+    exit;
+  Action := 'profile-remove';
+  if StateNumber('ProfileCreated') = 1 then
+    Action := 'profile-remove-created';
+  if EditProfile(Action, Path, Code) then begin
+    RegDeleteValue(HKCU, StateKey, 'ProfilePath');
+    RegDeleteValue(HKCU, StateKey, 'ProfileCode');
+    RegDeleteValue(HKCU, StateKey, 'ProfileCreated');
+  end else
+    Log('Could not remove the cart startup block from ' + Path);
+end;
+
+procedure ConfigureProfile;
+var
+  Code, PreviousProfile: String;
+  Created: Boolean;
+begin
+  if not WantShortcut then begin
+    if not EnableProfile.Checked then begin
+      RemoveProfile;
+      if StateNumber('ShortcutOwned') = 1 then begin
+        DeleteFile(ExpandConstant('{userprograms}\cart\Cart PowerShell.lnk'));
+        RegDeleteValue(HKCU, StateKey, 'ShortcutOwned');
+      end;
+    end;
+    exit;
+  end;
+  SaveNumber('ShortcutOwned', 1);
+  if (ProbePolicy = 'Restricted') or (ProbePolicy = 'AllSigned') then
+    exit;
+  PreviousProfile := StateText('ProfilePath');
+  if (PreviousProfile <> '') and (PreviousProfile <> ProbeProfile) then begin
+    RemoveProfile;
+    if StateText('ProfilePath') <> '' then
+      exit;
+  end;
+  Created := not FileExists(ProbeProfile);
+  Code := ActivationCode('');
+  if EditProfile('profile-add', ProbeProfile, Code) then begin
+    ProfileEnabled := True;
+    SaveText('ProfilePath', ProbeProfile);
+    SaveText('ProfileCode', Code);
+    if PreviousProfile <> ProbeProfile then
+      SaveNumber('ProfileCreated', Ord(Created));
+  end;
+end;
+
+procedure ProbePowerShell;
+var
+  Status: Integer;
+  Ini, Helper: String;
+begin
+  ExtractTemporaryFile('cart-setup-helper.exe');
+  Helper := ExpandConstant('{tmp}\cart-setup-helper.exe');
+  Ini := ExpandConstant('{tmp}\pwsh.ini');
+  if Exec(Helper, 'probe "' + Ini + '"', '', SW_HIDE, ewWaitUntilTerminated, Status) and (Status = 0) then begin
+    ProbeExe := GetIniString(PowerShellSection, 'Executable', '', Ini);
+    ProbeVersion := GetIniString(PowerShellSection, 'Version', '', Ini);
+    ProbeProfile := GetIniString(PowerShellSection, 'Profile', '', Ini);
+    ProbePolicy := GetIniString(PowerShellSection, 'Policy', '', Ini);
+    ProbeLanguage := GetIniString(PowerShellSection, 'Language', '', Ini);
+    HasPowerShell := GetIniString(PowerShellSection, 'Supported', '0', Ini) = '1';
+  end;
+  Log('PowerShell probe: ' + ProbeVersion + ' ' + ProbeLanguage + ' ' + ProbePolicy);
+end;
+
+procedure CopyCommand(Sender: TObject);
+begin
+  CommandBox.SelectAll;
+  SendMessage(CommandBox.Handle, WmCopy, 0, 0);
+end;
+
+procedure OpenPowerShellHelp(Sender: TObject);
+var
+  ErrorCode: Integer;
+begin
+  if not ShellExec('open', OfficialPowerShell, '', '', SW_SHOWNORMAL, ewNoWait, ErrorCode) then
+    MsgBox(OfficialPowerShell, mbInformation, MB_OK);
+end;
+
+procedure InitializeWizard;
+var
+  Status: TNewStaticText;
+  CopyButton, HelpButton: TNewButton;
+  InitialData, Command: String;
+begin
+  PreviousApp := StateText('AppDir');
+  PreviousData := StateText('DataDir');
+  InitialData := PreviousData;
+  if InitialData = '' then begin
+    InitialData := GetEnv(DataVariable);
+    if not IsAbsoluteDirectory(InitialData) then
+      InitialData := ExpandConstant('{localappdata}\cart\data');
+  end;
+  DataPage := CreateInputDirPage(wpSelectDir, CustomMessage('ToolStorageTitle'),
+    CustomMessage('ToolStorageDescription'), CustomMessage('ToolStoragePrompt'), False, '');
+  DataPage.Add(CustomMessage('ToolDirectory'));
+  DataPage.Values[0] := InitialData;
+
+  ProbePowerShell;
+  PowerShellPage := CreateCustomPage(DataPage.ID, CustomMessage('PowerShellTitle'),
+    CustomMessage('PowerShellDescription'));
+  Status := TNewStaticText.Create(PowerShellPage);
+  Status.Parent := PowerShellPage.Surface;
+  Status.AutoSize := False;
+  Status.WordWrap := True;
+  Status.SetBounds(0, 0, PowerShellPage.SurfaceWidth, ScaleY(54));
+
+  EnableProfile := TNewCheckBox.Create(PowerShellPage);
+  EnableProfile.Parent := PowerShellPage.Surface;
+  EnableProfile.Caption := CustomMessage('EnablePowerShell');
+  EnableProfile.SetBounds(0, ScaleY(58), PowerShellPage.SurfaceWidth, ScaleY(22));
+  EnableProfile.Checked := (PreviousApp = '') or (StateNumber('IntegrationRequested') <> 0);
+
+  if HasPowerShell then begin
+    Status.Caption := FmtMessage(CustomMessage('PowerShellDetected'), [ProbeVersion]);
+    if ProbeLanguage <> 'FullLanguage' then begin
+      Status.Caption := Status.Caption + ' ' + CustomMessage('PowerShellLanguageMode');
+      EnableProfile.Enabled := False;
+    end else if (ProbePolicy = 'Restricted') or (ProbePolicy = 'AllSigned') then
+      Status.Caption := Status.Caption + ' ' + CustomMessage('PowerShellPolicy');
+    exit;
+  end;
+
+  EnableProfile.Visible := False;
+  if ProbeVersion = '' then begin
+    Status.Caption := CustomMessage('PowerShellMissing');
+    Command := 'winget install' + StablePackage;
+  end else begin
+    Status.Caption := FmtMessage(CustomMessage('PowerShellTooOld'), [ProbeVersion]);
+    Command := 'winget upgrade' + StablePackage;
+  end;
+  CommandBox := TNewEdit.Create(PowerShellPage);
+  CommandBox.Parent := PowerShellPage.Surface;
+  CommandBox.ReadOnly := True;
+  CommandBox.Text := Command;
+  CommandBox.SetBounds(0, ScaleY(56), PowerShellPage.SurfaceWidth, ScaleY(24));
+
+  CopyButton := TNewButton.Create(PowerShellPage);
+  CopyButton.Parent := PowerShellPage.Surface;
+  CopyButton.Caption := CustomMessage('CopyCommand');
+  CopyButton.SetBounds(0, ScaleY(88), ScaleX(112), ScaleY(24));
+  CopyButton.OnClick := @CopyCommand;
+  HelpButton := TNewButton.Create(PowerShellPage);
+  HelpButton.Parent := PowerShellPage.Surface;
+  HelpButton.Caption := CustomMessage('OfficialDownload');
+  HelpButton.SetBounds(ScaleX(122), ScaleY(88), ScaleX(125), ScaleY(24));
+  HelpButton.OnClick := @OpenPowerShellHelp;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if CurPageID = DataPage.ID then begin
+    if (PreviousData <> '') and (CompareText(DataRoot, PreviousData) <> 0) then begin
+      MsgBox(FmtMessage(CustomMessage('ReinstallToolDirectory'), [PreviousData]), mbError, MB_OK);
+      Result := False;
+    end else if not IsAbsoluteDirectory(DataRoot) then begin
+      MsgBox(CustomMessage('InvalidToolDirectory'), mbError, MB_OK);
+      Result := False;
+    end;
+  end;
+end;
+
+function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
+  MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
+begin
+  Result := MemoDirInfo + NewLine + NewLine + CustomMessage('ToolDirectory') + NewLine + Space + DataRoot +
+    NewLine + NewLine + CustomMessage('AddUserPath');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Directory, TestFile: String;
+begin
+  Result := '';
+  Directory := WizardDirValue;
+  if not IsAbsoluteDirectory(Directory) then
+    Result := CustomMessage('InvalidProgramDirectory')
+  else if (PreviousApp <> '') and (CompareText(Directory, PreviousApp) <> 0) then
+    Result := FmtMessage(CustomMessage('ReinstallProgramDirectory'), [PreviousApp])
+  else if not IsAbsoluteDirectory(DataRoot) then
+    Result := CustomMessage('InvalidToolDirectory')
+  else if (PreviousData <> '') and (CompareText(DataRoot, PreviousData) <> 0) then
+    Result := CustomMessage('ReuseToolDirectory')
+  else begin
+    Directory := AddBackslash(DataRoot) + 'java';
+    if not ForceDirectories(Directory) then begin
+      Result := FmtMessage(CustomMessage('CannotCreateJdkDirectory'), [Directory]);
+      exit;
+    end;
+    TestFile := GenerateUniqueName(AddBackslash(Directory), '.cart-write-test');
+    if (TestFile = '') or not SaveStringToFile(TestFile, '', False) then
+      Result := FmtMessage(CustomMessage('CannotWriteJdkDirectory'), [Directory])
+    else if not DeleteFile(TestFile) then
+      Result := FmtMessage(CustomMessage('CannotRemoveWriteTest'), [Directory]);
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssDone then
+    RecordTemporarySetupLog;
+  if CurStep <> ssPostInstall then
+    exit;
+  SetDataRoot(DataRoot);
+  AddUserPath(ExpandConstant('{app}'));
+  SaveText('AppDir', ExpandConstant('{app}'));
+  SaveText('DataDir', DataRoot);
+  SaveNumber('IntegrationRequested', Ord(EnableProfile.Checked));
+  ConfigureProfile;
+
+  FinishNote := FmtMessage(CustomMessage('FinishNote'), [AddBackslash(DataRoot) + 'java']);
+  if not HasPowerShell then
+    FinishNote := FinishNote + #13#10#13#10 + CustomMessage('FinishPowerShellMissing')
+  else if WantShortcut and not ProfileEnabled then
+    FinishNote := FinishNote + #13#10#13#10 + CustomMessage('FinishPowerShellShortcut');
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID = wpFinished then
+    WizardForm.FinishedLabel.Caption := FinishNote;
+end;
+
+function CleanupCheckBox(Form: TSetupForm; Y: Integer; const MessageName: String;
+  Available: Boolean): TNewCheckBox;
+begin
+  Result := TNewCheckBox.Create(Form);
+  Result.Parent := Form;
+  Result.Caption := CustomMessage(MessageName);
+  Result.SetBounds(ScaleX(12), ScaleY(Y), Form.ClientWidth - ScaleX(24), ScaleY(24));
+  Result.Enabled := Available;
+  Result.Checked := Available;
+end;
+
+function InitializeUninstall: Boolean;
+var
+  Form: TSetupForm;
+  Prompt: TNewStaticText;
+  PathOption, RootOption, LogsOption: TNewCheckBox;
+  ContinueButton, CancelButton: TNewButton;
+  Files: TArrayOfString;
+  ButtonWidth: Integer;
+begin
+  CleanPath := StateText('PathEntry') <> '';
+  CleanRoot := StateText('OwnedRoot') <> '';
+  CleanLogs := RegGetValueNames(HKCU, TemporaryLogsKey, Files) and (GetArrayLength(Files) > 0);
+  Result := True;
+  if UninstallSilent then
+    exit;
+
+#if Ver >= EncodeVer(6, 6, 0)
+  Form := CreateCustomForm(416, 175, True, True);
+#else
+  Form := CreateCustomForm;
+  Form.ClientWidth := ScaleX(416);
+  Form.ClientHeight := ScaleY(175);
+#endif
+  try
+    Form.Caption := CustomMessage('UninstallCleanupTitle');
+    Prompt := TNewStaticText.Create(Form);
+    Prompt.Parent := Form;
+    Prompt.AutoSize := False;
+    Prompt.WordWrap := True;
+    Prompt.Caption := CustomMessage('UninstallCleanupPrompt');
+    Prompt.SetBounds(ScaleX(12), ScaleY(12), Form.ClientWidth - ScaleX(24), ScaleY(42));
+
+    PathOption := CleanupCheckBox(Form, 57, 'UninstallCleanPath', CleanPath);
+    RootOption := CleanupCheckBox(Form, 81, 'UninstallRestoreRoot', CleanRoot);
+    LogsOption := CleanupCheckBox(Form, 105, 'UninstallCleanLogs', CleanLogs);
+
+    ContinueButton := TNewButton.Create(Form);
+    ContinueButton.Parent := Form;
+    ContinueButton.Caption := SetupMessage(msgButtonNext);
+    ContinueButton.Default := True;
+    ContinueButton.ModalResult := mrOk;
+    CancelButton := TNewButton.Create(Form);
+    CancelButton.Parent := Form;
+    CancelButton.Caption := SetupMessage(msgButtonCancel);
+    CancelButton.Cancel := True;
+    CancelButton.ModalResult := mrCancel;
+    ButtonWidth := Form.CalculateButtonWidth([ContinueButton.Caption, CancelButton.Caption]);
+    ContinueButton.SetBounds(Form.ClientWidth - 2 * ButtonWidth - ScaleX(18), ScaleY(140), ButtonWidth, ScaleY(24));
+    CancelButton.SetBounds(Form.ClientWidth - ButtonWidth - ScaleX(12), ScaleY(140), ButtonWidth, ScaleY(24));
+
+    Result := Form.ShowModal = mrOk;
+    if Result then begin
+      CleanPath := PathOption.Checked;
+      CleanRoot := RootOption.Checked;
+      CleanLogs := LogsOption.Checked;
+    end;
+  finally
+    Form.Free;
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then begin
+    RemoveProfile;
+    if CleanPath then
+      RemoveUserPath;
+    if CleanRoot then
+      RestoreDataRoot;
+    if CleanLogs then
+      RemoveTemporarySetupLogs;
+  end;
+end;
