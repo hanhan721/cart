@@ -28,18 +28,18 @@ chinesesimplified.SelectLanguageLabel=请选择安装语言。%nSelect the langu
 [CustomMessages]
 chinesesimplified.ToolStorageTitle=工具存放位置
 english.ToolStorageTitle=Tool storage
-chinesesimplified.ToolStorageDescription=选择 cart 查找 JDK 的位置。
-english.ToolStorageDescription=Choose where cart will find your JDKs.
-chinesesimplified.ToolStoragePrompt=请选择一个可写入的目录，用于存放 JDK 和以后添加的工具。
-english.ToolStoragePrompt=Select a writable directory for JDKs and future tools.
+chinesesimplified.ToolStorageDescription=选择 Cart 查找工具的位置。
+english.ToolStorageDescription=Choose where Cart finds managed tools.
+chinesesimplified.ToolStoragePrompt=请选择一个可写入的目录，用于存放 Java、Node.js、Go 和 Python。
+english.ToolStoragePrompt=Select a writable directory for Java, Node.js, Go, and Python.
 chinesesimplified.ToolDirectory=工具目录
 english.ToolDirectory=Tool directory
 chinesesimplified.PowerShellTitle=PowerShell 集成
 english.PowerShellTitle=PowerShell integration
-chinesesimplified.PowerShellDescription=选择打开终端时如何激活 cart。
-english.PowerShellDescription=Choose how cart is activated when you open a terminal.
-chinesesimplified.EnablePowerShell=在 PowerShell 7 中启用自动切换
-english.EnablePowerShell=Enable automatic switching in PowerShell 7
+chinesesimplified.PowerShellDescription=配置 PowerShell 中的工具版本切换。
+english.PowerShellDescription=Configure tool version switching in PowerShell.
+chinesesimplified.EnablePowerShell=在 PowerShell 7 中自动切换工具版本
+english.EnablePowerShell=Switch tool versions automatically in PowerShell 7
 chinesesimplified.EnableDaemon=启用后台加速（首次激活 Cart 时启动）
 english.EnableDaemon=Use a background cache (starts when Cart first activates)
 chinesesimplified.PowerShellDetected=检测到 PowerShell %1。
@@ -68,10 +68,10 @@ chinesesimplified.ReinstallProgramDirectory=现有的 cart 安装使用程序目
 english.ReinstallProgramDirectory=An existing cart installation uses %1. Run its uninstaller before changing the program directory.
 chinesesimplified.ReuseToolDirectory=安装程序必须沿用现有的工具目录。
 english.ReuseToolDirectory=Setup must reuse the existing tool directory.
-chinesesimplified.CannotCreateJdkDirectory=无法创建 JDK 目录：%1
-english.CannotCreateJdkDirectory=Cannot create the JDK directory: %1
-chinesesimplified.CannotWriteJdkDirectory=无法写入 JDK 目录：%1
-english.CannotWriteJdkDirectory=Cannot write to the JDK directory: %1
+chinesesimplified.CannotCreateJdkDirectory=无法创建工具子目录：%1
+english.CannotCreateJdkDirectory=Could not create the tool subdirectory: %1
+chinesesimplified.CannotWriteJdkDirectory=无法写入工具子目录：%1
+english.CannotWriteJdkDirectory=Could not write to the tool subdirectory: %1
 chinesesimplified.CannotRemoveWriteTest=无法删除此目录下的临时写入测试文件：%1
 english.CannotRemoveWriteTest=Cannot remove the temporary write test in: %1
 chinesesimplified.CannotSaveSettings=无法保存 cart 安装设置。
@@ -88,16 +88,16 @@ chinesesimplified.UnsupportedToolDirectory=CART_INSTALL_ROOT 使用了不受支�
 english.UnsupportedToolDirectory=CART_INSTALL_ROOT has an unsupported registry type.
 chinesesimplified.CannotSetToolDirectory=无法为当前用户设置 CART_INSTALL_ROOT。
 english.CannotSetToolDirectory=Cannot set CART_INSTALL_ROOT for the current user.
-chinesesimplified.FinishNote=将解压后的工具按“工具\版本”放入以下目录，例如 java\21.0.2。已有 openjdk-* JDK 请改用版本号作目录名。重新打开终端后运行 cart list。%n%1
-english.FinishNote=Place unpacked tools under the following directory using tool\version, for example java\21.0.2. Rename existing openjdk-* directories to the version number. Reopen your terminal and run cart list.%n%1
+chinesesimplified.FinishNote=工具目录：%1%n重新打开终端，运行 cart list 查看可用版本。
+english.FinishNote=Tool directory: %1%nReopen your terminal and run cart list to see available versions.
 chinesesimplified.FinishPowerShellMissing=安装或升级 PowerShell 后，重新运行安装程序以启用自动切换。
 english.FinishPowerShellMissing=After installing or upgrading PowerShell, run Setup again to enable automatic switching.
 chinesesimplified.FinishPowerShellShortcut=从开始菜单打开 Cart PowerShell，即可使用自动切换。
 english.FinishPowerShellShortcut=Open Cart PowerShell from the Start menu to use automatic switching.
 chinesesimplified.UninstallCleanupTitle=卸载 cart
 english.UninstallCleanupTitle=Uninstall cart
-chinesesimplified.UninstallCleanupPrompt=请选择要同时清理的项目。卸载会移除 cart 和安装器添加的 PowerShell 集成，并保留 JDK 和项目配置。
-english.UninstallCleanupPrompt=Choose what else to clean up. Uninstall removes cart and its PowerShell integration and keeps your JDKs and project configuration.
+chinesesimplified.UninstallCleanupPrompt=请选择要同时清理的项目。卸载会移除 Cart 和安装器添加的 PowerShell 集成，并保留已存放的工具和项目配置。
+english.UninstallCleanupPrompt=Choose what else to clean up. Uninstall removes Cart and its PowerShell integration and keeps your tools and project configuration.
 chinesesimplified.UninstallCleanPath=移除安装器加入用户 PATH 的目录
 english.UninstallCleanPath=Remove the directory added to your user PATH
 chinesesimplified.UninstallRestoreRoot=恢复安装前的 CART_INSTALL_ROOT
@@ -823,7 +823,7 @@ begin
   ConfigureDaemon;
   ConfigureProfile;
 
-  FinishNote := FmtMessage(CustomMessage('FinishNote'), [AddBackslash(DataRoot) + 'java']);
+  FinishNote := FmtMessage(CustomMessage('FinishNote'), [DataRoot]);
   if not HasPowerShell then
     FinishNote := FinishNote + #13#10#13#10 + CustomMessage('FinishPowerShellMissing')
   else if WantShortcut and not ProfileEnabled then
