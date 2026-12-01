@@ -14,6 +14,8 @@ cart 在 Windows 的 PowerShell 7.2+ 会话内，按当前项目的配置切换�
 
 安装器会在 Cart 程序目录安装 `java.exe`、`go.exe`、`python.exe` 和 `node.exe` 启动器（shim）。重新打开 CMD 或 PowerShell 后，如果 `PATH` 优先找到 Cart 的启动器，直接输入工具命令就会使用当前项目选定的版本，无需加载 PowerShell 配置。可以用 `where.exe go` 等命令查看候选路径。重装沿用已选目录。
 
+交互式 CMD 和旧版 PowerShell 默认会在启动时显示提示，说明 PowerShell 7.2+ 支持切目录自动换版本和可选的后台加速。CMD 使用 `/d` 启动时会跳过提示。旧版 PowerShell 的执行策略须允许加载用户配置文件，调整策略后可重新运行安装器以补写配置。静默安装可用 `/CARTSTARTUPNOTICE=0` 关闭当次安装的提示。
+
 在安装向导中选择简体中文后，Cart 命令、工具启动器和 PowerShell 集成会使用中文提示。选择 English 后使用英文。安装器会在覆盖文件前自动停止当前登录会话中属于该安装的旧后台，包括早期版本手动启动的后台。
 
 从 Windows 的「已安装的应用」或程序目录中的 `unins000.exe` 启动卸载。卸载时可以分别选择移除安装器添加的用户 `PATH` 项、恢复安装前的 `CART_INSTALL_ROOT`，以及删除安装时用 `/LOG` 生成并记录的临时日志。可用选项默认勾选，静默卸载采用相同默认值。用 `/LOG=路径` 保存的诊断日志、JDK 和项目配置会保留。cart 守护进程的缓存存放在内存中。
