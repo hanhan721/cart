@@ -42,12 +42,13 @@ if ($ChildProject) {
 }
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-try { $pipeName = "cart-v2-$($identity.User.Value)-$((Get-Process -Id $PID).SessionId)" }
-finally { $identity.Dispose() }
+try {
+    $userSid = $identity.User.Value
+    $pipeName = "cart-v2-$userSid-$((Get-Process -Id $PID).SessionId)"
+} finally { $identity.Dispose() }
 
 function Connect-Probe {
-    $options = [IO.Pipes.PipeOptions]::CurrentUserOnly
-    $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $pipeName, [IO.Pipes.PipeDirection]::InOut, $options)
+    $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $pipeName, [IO.Pipes.PipeDirection]::InOut)
     try { $pipe.Connect(0); return $pipe }
     catch [TimeoutException] { $pipe.Dispose(); return $null }
 }
@@ -65,11 +66,14 @@ function Stop-TestDaemon {
 }
 
 function Start-Fault([bool]$Malformed) {
-    Start-Job -ArgumentList $pipeName, $Malformed -ScriptBlock {
-        param($Name, $Malformed)
-        $options = [IO.Pipes.PipeOptions]::Asynchronous -bor [IO.Pipes.PipeOptions]::CurrentUserOnly
-        $server = [IO.Pipes.NamedPipeServerStream]::new(
-            $Name, [IO.Pipes.PipeDirection]::InOut, 1, [IO.Pipes.PipeTransmissionMode]::Byte, $options)
+    Start-Job -ArgumentList $pipeName, $userSid, $Malformed -ScriptBlock {
+        param($Name, $UserSid, $Malformed)
+        $sid = [Security.Principal.SecurityIdentifier]::new($UserSid)
+        $security = [IO.Pipes.PipeSecurity]::new()
+        $security.SetOwner($sid)
+        $security.SetAccessRule([IO.Pipes.PipeAccessRule]::new($sid, 'FullControl', 'Allow'))
+        $server = [IO.Pipes.NamedPipeServerStreamAcl]::Create(
+            $Name, 'InOut', 1, 'Byte', 'Asynchronous', 0, 0, $security)
         $deadline = [Threading.CancellationTokenSource]::new(4000)
         try {
             'ready'

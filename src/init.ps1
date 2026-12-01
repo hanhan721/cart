@@ -103,7 +103,7 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
         if (-not $Path -or -not [IO.Path]::IsPathFullyQualified($Path)) {
             throw $messages.root
         }
-        $options = [IO.Pipes.PipeOptions]::Asynchronous -bor [IO.Pipes.PipeOptions]::CurrentUserOnly
+        $options = [IO.Pipes.PipeOptions]::Asynchronous
         $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $state.PipeName, [IO.Pipes.PipeDirection]::InOut, $options)
         try {
             $Token.ThrowIfCancellationRequested()
@@ -113,6 +113,13 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
                 Start-CartDaemonProcess $state.Exe
                 [void]$pipe.ConnectAsync(500, $Token).GetAwaiter().GetResult()
             }
+            # CurrentUserOnly compares the token's default owner, which can be Administrators.
+            $security = [IO.Pipes.PipesAclExtensions]::GetAccessControl($pipe)
+            $owner = $security.GetOwner([Security.Principal.SecurityIdentifier])
+            $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+            try {
+                if ($owner -ne $identity.User) { throw $messages.pipeOwner }
+            } finally { $identity.Dispose() }
             $request = @{ op = $Operation; path = $Path; force = [bool]$Force }
             if ($InvalidateInventory) { $request.invalidate_inventory = $InvalidateInventory }
             $json = ConvertTo-Json -Compress -InputObject $request

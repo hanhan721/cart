@@ -341,6 +341,7 @@ fn shell_messages() -> Value {
     json!({
         "noData": choose("cart returned no data (exit code {0})", "Cart 未返回数据，退出代码为 {0}。"),
         "pipeClosed": choose("cart daemon closed the pipe", "与 Cart 后台的连接已断开。"),
+        "pipeOwner": choose("Cart daemon pipe is not owned by the current Windows account", "Cart 后台管道的所有者与当前 Windows 账户不一致。"),
         "startFailed": choose("Could not start cart daemon (WMI code {0})", "无法启动 Cart 后台进程（WMI 错误代码 {0}）。"),
         "root": choose("Set CART_INSTALL_ROOT to an absolute tool installation root", "请将 CART_INSTALL_ROOT 设置为工具目录的绝对路径。"),
         "unavailable": choose("cart daemon is unavailable; run cart refresh", "Cart 后台当前不可用。请运行 `cart refresh` 重试。"),
