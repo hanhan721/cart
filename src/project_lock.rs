@@ -28,13 +28,32 @@ mod platform {
     }
 
     pub fn acquire(path: &Path) -> crate::Result<ProjectLock> {
-        let path = path
-            .parent()
-            .expect("project path has a directory")
-            .canonicalize()?;
+        acquire_in(
+            path.parent().expect("project path has a directory"),
+            "project",
+            choose(
+                "Timed out waiting to update cart.toml",
+                "等待更新 cart.toml 超时。",
+            ),
+        )
+    }
+
+    pub fn acquire_shims(directory: &Path) -> crate::Result<ProjectLock> {
+        acquire_in(
+            directory,
+            "shims",
+            choose(
+                "Timed out waiting to update Cart shims",
+                "等待更新 Cart 启动器超时。",
+            ),
+        )
+    }
+
+    fn acquire_in(directory: &Path, kind: &str, timeout: &str) -> crate::Result<ProjectLock> {
+        let path = directory.canonicalize()?;
         let mut hash = DefaultHasher::new();
         path.to_string_lossy().to_lowercase().hash(&mut hash);
-        let name: Vec<_> = format!("Local\\cart-project-{:016x}", hash.finish())
+        let name: Vec<_> = format!("Local\\cart-{kind}-{:016x}", hash.finish())
             .encode_utf16()
             .chain([0])
             .collect();
@@ -49,11 +68,7 @@ mod platform {
                 let error = io::Error::last_os_error();
                 unsafe { CloseHandle(handle) };
                 if status == 0x102 {
-                    Err(choose(
-                        "Timed out waiting to update cart.toml",
-                        "等待更新 cart.toml 超时。",
-                    )
-                    .into())
+                    Err(timeout.into())
                 } else {
                     Err(error.into())
                 }
@@ -63,7 +78,7 @@ mod platform {
 }
 
 #[cfg(windows)]
-pub use platform::acquire;
+pub use platform::{acquire, acquire_shims};
 
 #[cfg(not(windows))]
 pub fn acquire(_path: &std::path::Path) -> crate::Result<std::sync::MutexGuard<'static, ()>> {

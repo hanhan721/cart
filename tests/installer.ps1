@@ -70,8 +70,8 @@ function Invoke-Installer([string]$Name, [string]$Installer = $Setup, [switch]$T
     if ($DaemonOption -ne '') { $arguments += "/CARTDAEMON=$DaemonOption" }
     $result = Start-Process -FilePath $Installer -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
     if ($ShimConflict) {
-        if ($result.ExitCode -eq 0 -or (Get-Content -Raw -LiteralPath $log) -notmatch 'already exists and is not the Java launcher|已存在，且不是此安装管理的 Java 启动器') {
-            throw "Setup did not report the Java shim conflict. See $log"
+        if ($result.ExitCode -eq 0 -or (Get-Content -Raw -LiteralPath $log) -notmatch 'already exists and is not (the Java|a) launcher|已存在，且不是此安装管理的( Java )?启动器') {
+            throw "Setup did not report the shim conflict. See $log"
         }
         return
     }
@@ -99,7 +99,9 @@ function Invoke-Uninstall([string]$Name) {
         "/LOG=`"$log`"" -WindowStyle Hidden -Wait -PassThru
     if ($result.ExitCode -ne 0) { throw "Uninstall failed with exit code $($result.ExitCode). See $log" }
     if (Test-Path -LiteralPath (Join-Path $app 'cart.exe')) { throw 'Uninstall left cart.exe installed.' }
-    if (Test-Path -LiteralPath $shim) { throw 'Uninstall left the Java shim installed.' }
+    foreach ($launcher in $builtInShims + @($customShim)) {
+        if (Test-Path -LiteralPath $launcher) { throw "Uninstall left the launcher installed: $launcher" }
+    }
     if (Test-Path -LiteralPath $loader) { throw 'Uninstall left the Cart activation script installed.' }
     if (Test-Path -LiteralPath $languageFile) { throw 'Uninstall left the Cart language setting installed.' }
     if (Get-InstalledDaemon) { throw 'Uninstall left the Cart background running.' }
@@ -138,7 +140,9 @@ function Assert-InstalledActivation([bool]$Background, [switch]$Chinese) {
 
 $env:PSExecutionPolicyPreference = 'RemoteSigned'
 $cart = Join-Path $app 'cart.exe'
+$builtInShims = @('java.exe', 'node.exe', 'go.exe', 'python.exe') | ForEach-Object { Join-Path $app $_ }
 $shim = Join-Path $app 'java.exe'
+$customShim = Join-Path $app 'cart-probe-command.exe'
 $loader = Join-Path $app 'setup/cart-daemon-init.ps1'
 $languageFile = Join-Path $app 'setup/cart-language'
 New-Item -ItemType Directory -Path $app | Out-Null
@@ -146,6 +150,11 @@ Set-Content -LiteralPath $shim -NoNewline -Value 'external java file'
 Invoke-Installer shim-conflict -ShimConflict
 if ((Get-Content -Raw -LiteralPath $shim) -cne 'external java file') { throw 'Setup overwrote the existing java.exe.' }
 Remove-Item -LiteralPath $shim
+$externalNode = Join-Path $app 'node.exe'
+Set-Content -LiteralPath $externalNode -NoNewline -Value 'external node file'
+Invoke-Installer node-shim-conflict -ShimConflict
+if ((Get-Content -Raw -LiteralPath $externalNode) -cne 'external node file') { throw 'Setup overwrote the existing node.exe.' }
+Remove-Item -LiteralPath $externalNode
 
 if ($PreviousSetup) {
     Invoke-Installer previous-install -Installer $PreviousSetup | Out-Null
@@ -159,7 +168,9 @@ if ($PreviousSetup) {
 }
 if ($log.Content -notmatch 'PowerShell 检测结果：7\.[0-9.]+ FullLanguage RemoteSigned') { throw 'Supported PowerShell was not reported in Chinese.' }
 if ((Get-Content -Raw -LiteralPath $languageFile) -cne 'zh-CN') { throw 'Setup did not save the Chinese language choice.' }
-if ((Get-FileHash -LiteralPath $shim).Hash -ne (Get-FileHash -LiteralPath $cart).Hash) { throw 'Setup installed the wrong Java shim.' }
+foreach ($launcher in $builtInShims) {
+    if ((Get-FileHash -LiteralPath $launcher).Hash -ne (Get-FileHash -LiteralPath $cart).Hash) { throw "Setup installed the wrong shim: $launcher" }
+}
 if (!(Test-Path -LiteralPath (Join-Path $data 'java'))) { throw 'Setup did not create the java directory.' }
 & $cart list
 if ($LASTEXITCODE -ne 0) { throw 'cart list must work with an empty tool directory.' }
@@ -194,6 +205,10 @@ try {
     $env:CART_INSTALL_ROOT = $JdkFixtures
     $missing = & $env:ComSpec /d /c 'java --version' 2>&1 | Out-String
     if ($LASTEXITCODE -ne 1 -or $missing -notmatch '当前目录及其父目录均未配置 Java 版本。') { throw "CMD did not get the Chinese Cart shim hint: $missing" }
+    $missing = & $env:ComSpec /d /c 'go version' 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 1 -or $missing -notmatch '当前目录及其父目录均未配置 Go 版本。') { throw "CMD did not get the Chinese Go shim hint: $missing" }
+    $missing = & $shell -NoProfile -NonInteractive -Command 'node --version; exit $LASTEXITCODE' 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 1 -or $missing -notmatch 'cart list node') { throw "PowerShell did not get the Node.js shim hint: $missing" }
     $selection = & $cart use java@25 | Out-String
     if ($LASTEXITCODE -ne 0 -or $selection -notmatch '已将当前项目的 Java 版本设为 OpenJDK 25\.') { throw "CLI selection was not reported in Chinese: $selection" }
     $env:CART_TEST_LOADER = $loader
@@ -207,6 +222,13 @@ try {
     if ($LASTEXITCODE -ne 0 -or $version -notmatch '(?m)^openjdk 25\.') { throw "CMD did not launch the selected Java: $version" }
     $version = & $shell -NoProfile -NonInteractive -Command 'java --version; exit $LASTEXITCODE' | Out-String
     if ($LASTEXITCODE -ne 0 -or $version -notmatch '(?m)^openjdk 25\.') { throw "PowerShell did not launch the selected Java: $version" }
+
+    $env:CART_INSTALL_ROOT = $data
+    $probeBin = (New-Item -ItemType Directory -Force -Path (Join-Path $data 'probe/1.0/bin')).FullName
+    Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32/cmd.exe') -Destination (Join-Path $probeBin 'cart-probe-command.exe')
+    Set-Content -LiteralPath (Join-Path $data 'tools.toml') -Value '[tools.probe]', "exe = 'bin\cart-probe-command.exe'"
+    & $env:ComSpec /d /c 'cart refresh && cart use probe@1.0 && cart-probe-command /d /c exit 37'
+    if ($LASTEXITCODE -ne 37) { throw "CMD did not run the custom shim and preserve the exit code: $LASTEXITCODE" }
 } finally {
     Pop-Location
     [Console]::OutputEncoding = $originalOutputEncoding
@@ -226,10 +248,14 @@ Invoke-Installer enable-daemon -DaemonOption '1' | Out-Null
 if (!(Test-Path -LiteralPath $loader) -or (Get-InstalledDaemon)) { throw 'Enabling the daemon did not wait for the first shell.' }
 Assert-InstalledActivation $true
 Assert-UserSetting Path "$app;$expectedPath" ExpandString
-if ((Get-FileHash -LiteralPath $shim).Hash -ne (Get-FileHash -LiteralPath $cart).Hash) { throw 'Reinstall installed the wrong Java shim.' }
+foreach ($launcher in $builtInShims + @($customShim)) {
+    if ((Get-FileHash -LiteralPath $launcher).Hash -ne (Get-FileHash -LiteralPath $cart).Hash) { throw "Reinstall installed the wrong shim: $launcher" }
+}
 if ((Get-Content -Raw -LiteralPath $profileFile) -cne $profileText) { throw 'Reinstall changed the already configured profile.' }
 & $shell -NoProfile -File (Join-Path $PSScriptRoot 'pwsh.ps1') -Cart $cart -InstallRoot $JdkFixtures
 if ($LASTEXITCODE -ne 0) { throw 'Installed cart failed the Java switching test.' }
+& $cart refresh
+if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $customShim)) { throw 'Cart could not resync the custom shim before uninstall.' }
 Invoke-Uninstall first-uninstall
 if (!(Test-Path -LiteralPath $log.Path)) { throw 'Uninstall removed an explicitly named setup log.' }
 

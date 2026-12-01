@@ -6,8 +6,8 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-struct Rule {
-    exe: PathBuf,
+pub(crate) struct Rule {
+    pub(crate) exe: PathBuf,
     version_args: Vec<String>,
     home_env: Vec<String>,
 }
@@ -98,7 +98,7 @@ pub fn version_parts(version: &str) -> Option<Vec<u32>> {
     Some(parts)
 }
 
-fn rules(root: &Path) -> Result<BTreeMap<String, Rule>> {
+pub(crate) fn rules(root: &Path) -> Result<BTreeMap<String, Rule>> {
     let mut rules = BTreeMap::from([
         (
             "java".into(),
@@ -211,6 +211,15 @@ fn read_strings(
 }
 
 pub fn discover(root: &Path) -> Result<Inventory> {
+    discover_filtered(root, None)
+}
+
+#[cfg(windows)]
+pub fn discover_tool(root: &Path, tool: &str) -> Result<Inventory> {
+    discover_filtered(root, Some(tool))
+}
+
+pub(crate) fn check_root(root: &Path) -> Result<()> {
     if !fs::metadata(root)?.is_dir() {
         return Err(choose(
             "CART_INSTALL_ROOT must be a directory",
@@ -218,8 +227,16 @@ pub fn discover(root: &Path) -> Result<Inventory> {
         )
         .into());
     }
+    Ok(())
+}
+
+fn discover_filtered(root: &Path, only: Option<&str>) -> Result<Inventory> {
+    check_root(root)?;
     let mut inventory = Inventory::new();
     for (tool, rule) in rules(root)? {
+        if only.is_some_and(|name| name != tool) {
+            continue;
+        }
         let dir = root.join(&tool);
         let mut versions = BTreeMap::new();
         match fs::read_dir(&dir) {

@@ -108,6 +108,10 @@ chinesesimplified.UninstallLogDeleteFailed=未能删除以下临时安装日志�
 english.UninstallLogDeleteFailed=Could not delete the following temporary setup log:%n%1
 chinesesimplified.JavaShimConflict=程序目录中的 %1 已存在，且不是此安装管理的 Java 启动器。请先处理该文件，或选择其他程序目录。
 english.JavaShimConflict=%1 already exists and is not the Java launcher managed by this installation. Move the file or choose another program directory before continuing.
+chinesesimplified.ShimConflict=程序目录中的 %1 已存在，且不是此安装管理的启动器。请先处理该文件，或选择其他程序目录。
+english.ShimConflict=%1 already exists and is not a launcher managed by this installation. Move the file or choose another program directory before continuing.
+chinesesimplified.CannotMaintainShims=无法更新 Cart 的自定义启动器。请检查程序目录中正在使用的文件和安装日志。
+english.CannotMaintainShims=Could not update the custom Cart launchers. Check for files in use in the program directory and see the setup log.
 chinesesimplified.CannotConfigureDaemon=无法配置 Cart 后台加速。请查看安装日志。
 english.CannotConfigureDaemon=Could not configure the Cart background cache. See the setup log.
 chinesesimplified.CannotStopDaemon=无法停止此安装的 Cart 后台。请结束该后台进程后重试。
@@ -128,6 +132,9 @@ Source: "{#SetupHelper}"; Flags: dontcopy
 Source: "{#CartExe}"; DestName: "cart-daemon-stop.exe"; Flags: dontcopy
 Source: "{#CartExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#CartExe}"; DestDir: "{app}"; DestName: "java.exe"; Flags: ignoreversion
+Source: "{#CartExe}"; DestDir: "{app}"; DestName: "go.exe"; Flags: ignoreversion
+Source: "{#CartExe}"; DestDir: "{app}"; DestName: "python.exe"; Flags: ignoreversion
+Source: "{#CartExe}"; DestDir: "{app}"; DestName: "node.exe"; Flags: ignoreversion
 Source: "{#SetupHelper}"; DestDir: "{app}\setup"; Flags: ignoreversion
 
 [Icons]
@@ -756,14 +763,25 @@ begin
     NewLine + NewLine + CustomMessage('AddUserPath');
 end;
 
-function CanInstallJavaShim(const Filename: String): Boolean;
+function BuiltInShim(Index: Integer): String;
+begin
+  case Index of
+    0: Result := 'java';
+    1: Result := 'go';
+    2: Result := 'python';
+    3: Result := 'node';
+  end;
+end;
+
+function CanInstallShim(const Filename, Tool: String): Boolean;
 var
   InstalledHash: String;
 begin
   Result := not FileExists(Filename) and not DirExists(Filename);
   if Result then
     exit;
-  InstalledHash := StateText('JavaShimHash');
+  { The registry key comparison is case-insensitive, including the legacy JavaShimHash. }
+  InstalledHash := StateText(Tool + 'ShimHash');
   if (PreviousApp = '') or (InstalledHash = '') then
     exit;
   try
@@ -773,20 +791,57 @@ begin
   end;
 end;
 
+function BuiltInShimConflict(const Directory: String): String;
+var
+  Index: Integer;
+  Tool, Filename, MessageId: String;
+begin
+  Result := '';
+  for Index := 0 to 3 do begin
+    Tool := BuiltInShim(Index);
+    Filename := AddBackslash(Directory) + Tool + '.exe';
+    if not CanInstallShim(Filename, Tool) then begin
+      MessageId := 'ShimConflict';
+      if Tool = 'java' then
+        MessageId := 'JavaShimConflict';
+      Result := FmtMessage(CustomMessage(MessageId), [Filename]);
+      exit;
+    end;
+  end;
+end;
+
+function MaintainCustomShims(const Action: String): Boolean;
+var
+  Directory, Exe: String;
+  ResultCode: Integer;
+begin
+  Directory := ExpandConstant('{app}');
+  if not FileExists(AddBackslash(Directory) + 'setup\cart-shims.json') then begin
+    Result := True;
+    exit;
+  end;
+  Exe := AddBackslash(Directory) + 'cart.exe';
+  Result := Exec(Exe, Action, Directory, SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Result := Result and (ResultCode = 0);
+  if not Result then
+    Log(Action + ' exited with ' + IntToStr(ResultCode));
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Directory, ShimPath, TestFile: String;
+  Directory, TestFile: String;
 begin
   Result := '';
   Directory := WizardDirValue;
-  ShimPath := AddBackslash(Directory) + 'java.exe';
   if not IsAbsoluteDirectory(Directory) then
     Result := CustomMessage('InvalidProgramDirectory')
   else if (PreviousApp <> '') and (CompareText(Directory, PreviousApp) <> 0) then
-    Result := FmtMessage(CustomMessage('ReinstallProgramDirectory'), [PreviousApp])
-  else if not CanInstallJavaShim(ShimPath) then
-    Result := FmtMessage(CustomMessage('JavaShimConflict'), [ShimPath])
-  else if not IsAbsoluteDirectory(DataRoot) then
+    Result := FmtMessage(CustomMessage('ReinstallProgramDirectory'), [PreviousApp]);
+  if Result = '' then
+    Result := BuiltInShimConflict(Directory);
+  if Result <> '' then
+    exit;
+  if not IsAbsoluteDirectory(DataRoot) then
     Result := CustomMessage('InvalidToolDirectory')
   else if (PreviousData <> '') and (CompareText(DataRoot, PreviousData) <> 0) then
     Result := CustomMessage('ReuseToolDirectory')
@@ -808,6 +863,9 @@ begin
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Index: Integer;
+  Tool: String;
 begin
   if CurStep = ssDone then
     RecordTemporarySetupLog;
@@ -816,10 +874,15 @@ begin
   SetDataRoot(DataRoot);
   AddUserPath(ExpandConstant('{app}'));
   SaveText('AppDir', ExpandConstant('{app}'));
-  SaveText('JavaShimHash', GetSHA256OfFile(ExpandConstant('{app}\java.exe')));
+  for Index := 0 to 3 do begin
+    Tool := BuiltInShim(Index);
+    SaveText(Tool + 'ShimHash', GetSHA256OfFile(ExpandConstant('{app}') + '\' + Tool + '.exe'));
+  end;
   SaveText('DataDir', DataRoot);
   SaveNumber('IntegrationRequested', Ord(EnableProfile.Checked));
   SaveLanguage;
+  if not MaintainCustomShims('--upgrade-shims') then
+    SuppressibleMsgBox(CustomMessage('CannotMaintainShims'), mbError, MB_OK, IDOK);
   ConfigureDaemon;
   ConfigureProfile;
 
@@ -917,6 +980,8 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then begin
+    if not MaintainCustomShims('--remove-shims') then
+      RaiseException(CustomMessage('CannotMaintainShims'));
     RemoveProfile;
     if CleanPath then
       RemoveUserPath;
