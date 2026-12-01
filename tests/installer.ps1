@@ -22,11 +22,15 @@ $tempPrefix = if ($TempRoot) {
 $work = (New-Item -ItemType Directory -Path $Work).FullName
 $state = 'HKCU:\Software\cart-cli\Setup'
 $userEnv = 'HKCU:\Environment'
+$cmdSettings = 'HKCU:\Software\Microsoft\Command Processor'
 $shell = Join-Path $PSHOME 'pwsh.exe'
+$desktopPowerShell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+$desktopProfile = & $desktopPowerShell -NoProfile -NonInteractive -Command '$PROFILE.CurrentUserAllHosts'
 $profileFile = if ($ProbeShell) { Join-Path $work 'probe-profile.ps1' } else { $PROFILE.CurrentUserAllHosts }
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'cart/Cart PowerShell.lnk'
-if ((Test-Path $state) -or (Test-Path -LiteralPath $profileFile) -or (Test-Path -LiteralPath $shortcut)) {
-    throw 'Run this test from an isolated Windows user account with no cart installation or PowerShell profile.'
+if ((Test-Path $state) -or (Test-Path -LiteralPath $profileFile) -or (Test-Path -LiteralPath $desktopProfile) -or
+    (Test-Path -LiteralPath $shortcut) -or ('AutoRun' -in (Get-Item -LiteralPath $cmdSettings -ErrorAction Ignore).Property)) {
+    throw 'Run this test from an isolated Windows user account with no cart installation, PowerShell profile, or CMD AutoRun.'
 }
 
 $app = Join-Path $work "cart 中文 ' ’"
@@ -48,6 +52,9 @@ $originalProfile = [Convert]::ToBase64String([IO.File]::ReadAllBytes($profileFil
 if (!(Test-Path -LiteralPath $userEnv)) { New-Item -Path $userEnv | Out-Null }
 New-ItemProperty -Path $userEnv -Name Path -PropertyType ExpandString -Value $expectedPath -Force | Out-Null
 New-ItemProperty -Path $userEnv -Name CART_INSTALL_ROOT -PropertyType ExpandString -Value $installRootBefore -Force | Out-Null
+if (!(Test-Path -LiteralPath $cmdSettings)) { New-Item -Path $cmdSettings | Out-Null }
+$originalAutoRun = '@set "CART_TEST_EXISTING_AUTORUN=%LOCALAPPDATA%"'
+New-ItemProperty -Path $cmdSettings -Name AutoRun -PropertyType ExpandString -Value $originalAutoRun | Out-Null
 
 function Assert-UserSetting($Name, $Value, $Kind) {
     $key = Get-Item -LiteralPath $userEnv
@@ -58,7 +65,7 @@ function Assert-UserSetting($Name, $Value, $Kind) {
     }
 }
 
-function Invoke-Installer([string]$Name, [string]$Installer = $Setup, [switch]$TemporaryLog, [switch]$ShimConflict, [string]$DaemonOption, [string]$Language = 'english') {
+function Invoke-Installer([string]$Name, [string]$Installer = $Setup, [switch]$TemporaryLog, [switch]$ShimConflict, [string]$DaemonOption, [string]$Language = 'english', [string]$StartupNotice) {
     $log = Join-Path $work "$Name.log"
     $logging = "/LOG=`"$log`""
     if ($TemporaryLog) {
@@ -68,6 +75,7 @@ function Invoke-Installer([string]$Name, [string]$Installer = $Setup, [switch]$T
     }
     $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LANG=$Language", "/DIR=`"$app`"", $logging)
     if ($DaemonOption -ne '') { $arguments += "/CARTDAEMON=$DaemonOption" }
+    if ($StartupNotice -ne '') { $arguments += "/CARTSTARTUPNOTICE=$StartupNotice" }
     $result = Start-Process -FilePath $Installer -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
     if ($ShimConflict) {
         if ($result.ExitCode -eq 0 -or (Get-Content -Raw -LiteralPath $log) -notmatch 'already exists and is not (the Java|a) launcher|已存在，且不是此安装管理的( Java )?启动器') {
@@ -107,11 +115,26 @@ function Invoke-Uninstall([string]$Name) {
     if (Get-InstalledDaemon) { throw 'Uninstall left the Cart background running.' }
     Assert-UserSetting CART_INSTALL_ROOT $installRootBefore ExpandString
     Assert-UserSetting Path $expectedPath ExpandString
+    Assert-CmdAutoRun $false
+    if (Test-Path -LiteralPath $desktopProfile) { throw 'Uninstall left a Cart-created Windows PowerShell profile.' }
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($profileFile)) -ne $originalProfile) {
         throw 'Uninstall did not preserve the original profile bytes.'
     }
     if (Test-Path -LiteralPath $shortcut) { throw 'Uninstall did not remove the cart shortcut.' }
     if (!(Test-Path -LiteralPath (Join-Path $data 'java/keep.txt'))) { throw 'Uninstall removed tool data.' }
+}
+
+function Assert-CmdAutoRun([bool]$Notice) {
+    $key = Get-Item -LiteralPath $cmdSettings
+    $actual = $key.GetValue('AutoRun', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    $expected = $originalAutoRun
+    if ($Notice) {
+        $scriptPath = Join-Path $app 'setup\cart-cmd-notice.cmd'
+        $expected = '@if exist "{0}" call "{0}" & {1}' -f $scriptPath, $originalAutoRun
+    }
+    if ($actual -cne $expected -or $key.GetValueKind('AutoRun') -ne 'ExpandString') {
+        throw "CMD AutoRun does not preserve the existing value and type in startup notice mode $Notice."
+    }
 }
 
 function Get-InstalledDaemon {
@@ -190,11 +213,22 @@ $firstDaemon = @(Get-InstalledDaemon)
 if ($firstDaemon.Count -ne 1) { throw 'The first shell did not leave exactly one background process.' }
 Assert-InstalledActivation $true -Chinese
 if ((Get-InstalledDaemon).Id -ne $firstDaemon[0].Id) { throw 'The next shell did not reuse the same Cart daemon.' }
+Assert-CmdAutoRun $true
+$scriptOutput = & $env:ComSpec /c 'echo cmd-script-output& exit /b 37'
+if ($LASTEXITCODE -ne 37 -or ($scriptOutput -join "`n") -cne 'cmd-script-output') {
+    throw 'The CMD startup tip changed a scripted CMD invocation.'
+}
 & $env:ComSpec /d /c "where cart.exe && cart list"
 if ($LASTEXITCODE -ne 0) { throw 'CMD could not find and run the installed CLI.' }
-$desktopPowerShell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
 & $desktopPowerShell -NoProfile -NonInteractive -Command 'cart list; exit $LASTEXITCODE'
 if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell 5.1 could not run the installed CLI.' }
+if ((Get-Content -Raw -LiteralPath $desktopProfile) -notmatch 'startup-notice') {
+    throw 'Setup did not configure the Windows PowerShell startup tip.'
+}
+$scriptOutput = & $desktopPowerShell -NoLogo -NonInteractive -Command 'Write-Output "desktop-script-output"; exit 37'
+if ($LASTEXITCODE -ne 37 -or ($scriptOutput -join "`n") -cne 'desktop-script-output') {
+    throw 'The startup tip changed a scripted Windows PowerShell invocation.'
+}
 
 $project = (New-Item -ItemType Directory -Path (Join-Path $work 'shim project')).FullName
 $originalProcessPath = $env:Path
@@ -237,15 +271,22 @@ try {
     $env:CART_INSTALL_ROOT = $data
 }
 
-Invoke-Installer disable-daemon -DaemonOption '0' | Out-Null
+Invoke-Installer disable-daemon -DaemonOption '0' -StartupNotice '0' | Out-Null
+Assert-CmdAutoRun $false
+if (Test-Path -LiteralPath $desktopProfile) { throw 'Disabling the tip left the Windows PowerShell profile.' }
 if ((Test-Path -LiteralPath $loader) -or (Get-InstalledDaemon)) { throw 'Disabling the daemon did not stop it and remove the loader.' }
 if ((Get-Content -Raw -LiteralPath $languageFile) -cne 'en') { throw 'Setup did not save the English language choice on reinstall.' }
 $help = & $cart unknown-command 2>&1 | Out-String
 if ($LASTEXITCODE -ne 1 -or $help -notmatch 'Usage: cart') { throw "Reinstalled Cart did not use English: $help" }
 Assert-InstalledActivation $false
 Invoke-Installer reinstall-disabled | Out-Null
+Assert-CmdAutoRun $true
+if ((Get-Content -Raw -LiteralPath $desktopProfile) -notmatch 'startup-notice') {
+    throw 'A default reinstall did not restore the Windows PowerShell startup tip.'
+}
 if (Test-Path -LiteralPath $loader) { throw 'Reinstall did not remember the disabled daemon setting.' }
-Invoke-Installer enable-daemon -DaemonOption '1' | Out-Null
+Invoke-Installer enable-daemon -DaemonOption '1' -StartupNotice '1' | Out-Null
+Assert-CmdAutoRun $true
 if (!(Test-Path -LiteralPath $loader) -or (Get-InstalledDaemon)) { throw 'Enabling the daemon did not wait for the first shell.' }
 Assert-InstalledActivation $true
 Assert-UserSetting Path "$app;$expectedPath" ExpandString

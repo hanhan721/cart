@@ -102,8 +102,8 @@ chinesesimplified.FinishPowerShellShortcut=从开始菜单打开 Cart PowerShell
 english.FinishPowerShellShortcut=Open Cart PowerShell from the Start menu to use automatic switching.
 chinesesimplified.UninstallCleanupTitle=卸载 cart
 english.UninstallCleanupTitle=Uninstall cart
-chinesesimplified.UninstallCleanupPrompt=请选择要同时清理的项目。卸载会移除 Cart 和安装器添加的 PowerShell 集成，并保留已存放的工具和项目配置。
-english.UninstallCleanupPrompt=Choose what else to clean up. Uninstall removes Cart and its PowerShell integration and keeps your tools and project configuration.
+chinesesimplified.UninstallCleanupPrompt=请选择要同时清理的项目。卸载会移除 Cart 和安装器添加的终端集成，并保留已存放的工具和项目配置。
+english.UninstallCleanupPrompt=Choose what else to clean up. Uninstall removes Cart and its shell integration and keeps your tools and project configuration.
 chinesesimplified.UninstallCleanPath=移除安装器加入用户 PATH 的目录
 english.UninstallCleanPath=Remove the directory added to your user PATH
 chinesesimplified.UninstallRestoreRoot=恢复安装前的 CART_INSTALL_ROOT
@@ -142,6 +142,7 @@ Source: "{#CartExe}"; DestDir: "{app}"; DestName: "go.exe"; Flags: ignoreversion
 Source: "{#CartExe}"; DestDir: "{app}"; DestName: "python.exe"; Flags: ignoreversion
 Source: "{#CartExe}"; DestDir: "{app}"; DestName: "node.exe"; Flags: ignoreversion
 Source: "{#SetupHelper}"; DestDir: "{app}\setup"; Flags: ignoreversion
+Source: "cart-cmd-notice.cmd"; DestDir: "{app}\setup"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\cart\Cart PowerShell"; Filename: "{code:PowerShellExecutable}"; Parameters: "-NoLogo -NoProfile -NoExit -Command ""{code:ActivationCode}"""; WorkingDir: "{%USERPROFILE}"; Check: WantShortcut
@@ -159,8 +160,13 @@ const
   TemporaryLogsKey = 'Software\cart-cli\Setup\TemporaryLogs';
   TemporaryLogMarker = 'cart setup: disposable temporary install log';
   EnvironmentKey = 'Environment';
+  CommandProcessorKey = 'Software\Microsoft\Command Processor';
+  CmdAutoRun = 'AutoRun';
   DataVariable = 'CART_INSTALL_ROOT';
   PowerShellSection = 'PowerShell';
+  LegacyPowerShellSection = 'LegacyPowerShell';
+  DesktopPowerShellSection = 'WindowsPowerShell';
+  SupportedPowerShell = '$PSVersionTable.PSEdition -eq ''Core'' -and $PSVersionTable.PSVersion -ge [version]''7.2''';
   OfficialPowerShell = 'https://learn.microsoft.com/powershell/scripting/install/install-powershell-on-windows';
   StablePackage = ' --id Microsoft.PowerShell --exact --source winget';
   HKeyCurrentUser = $80000001;
@@ -174,7 +180,8 @@ var
   PowerShellPage: TWizardPage;
   EnableProfile, EnableDaemon, EnableDefenderExclusion: TNewCheckBox;
   ProbeExe, ProbeVersion, ProbeProfile, ProbePolicy, ProbeLanguage: String;
-  HasPowerShell, ProfileEnabled: Boolean;
+  ProbeIni: String;
+  HasPowerShell, ProfileEnabled, StartupNoticeEnabled: Boolean;
   PreviousApp, PreviousData: String;
   CommandBox: TNewEdit;
   FinishNote: String;
@@ -232,13 +239,13 @@ function RegSetKeyValueW(Key: LongWord; SubKey, Name: String; ValueType: LongWor
   Value: String; DataSize: LongWord): Longint;
   external 'RegSetKeyValueW@advapi32.dll stdcall';
 
-function EnvType(const Name: String): LongWord;
+function UserStringType(const SubKey, Name: String): LongWord;
 var
   Size: LongWord;
 begin
   Result := 0;
   Size := 0;
-  if RegGetValueW(HKeyCurrentUser, EnvironmentKey, Name, StringTypesNoExpand, Result, 0, Size) <> 0 then
+  if RegGetValueW(HKeyCurrentUser, SubKey, Name, StringTypesNoExpand, Result, 0, Size) <> 0 then
     Result := 0;
 end;
 
@@ -359,7 +366,7 @@ var
   ValueType: LongWord;
 begin
   Current := '';
-  ValueType := EnvType('Path');
+  ValueType := UserStringType(EnvironmentKey, 'Path');
   if ValueType <> 0 then begin
     if not RegQueryStringValue(HKCU, EnvironmentKey, 'Path', Current) then
       RaiseException(CustomMessage('CannotReadUserPath'));
@@ -402,7 +409,7 @@ begin
     if (Updated = '') and (StateNumber('PathCreated') = 1) then
       RegDeleteValue(HKCU, EnvironmentKey, 'Path')
     else
-      WriteEnv('Path', Updated, EnvType('Path'));
+      WriteEnv('Path', Updated, UserStringType(EnvironmentKey, 'Path'));
   end;
 end;
 
@@ -412,7 +419,7 @@ var
   ValueType: LongWord;
 begin
   Current := '';
-  ValueType := EnvType(DataVariable);
+  ValueType := UserStringType(EnvironmentKey, DataVariable);
   if ValueType <> 0 then begin
     if not RegQueryStringValue(HKCU, EnvironmentKey, DataVariable, Current) then
       RaiseException(CustomMessage('CannotReadToolDirectory'));
@@ -525,64 +532,172 @@ begin
     Log(Output.StdErr[0]);
 end;
 
-procedure RemoveProfile;
+procedure RemoveProfile(const State: String);
 var
   Path, Code, Action: String;
 begin
-  Path := StateText('ProfilePath');
-  Code := StateText('ProfileCode');
+  Path := StateText(State + 'Path');
+  Code := StateText(State + 'Code');
   if (Path = '') or (Code = '') then
     exit;
   Action := 'profile-remove';
-  if StateNumber('ProfileCreated') = 1 then
+  if StateNumber(State + 'Created') = 1 then
     Action := 'profile-remove-created';
   if EditProfile(Action, Path, Code, '') then begin
-    RegDeleteValue(HKCU, StateKey, 'ProfilePath');
-    RegDeleteValue(HKCU, StateKey, 'ProfileCode');
-    RegDeleteValue(HKCU, StateKey, 'ProfileCreated');
+    RegDeleteValue(HKCU, StateKey, State + 'Path');
+    RegDeleteValue(HKCU, StateKey, State + 'Code');
+    RegDeleteValue(HKCU, StateKey, State + 'Created');
   end else
     Log(FmtMessage(CustomMessage('ProfileRemoveLog'), [Path]));
 end;
 
-procedure ConfigureProfile;
+function SetProfile(const State, Path, Code: String): Boolean;
 var
-  Action, Code, PreviousCode, PreviousProfile: String;
+  Action, PreviousCode, PreviousProfile: String;
   Created: Boolean;
 begin
-  if not WantShortcut then begin
-    if not EnableProfile.Checked then begin
-      RemoveProfile;
-      if StateNumber('ShortcutOwned') = 1 then begin
-        DeleteFile(ExpandConstant('{userprograms}\cart\Cart PowerShell.lnk'));
-        RegDeleteValue(HKCU, StateKey, 'ShortcutOwned');
-      end;
-    end;
-    exit;
-  end;
-  SaveNumber('ShortcutOwned', 1);
-  if (ProbePolicy = 'Restricted') or (ProbePolicy = 'AllSigned') then
-    exit;
-  PreviousProfile := StateText('ProfilePath');
-  if (PreviousProfile <> '') and (PreviousProfile <> ProbeProfile) then begin
-    RemoveProfile;
-    if StateText('ProfilePath') <> '' then
+  Result := False;
+  PreviousProfile := StateText(State + 'Path');
+  if (PreviousProfile <> '') and (PreviousProfile <> Path) then begin
+    RemoveProfile(State);
+    if StateText(State + 'Path') <> '' then
       exit;
   end;
-  Created := not FileExists(ProbeProfile);
-  Code := ActivationCode('');
-  PreviousCode := StateText('ProfileCode');
+  Created := not FileExists(Path);
+  PreviousCode := StateText(State + 'Code');
   Action := 'profile-add';
-  if (PreviousProfile = ProbeProfile) and (PreviousCode <> '') and (PreviousCode <> Code) then
+  if (PreviousProfile = Path) and (PreviousCode <> '') and (PreviousCode <> Code) then
     Action := 'profile-replace'
   else
     PreviousCode := '';
-  if EditProfile(Action, ProbeProfile, Code, PreviousCode) then begin
-    ProfileEnabled := True;
-    SaveText('ProfilePath', ProbeProfile);
-    SaveText('ProfileCode', Code);
-    if PreviousProfile <> ProbeProfile then
-      SaveNumber('ProfileCreated', Ord(Created));
+  Result := EditProfile(Action, Path, Code, PreviousCode);
+  if Result then begin
+    SaveText(State + 'Path', Path);
+    SaveText(State + 'Code', Code);
+    if PreviousProfile <> Path then
+      SaveNumber(State + 'Created', Ord(Created));
   end;
+end;
+
+function CanEditProfile(const Language, Policy: String): Boolean;
+begin
+  Result := (Language = 'FullLanguage') and (Policy <> 'Restricted') and (Policy <> 'AllSigned');
+end;
+
+function PowerShellNotice: String;
+begin
+  Result := 'if ($Host.Name -eq ''ConsoleHost'') { & { $cartArgs = [Environment]::GetCommandLineArgs(); ' +
+    'if ($cartArgs.Count -eq 1 -or ($cartArgs.Count -eq 2 -and $cartArgs[1] -match ''^[-/]NoLogo$'')) { ' +
+    '& ' + PowerShellLiteral(ExpandConstant('{app}\setup\cart-setup-helper.exe')) + ' startup-notice } } }';
+end;
+
+procedure ConfigureLegacyProfile(const Section, State, CorePath: String);
+var
+  Path, Language, Policy: String;
+begin
+  Path := GetIniString(Section, 'Profile', '', ProbeIni);
+  Language := GetIniString(Section, 'Language', '', ProbeIni);
+  Policy := GetIniString(Section, 'Policy', '', ProbeIni);
+  if StartupNoticeEnabled and (Path <> '') and (CompareText(Path, CorePath) <> 0) and CanEditProfile(Language, Policy) then
+    SetProfile(State, Path, 'if (-not (' + SupportedPowerShell + ')) { ' + PowerShellNotice + ' }')
+  else
+    RemoveProfile(State);
+end;
+
+procedure ConfigureProfiles;
+var
+  Code, CorePath: String;
+begin
+  CorePath := '';
+  if WantShortcut then begin
+    SaveNumber('ShortcutOwned', 1);
+    CorePath := ProbeProfile;
+    if CanEditProfile(ProbeLanguage, ProbePolicy) then begin
+      if CompareText(StateText('LegacyProfilePath'), CorePath) = 0 then
+        RemoveProfile('LegacyProfile');
+      Code := 'if (' + SupportedPowerShell + ') { ' + ActivationCode('') + ' }';
+      if StartupNoticeEnabled then
+        Code := Code + ' else { ' + PowerShellNotice + ' }';
+      ProfileEnabled := SetProfile('Profile', CorePath, Code);
+    end;
+  end else begin
+    RemoveProfile('Profile');
+    if StateNumber('ShortcutOwned') = 1 then begin
+      DeleteFile(ExpandConstant('{userprograms}\cart\Cart PowerShell.lnk'));
+      RegDeleteValue(HKCU, StateKey, 'ShortcutOwned');
+    end;
+  end;
+  ConfigureLegacyProfile(LegacyPowerShellSection, 'LegacyProfile', CorePath);
+  ConfigureLegacyProfile(DesktopPowerShellSection, 'DesktopProfile', CorePath);
+end;
+
+function WriteCmdAutoRun(const Value: String; ValueType: LongWord): Boolean;
+begin
+  if ValueType = RegExpandSz then
+    Result := RegWriteExpandStringValue(HKCU, CommandProcessorKey, CmdAutoRun, Value)
+  else
+    Result := RegWriteStringValue(HKCU, CommandProcessorKey, CmdAutoRun, Value);
+end;
+
+procedure RemoveCmdNotice;
+var
+  Prefix, Current, Remaining: String;
+  Removed: Boolean;
+begin
+  Prefix := StateText('CmdNoticePrefix');
+  if (Prefix = '') or not RegQueryStringValue(HKCU, CommandProcessorKey, CmdAutoRun, Current) then
+    exit;
+  if Current = Prefix then begin
+    if StateNumber('CmdNoticeHadValue') = 0 then
+      Removed := RegDeleteValue(HKCU, CommandProcessorKey, CmdAutoRun)
+    else
+      Removed := WriteCmdAutoRun('', UserStringType(CommandProcessorKey, CmdAutoRun));
+  end else if Copy(Current, 1, Length(Prefix) + 3) = Prefix + ' & ' then begin
+    Remaining := Copy(Current, Length(Prefix) + 4, Length(Current));
+    Removed := WriteCmdAutoRun(Remaining, UserStringType(CommandProcessorKey, CmdAutoRun));
+  end else begin
+    Log('The CMD AutoRun value changed after the Cart startup tip was installed.');
+    exit;
+  end;
+  if Removed then begin
+    RegDeleteValue(HKCU, StateKey, 'CmdNoticePrefix');
+    RegDeleteValue(HKCU, StateKey, 'CmdNoticeHadValue');
+  end else
+    Log('Could not remove the Cart startup tip from CMD AutoRun.');
+end;
+
+procedure ConfigureCmdNotice;
+var
+  Script, Prefix, Current, Updated: String;
+  ValueType: LongWord;
+  HadValue: Boolean;
+begin
+  if not StartupNoticeEnabled then begin
+    RemoveCmdNotice;
+    exit;
+  end;
+  Script := ExpandConstant('{app}\setup\cart-cmd-notice.cmd');
+  if (Pos('%', Script) > 0) or (Pos('!', Script) > 0) then begin
+    Log('Skipping CMD startup tip because the installation path contains CMD expansion characters.');
+    exit;
+  end;
+  Current := '';
+  HadValue := RegValueExists(HKCU, CommandProcessorKey, CmdAutoRun);
+  if HadValue and not RegQueryStringValue(HKCU, CommandProcessorKey, CmdAutoRun, Current) then begin
+    Log('Skipping CMD startup tip because the existing CMD AutoRun value is not a readable string.');
+    exit;
+  end;
+  Prefix := '@if exist "' + Script + '" call "' + Script + '"';
+  if Pos(Prefix, Current) > 0 then
+    exit;
+  ValueType := UserStringType(CommandProcessorKey, CmdAutoRun);
+  Updated := Prefix;
+  if Current <> '' then
+    Updated := Updated + ' & ' + Current;
+  SaveText('CmdNoticePrefix', Prefix);
+  SaveNumber('CmdNoticeHadValue', Ord(HadValue));
+  if not WriteCmdAutoRun(Updated, ValueType) then
+    Log('Could not write the Cart startup tip to CMD AutoRun.');
 end;
 
 procedure ConfigureDaemon;
@@ -663,18 +778,18 @@ end;
 procedure ProbePowerShell;
 var
   Status: Integer;
-  Ini, Helper: String;
+  Helper: String;
 begin
   ExtractTemporaryFile('cart-setup-helper.exe');
   Helper := ExpandConstant('{tmp}\cart-setup-helper.exe');
-  Ini := ExpandConstant('{tmp}\pwsh.ini');
-  if Exec(Helper, 'probe "' + Ini + '" ' + SetupLocale, '', SW_HIDE, ewWaitUntilTerminated, Status) and (Status = 0) then begin
-    ProbeExe := GetIniString(PowerShellSection, 'Executable', '', Ini);
-    ProbeVersion := GetIniString(PowerShellSection, 'Version', '', Ini);
-    ProbeProfile := GetIniString(PowerShellSection, 'Profile', '', Ini);
-    ProbePolicy := GetIniString(PowerShellSection, 'Policy', '', Ini);
-    ProbeLanguage := GetIniString(PowerShellSection, 'Language', '', Ini);
-    HasPowerShell := GetIniString(PowerShellSection, 'Supported', '0', Ini) = '1';
+  ProbeIni := ExpandConstant('{tmp}\pwsh.ini');
+  if Exec(Helper, 'probe "' + ProbeIni + '" ' + SetupLocale, '', SW_HIDE, ewWaitUntilTerminated, Status) and (Status = 0) then begin
+    ProbeExe := GetIniString(PowerShellSection, 'Executable', '', ProbeIni);
+    ProbeVersion := GetIniString(PowerShellSection, 'Version', '', ProbeIni);
+    ProbeProfile := GetIniString(PowerShellSection, 'Profile', '', ProbeIni);
+    ProbePolicy := GetIniString(PowerShellSection, 'Policy', '', ProbeIni);
+    ProbeLanguage := GetIniString(PowerShellSection, 'Language', '', ProbeIni);
+    HasPowerShell := GetIniString(PowerShellSection, 'Supported', '0', ProbeIni) = '1';
   end;
   Log(FmtMessage(CustomMessage('PowerShellProbeLog'), [ProbeVersion, ProbeLanguage, ProbePolicy]));
 end;
@@ -706,6 +821,7 @@ var
 begin
   PreviousApp := StateText('AppDir');
   PreviousData := StateText('DataDir');
+  StartupNoticeEnabled := ExpandConstant('{param:CARTSTARTUPNOTICE|}') <> '0';
   InitialData := PreviousData;
   if InitialData = '' then begin
     InitialData := GetEnv(DataVariable);
@@ -940,7 +1056,8 @@ begin
   if not MaintainCustomShims('--upgrade-shims') then
     SuppressibleMsgBox(CustomMessage('CannotMaintainShims'), mbError, MB_OK, IDOK);
   ConfigureDaemon;
-  ConfigureProfile;
+  ConfigureProfiles;
+  ConfigureCmdNotice;
 
   FinishNote := FmtMessage(CustomMessage('FinishNote'), [DataRoot]);
   if not HasPowerShell then
@@ -1046,7 +1163,10 @@ begin
   if CurUninstallStep = usUninstall then begin
     if not MaintainCustomShims('--remove-shims') then
       RaiseException(CustomMessage('CannotMaintainShims'));
-    RemoveProfile;
+    RemoveCmdNotice;
+    RemoveProfile('Profile');
+    RemoveProfile('LegacyProfile');
+    RemoveProfile('DesktopProfile');
     if CleanPath then
       RemoveUserPath;
     if CleanRoot then
