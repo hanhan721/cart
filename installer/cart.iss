@@ -48,6 +48,8 @@ chinesesimplified.EnablePowerShell=在 PowerShell 7 中自动切换工具版本
 english.EnablePowerShell=Switch tool versions automatically in PowerShell 7
 chinesesimplified.EnableDaemon=启用后台加速（首次激活 Cart 时启动）
 english.EnableDaemon=Use a background cache (starts when Cart first activates)
+chinesesimplified.PowerShellDetecting=正在检测 PowerShell…
+english.PowerShellDetecting=Checking PowerShell…
 chinesesimplified.PowerShellDetected=检测到 PowerShell %1。
 english.PowerShellDetected=Detected PowerShell %1.
 chinesesimplified.PowerShellLanguageMode=自动切换需要 FullLanguage 模式。仍可使用 cart 命令行工具。
@@ -172,6 +174,9 @@ const
 var
   DataPage: TInputDirWizardPage;
   PowerShellPage: TWizardPage;
+  PowerShellStatus: TNewStaticText;
+  PowerShellProgress: TNewProgressBar;
+  PowerShellProbed: Boolean;
   EnableProfile, EnableDaemon, EnableDefenderExclusion: TNewCheckBox;
   ProbeExe, ProbeVersion, ProbeProfile, ProbePolicy, ProbeLanguage: String;
   HasPowerShell, ProfileEnabled: Boolean;
@@ -698,11 +703,90 @@ begin
   EnableDaemon.Enabled := EnableProfile.Enabled and EnableProfile.Checked;
 end;
 
+procedure ShowPowerShellOptions(Page: TWizardPage);
+var
+  CopyButton, HelpButton: TNewButton;
+  Command: String;
+begin
+  EnableProfile.Visible := HasPowerShell;
+  EnableDaemon.Visible := HasPowerShell;
+  if HasPowerShell then begin
+    PowerShellStatus.Caption := FmtMessage(CustomMessage('PowerShellDetected'), [ProbeVersion]);
+    if ProbeLanguage <> 'FullLanguage' then begin
+      PowerShellStatus.Caption := PowerShellStatus.Caption + ' ' + CustomMessage('PowerShellLanguageMode');
+      EnableProfile.Enabled := False;
+    end else if (ProbePolicy = 'Restricted') or (ProbePolicy = 'AllSigned') then
+      PowerShellStatus.Caption := PowerShellStatus.Caption + ' ' + CustomMessage('PowerShellPolicy');
+    UpdateDaemonOption(nil);
+    exit;
+  end;
+
+  if ProbeVersion = '' then begin
+    PowerShellStatus.Caption := CustomMessage('PowerShellMissing');
+    Command := 'winget install' + StablePackage;
+  end else begin
+    PowerShellStatus.Caption := FmtMessage(CustomMessage('PowerShellTooOld'), [ProbeVersion]);
+    Command := 'winget upgrade' + StablePackage;
+  end;
+
+  CommandBox := TNewEdit.Create(Page);
+  CommandBox.Parent := Page.Surface;
+  CommandBox.ReadOnly := True;
+  CommandBox.Text := Command;
+  CommandBox.SetBounds(0, ScaleY(56), Page.SurfaceWidth, ScaleY(24));
+
+  CopyButton := TNewButton.Create(Page);
+  CopyButton.Parent := Page.Surface;
+  CopyButton.Caption := CustomMessage('CopyCommand');
+  CopyButton.SetBounds(0, ScaleY(88), ScaleX(112), ScaleY(24));
+  CopyButton.OnClick := @CopyCommand;
+  HelpButton := TNewButton.Create(Page);
+  HelpButton.Parent := Page.Surface;
+  HelpButton.Caption := CustomMessage('OfficialDownload');
+  HelpButton.SetBounds(ScaleX(122), ScaleY(88), ScaleX(125), ScaleY(24));
+  HelpButton.OnClick := @OpenPowerShellHelp;
+end;
+
+procedure ActivatePowerShellPage(Page: TWizardPage);
+var
+  BackEnabled, NextEnabled, CancelEnabled: Boolean;
+begin
+  if PowerShellProbed then
+    exit;
+
+  BackEnabled := WizardForm.BackButton.Enabled;
+  NextEnabled := WizardForm.NextButton.Enabled;
+  CancelEnabled := WizardForm.CancelButton.Enabled;
+  WizardForm.BackButton.Enabled := False;
+  WizardForm.NextButton.Enabled := False;
+  WizardForm.CancelButton.Enabled := False;
+  PowerShellProgress.Visible := not WizardSilent;
+  try
+    try
+      ProbePowerShell;
+    except
+      Log('PowerShell detection failed: ' + GetExceptionMessage);
+    end;
+    ShowPowerShellOptions(Page);
+    PowerShellProbed := True;
+  finally
+    PowerShellProgress.Visible := False;
+    WizardForm.BackButton.Enabled := BackEnabled;
+    WizardForm.NextButton.Enabled := NextEnabled;
+    WizardForm.CancelButton.Enabled := CancelEnabled;
+  end;
+end;
+
+procedure CancelPowerShellPage(Page: TWizardPage; var Cancel, Confirm: Boolean);
+begin
+  if PowerShellProgress.Visible then
+    Cancel := False;
+end;
+
 procedure InitializeWizard;
 var
-  Status, DefenderHint: TNewStaticText;
-  CopyButton, HelpButton: TNewButton;
-  InitialData, Command: String;
+  DefenderHint: TNewStaticText;
+  InitialData: String;
 begin
   PreviousApp := StateText('AppDir');
   PreviousData := StateText('DataDir');
@@ -732,68 +816,41 @@ begin
   DefenderHint.SetBounds(ScaleX(16), EnableDefenderExclusion.Top + EnableDefenderExclusion.Height + ScaleY(4),
     DataPage.SurfaceWidth - ScaleX(16), ScaleY(60));
 
-  ProbePowerShell;
   PowerShellPage := CreateCustomPage(DataPage.ID, CustomMessage('PowerShellTitle'),
     CustomMessage('PowerShellDescription'));
-  Status := TNewStaticText.Create(PowerShellPage);
-  Status.Parent := PowerShellPage.Surface;
-  Status.AutoSize := False;
-  Status.WordWrap := True;
-  Status.SetBounds(0, 0, PowerShellPage.SurfaceWidth, ScaleY(54));
+  PowerShellPage.OnActivate := @ActivatePowerShellPage;
+  PowerShellPage.OnCancelButtonClick := @CancelPowerShellPage;
+  PowerShellStatus := TNewStaticText.Create(PowerShellPage);
+  PowerShellStatus.Parent := PowerShellPage.Surface;
+  PowerShellStatus.Caption := CustomMessage('PowerShellDetecting');
+  PowerShellStatus.AutoSize := False;
+  PowerShellStatus.WordWrap := True;
+  PowerShellStatus.SetBounds(0, 0, PowerShellPage.SurfaceWidth, ScaleY(54));
+
+  PowerShellProgress := TNewProgressBar.Create(PowerShellPage);
+  PowerShellProgress.Parent := PowerShellPage.Surface;
+  PowerShellProgress.Visible := False;
+  PowerShellProgress.Style := npbstMarquee;
+  PowerShellProgress.SetBounds(0, ScaleY(32), PowerShellPage.SurfaceWidth, ScaleY(14));
 
   EnableProfile := TNewCheckBox.Create(PowerShellPage);
   EnableProfile.Parent := PowerShellPage.Surface;
   EnableProfile.Caption := CustomMessage('EnablePowerShell');
   EnableProfile.SetBounds(0, ScaleY(58), PowerShellPage.SurfaceWidth, ScaleY(22));
   EnableProfile.Checked := (PreviousApp = '') or (StateNumber('IntegrationRequested') <> 0);
+  EnableProfile.Visible := False;
 
   EnableDaemon := TNewCheckBox.Create(PowerShellPage);
   EnableDaemon.Parent := PowerShellPage.Surface;
   EnableDaemon.Caption := CustomMessage('EnableDaemon');
   EnableDaemon.SetBounds(ScaleX(18), ScaleY(84), PowerShellPage.SurfaceWidth - ScaleX(18), ScaleY(22));
   EnableDaemon.Checked := not RegValueExists(HKCU, StateKey, 'DaemonRequested') or (StateNumber('DaemonRequested') <> 0);
+  EnableDaemon.Visible := False;
   case ExpandConstant('{param:CARTDAEMON|}') of
     '0': EnableDaemon.Checked := False;
     '1': EnableDaemon.Checked := True;
   end;
   EnableProfile.OnClick := @UpdateDaemonOption;
-
-  if HasPowerShell then begin
-    Status.Caption := FmtMessage(CustomMessage('PowerShellDetected'), [ProbeVersion]);
-    if ProbeLanguage <> 'FullLanguage' then begin
-      Status.Caption := Status.Caption + ' ' + CustomMessage('PowerShellLanguageMode');
-      EnableProfile.Enabled := False;
-    end else if (ProbePolicy = 'Restricted') or (ProbePolicy = 'AllSigned') then
-      Status.Caption := Status.Caption + ' ' + CustomMessage('PowerShellPolicy');
-    UpdateDaemonOption(nil);
-    exit;
-  end;
-
-  EnableProfile.Visible := False;
-  EnableDaemon.Visible := False;
-  if ProbeVersion = '' then begin
-    Status.Caption := CustomMessage('PowerShellMissing');
-    Command := 'winget install' + StablePackage;
-  end else begin
-    Status.Caption := FmtMessage(CustomMessage('PowerShellTooOld'), [ProbeVersion]);
-    Command := 'winget upgrade' + StablePackage;
-  end;
-  CommandBox := TNewEdit.Create(PowerShellPage);
-  CommandBox.Parent := PowerShellPage.Surface;
-  CommandBox.ReadOnly := True;
-  CommandBox.Text := Command;
-  CommandBox.SetBounds(0, ScaleY(56), PowerShellPage.SurfaceWidth, ScaleY(24));
-
-  CopyButton := TNewButton.Create(PowerShellPage);
-  CopyButton.Parent := PowerShellPage.Surface;
-  CopyButton.Caption := CustomMessage('CopyCommand');
-  CopyButton.SetBounds(0, ScaleY(88), ScaleX(112), ScaleY(24));
-  CopyButton.OnClick := @CopyCommand;
-  HelpButton := TNewButton.Create(PowerShellPage);
-  HelpButton.Parent := PowerShellPage.Surface;
-  HelpButton.Caption := CustomMessage('OfficialDownload');
-  HelpButton.SetBounds(ScaleX(122), ScaleY(88), ScaleX(125), ScaleY(24));
-  HelpButton.OnClick := @OpenPowerShellHelp;
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
