@@ -314,9 +314,15 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
     function global:cart {
         if ($args.Count -eq 1 -and $args[0] -eq 'refresh') {
             $state = $global:CartJavaSession
-            $state.Configs.Clear()
-            $state.Installed = $null
-            Update-CartEnvironment -StartDaemon -Refresh
+            try {
+                & $state.Exe refresh
+            } finally {
+                $refreshExit = $LASTEXITCODE
+                $state.Configs.Clear()
+                $state.Installed = $null
+                Update-CartEnvironment -StartDaemon -Refresh
+                $global:LASTEXITCODE = $refreshExit
+            }
             return
         }
         $state = $global:CartJavaSession

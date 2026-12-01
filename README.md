@@ -12,9 +12,9 @@ cart 在 Windows 的 PowerShell 7.2+ 会话内，按当前项目的配置切换�
 
 遇到脚本策略限制时，可以从开始菜单打开 **Cart PowerShell**。缺少 PowerShell 7.2+ 时，向导提供可复制的 WinGet 命令和[微软官方安装页](https://learn.microsoft.com/powershell/scripting/install/install-powershell-on-windows)。更新后重新运行同一个 Setup 即可配置自动切换。
 
-安装器也会安装 `java.exe` 启动器。重新打开 CMD 或 PowerShell 后，如果 `PATH` 优先找到这个启动器，直接输入 `java` 就会按当前项目选用 JDK，无需加载 PowerShell 配置。已有 Java 排在前面时会优先使用它。重装沿用已选目录。
+安装器会在 Cart 程序目录安装 `java.exe`、`go.exe`、`python.exe` 和 `node.exe` 启动器（shim）。重新打开 CMD 或 PowerShell 后，如果 `PATH` 优先找到 Cart 的启动器，直接输入工具命令就会使用当前项目选定的版本，无需加载 PowerShell 配置。可以用 `where.exe go` 等命令查看候选路径。重装沿用已选目录。
 
-在安装向导中选择简体中文后，Cart 命令、Java 启动器和 PowerShell 集成会使用中文提示。选择 English 后使用英文。安装器会在覆盖文件前自动停止当前登录会话中属于该安装的旧后台，包括早期版本手动启动的后台。
+在安装向导中选择简体中文后，Cart 命令、工具启动器和 PowerShell 集成会使用中文提示。选择 English 后使用英文。安装器会在覆盖文件前自动停止当前登录会话中属于该安装的旧后台，包括早期版本手动启动的后台。
 
 从 Windows 的「已安装的应用」或程序目录中的 `unins000.exe` 启动卸载。卸载时可以分别选择移除安装器添加的用户 `PATH` 项、恢复安装前的 `CART_INSTALL_ROOT`，以及删除安装时用 `/LOG` 生成并记录的临时日志。可用选项默认勾选，静默卸载采用相同默认值。用 `/LOG=路径` 保存的诊断日志、JDK 和项目配置会保留。cart 守护进程的缓存存放在内存中。
 
@@ -78,6 +78,8 @@ version_args = ["--version"]
 
 同一工具的所有版本共用一条规则。`exe` 相对于各自的版本根目录，其所在目录会加入 `Path`。`version_args` 可省略，默认使用 `["--version"]`。可选的 `home_env` 是环境变量名列表，启用工具时将这些变量设为版本根目录。自定义同名规则会整条覆盖内置规则。编辑规则后运行 `cart refresh`。
 
+`cart refresh` 会在 Cart 程序目录同步自定义主命令的启动器，普通 CMD 和 PowerShell 都能运行。启动器取 `exe` 的文件名，例如 `llvm` 规则中的 `bin\clang.exe` 会生成 `clang.exe`，用 `cart use llvm@18` 为项目选版本后即可直接运行 `clang`。同一工具的多个版本共用一个启动器。若 Cart 报告同名冲突，可调整自定义规则或处理程序目录中的同名文件，再运行 `cart refresh`。
+
 ### 核对实际版本
 
 `cart doctor` 核对当前项目选中的工具。也可以运行 `cart doctor java@21.0.2` 检查精确指定的安装。诊断运行规则指定的可执行文件，并对比程序报告的版本与目录名。例如，把 Java 25 放进 `java\21` 后，`cart list java` 会显示 `java@21`，诊断会报告版本不一致。
@@ -95,7 +97,7 @@ cart exec -- .\mvnw.cmd clean
 
 命令可以是原生可执行文件，也可以是显式指定的 `.cmd` 或 `.bat`。`cart exec` 不修改项目配置或当前终端的环境。Maven Wrapper 等程序可以从子进程环境读取 `JAVA_HOME`。
 
-直接输入 `java` 命中 Cart 启动器时，如果没有项目配置，Cart 会提示用 `cart list` 查看已安装版本，再用 `cart use java@25` 为项目选版本，或用 `cart exec java@25 -- java --version` 运行一次。用 `where.exe java` 查看命令候选路径，用 `java --version` 验证当前目录能否运行 Java。
+直接运行工具命中 Cart 启动器时，Cart 会从当前目录向上查找该工具的配置。没有配置时，启动器会提示如何列出版本、为项目选择版本或临时运行一次，例如 `cart list go`、`cart use go@1.24` 和 `cart exec go@1.24 -- go version`。
 
 ## 后台加速
 
@@ -114,7 +116,7 @@ $env:CART_INSTALL_ROOT = 'D:\tools\cart'
 
 后台通过命名管道服务同一登录会话，关闭终端后继续运行。通过安装器升级、关闭后台加速或卸载时，安装器会停止当前登录会话内属于该安装的后台。手动移动程序时，可以先结束旧后台，再重新生成激活脚本。
 
-每次 `cd` 先检查当前会话的配置缓存。缓存未命中时，等后台回复的总预算为 20 ms，激活和 `cart refresh` 的预算为 500 ms。安装器配置的首次激活若无法从后台获取工具清单，会用当前终端自己的缓存。已连接的后台超时或不可用时，Cart 提示本次注入未完成并恢复原环境，目录切换仍成功。执行 `cart refresh` 可以刷新当前项目、工具规则和安装清单。
+每次 `cd` 先检查当前会话的配置缓存。缓存未命中时，目录切换等待后台回复的总预算为 20 ms，激活和 `cart refresh` 的后台请求预算为 500 ms。安装器配置的首次激活若无法从后台获取工具清单，会用当前终端自己的缓存。已连接的后台超时或不可用时，Cart 提示本次注入未完成并恢复原环境，目录切换仍成功。执行 `cart refresh` 可以刷新当前项目、工具规则和安装清单。
 
 ## 构建和验证
 

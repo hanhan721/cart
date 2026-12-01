@@ -1,22 +1,23 @@
 use crate::messages::{chinese, choose, io_error};
 use crate::tools::{self, Installation};
-use crate::{Result, discover, install_root, project_selection, project_version};
+use crate::{Result, discover, install_root, project_selection, project_version, shims};
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::Command;
 
+const SHIM_CHAIN: &str = "CART_SHIM_CHAIN";
+
 pub fn dispatch(args: &[OsString]) -> Option<Result<i32>> {
     let executable = match env::current_exe() {
         Ok(path) => path,
         Err(error) => return Some(Err(error.into())),
     };
-    if executable
-        .file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case("java.exe"))
-    {
-        return Some(shim(args));
+    match shims::tool_for(&executable) {
+        Ok(Some(tool)) => return Some(shim(&tool, &executable, args)),
+        Ok(None) => {}
+        Err(error) => return Some(Err(error)),
     }
     match args {
         [command, rest @ ..] if command == "exec" => Some(exec(rest)),
@@ -45,11 +46,11 @@ fn exec(args: &[OsString]) -> Result<i32> {
         let installed = discover(&install_root()?)?;
         let (_, installation) = tools::select(&installed, &tool, version)?;
         installation.check_exe()?;
-        return run_child(program, program_args, &[installation]);
+        return run_child(program, program_args, &[installation], None);
     }
     let project = project_selection(&env::current_dir()?, None)?;
     if project.is_empty() {
-        return run_child(program, program_args, &[]);
+        return run_child(program, program_args, &[], None);
     }
     let installed = discover(&install_root()?)?;
     let mut active = Vec::new();
@@ -57,12 +58,42 @@ fn exec(args: &[OsString]) -> Result<i32> {
         let version = project_version(tool, version.as_deref(), file)?;
         active.push(configured_installation(&installed, tool, version, file)?);
     }
-    run_child(program, program_args, &active)
+    run_child(program, program_args, &active, None)
 }
 
-fn shim(args: &[OsString]) -> Result<i32> {
-    let project = project_selection(&env::current_dir()?, Some("java"))?;
-    let (version, file) = project.get("java").ok_or_else(|| choose(concat!(
+fn shim(tool: &str, executable: &Path, args: &[OsString]) -> Result<i32> {
+    let chain = env::var(SHIM_CHAIN).unwrap_or_default();
+    if chain.split(',').any(|entry| entry == tool) {
+        return Err(if chinese() {
+            format!("工具“{tool}”再次调用了 Cart 启动器。请检查工具安装路径。")
+        } else {
+            format!("Tool {tool} called its Cart shim again. Check the tool installation path.")
+        }
+        .into());
+    }
+    let project = project_selection(&env::current_dir()?, Some(tool))?;
+    let (version, file) = project
+        .get(tool)
+        .ok_or_else(|| selection_hint(tool, executable))?;
+    let version = project_version(tool, version.as_deref(), file)?;
+    let installed = tools::discover_tool(&install_root()?, tool)?;
+    let installation = configured_installation(&installed, tool, version, file)?;
+    let chain = if chain.is_empty() {
+        tool.to_owned()
+    } else {
+        format!("{chain},{tool}")
+    };
+    run_child(
+        installation.exe.as_os_str(),
+        args,
+        &[installation],
+        Some(&chain),
+    )
+}
+
+fn selection_hint(tool: &str, executable: &Path) -> String {
+    if tool == "java" {
+        return choose(concat!(
         "No Java version is configured for this directory.\n",
         "Run `cart list` to see installed versions, then select one, for example `cart use java@25`.\n",
         "For a one-time run, for example: `cart exec java@25 -- java --version`."
@@ -70,11 +101,67 @@ fn shim(args: &[OsString]) -> Result<i32> {
         "当前目录及其父目录均未配置 Java 版本。\n",
         "运行 `cart list` 查看已安装的版本，再用 `cart use java@25` 为当前目录选择 Java 25。\n",
         "如需临时运行一次，可用 `cart exec java@25 -- java --version`。"
-    )))?;
-    let version = project_version("java", version.as_deref(), file)?;
-    let installed = discover(&install_root()?)?;
-    let installation = configured_installation(&installed, "java", version, file)?;
-    run_child(installation.exe.as_os_str(), args, &[installation])
+        )).to_owned();
+    }
+    let installed = install_root()
+        .and_then(|root| tools::discover_tool(&root, tool))
+        .ok();
+    let latest = installed
+        .as_ref()
+        .and_then(|inventory| inventory.get(tool))
+        .into_iter()
+        .flatten()
+        .filter(|(_, entry)| entry.exe.is_file())
+        .max_by_key(|(version, _)| tools::version_parts(version));
+    let (version, program, version_args) = match latest {
+        Some((version, entry)) => (
+            version.as_str(),
+            entry.exe.as_path(),
+            entry.version_args.clone(),
+        ),
+        None => (
+            choose("<version>", "<版本>"),
+            executable,
+            vec![if tool == "go" { "version" } else { "--version" }.into()],
+        ),
+    };
+    let program = program.file_stem().unwrap().to_string_lossy();
+    let command = std::iter::once(program.as_ref())
+        .chain(version_args.iter().map(String::as_str))
+        .map(hint_argument)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let display = match tool {
+        "go" => "Go",
+        "node" => "Node.js",
+        "python" => "Python",
+        _ => tool,
+    };
+    if chinese() {
+        format!(
+            "当前目录及其父目录均未配置 {display} 版本。\n\
+             运行 `cart list {tool}` 查看已安装的版本，再用 `cart use {tool}@{version}` 为当前目录选择版本。\n\
+             如需临时运行一次，可用 `cart exec {tool}@{version} -- {command}`。"
+        )
+    } else {
+        format!(
+            "No {display} version is configured for this directory or its parents.\n\
+             Run `cart list {tool}` to see installed versions, then select one with `cart use {tool}@{version}`.\n\
+             For a one-time run, use `cart exec {tool}@{version} -- {command}`."
+        )
+    }
+}
+
+fn hint_argument(arg: &str) -> String {
+    if !arg.is_empty()
+        && arg
+            .chars()
+            .all(|c| c.is_alphanumeric() || "._+-\\/=:".contains(c))
+    {
+        arg.to_owned()
+    } else {
+        format!("{arg:?}")
+    }
 }
 
 fn configured_installation<'a>(
@@ -89,7 +176,12 @@ fn configured_installation<'a>(
     Ok(installation)
 }
 
-fn run_child(program: &OsStr, args: &[OsString], active: &[&Installation]) -> Result<i32> {
+fn run_child(
+    program: &OsStr,
+    args: &[OsString],
+    active: &[&Installation],
+    shim_chain: Option<&str>,
+) -> Result<i32> {
     let program = active
         .iter()
         .find(|install| {
@@ -136,6 +228,9 @@ fn run_child(program: &OsStr, args: &[OsString], active: &[&Installation]) -> Re
                 }
             })?,
         );
+    }
+    if let Some(chain) = shim_chain {
+        command.env(SHIM_CHAIN, chain);
     }
     let status = command.status().map_err(|error| {
         let program = Path::new(program).display();

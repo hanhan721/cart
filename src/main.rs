@@ -17,7 +17,9 @@ mod tools;
 #[cfg(windows)]
 mod daemon;
 #[cfg(windows)]
-mod java_exec;
+mod shims;
+#[cfg(windows)]
+mod tool_exec;
 #[cfg(windows)]
 mod user_env;
 
@@ -416,6 +418,13 @@ fn run(args: &[String]) -> Result<()> {
             messages::set_locale(locale);
             daemon::stop_installed(Path::new(path))
         }
+        #[cfg(windows)]
+        ["refresh"] => shims::refresh(),
+        #[cfg(windows)]
+        ["--upgrade-shims"] => shims::maintain(false),
+        #[cfg(windows)]
+        ["--remove-shims"] => shims::maintain(true),
+        #[cfg(not(windows))]
         ["refresh"] => Err(choose("Activate cart in PowerShell before running cart refresh", "请先在 PowerShell 中激活 Cart，再运行 `cart refresh`。").into()),
         ["--inventory"] => print_json(inventory_data(&discover(&install_root()?)?)),
         ["--read-project", file] => print_json(json!({"tools": read_project(Path::new(file))?})),
@@ -433,7 +442,7 @@ fn run(args: &[String]) -> Result<()> {
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     #[cfg(windows)]
-    if let Some(result) = java_exec::dispatch(&args) {
+    if let Some(result) = tool_exec::dispatch(&args) {
         match result {
             Ok(code) => std::process::exit(code),
             Err(error) => {
