@@ -93,6 +93,11 @@ pub fn set(tool: &str, installation: &Installation) -> Result<()> {
         apply(&environment, &selections, tool, installation)?;
     }
     // Registry writes have committed. An unresponsive window cannot undo them.
+    broadcast();
+    Ok(())
+}
+
+fn broadcast() {
     const HWND_BROADCAST: *mut c_void = 0xffffusize as *mut c_void;
     const WM_SETTINGCHANGE: u32 = 0x001a;
     const SMTO_ABORTIFHUNG: u32 = 0x0002;
@@ -108,7 +113,72 @@ pub fn set(tool: &str, installation: &Installation) -> Result<()> {
             null_mut(),
         );
     }
-    Ok(())
+}
+
+pub fn unset(tool: &str, home_env: &[String]) -> Result<bool> {
+    let (sid, _) = crate::daemon::identity()?;
+    let removed = {
+        let _lock = crate::project_lock::acquire_named(
+            &format!("Global\\cart-user-env-{sid}"),
+            choose(
+                "Timed out waiting to update the user environment",
+                "等待更新用户环境变量超时。",
+            ),
+        )?;
+        let environment = Key::create("Environment", REG_OPTION_NON_VOLATILE)?;
+        let selections = Key::create(r"Software\cart-cli\GlobalTools", REG_OPTION_NON_VOLATILE)?;
+        unset_selection(&environment, &selections, tool, home_env)?
+    };
+    if removed {
+        broadcast();
+    }
+    Ok(removed)
+}
+
+fn unset_selection(
+    environment: &Key,
+    selections: &Key,
+    tool: &str,
+    home_env: &[String],
+) -> Result<bool> {
+    let Some(previous) = selections.get(tool)? else {
+        return Ok(false);
+    };
+    let bin = previous.text;
+    if let Some(old_path) = environment.get("Path")? {
+        let cleaned = remove_path(&old_path.text, &bin);
+        if cleaned != old_path.text {
+            environment.write("Path", Some(&RegistryValue::new(&cleaned, old_path.kind)?))?;
+        }
+    }
+    let home = Path::new(&bin).parent();
+    for name in home_env {
+        let Some(value) = environment.get(name)? else {
+            continue;
+        };
+        let matches_home = home.is_some_and(|home| {
+            home.to_str()
+                .is_some_and(|text| same_path(&value.text, text))
+        });
+        if same_path(&value.text, &bin) || matches_home {
+            environment.write(name, None)?;
+        }
+    }
+    selections.write(tool, None)?;
+    Ok(true)
+}
+
+fn remove_path(path: &str, bin: &str) -> String {
+    let mut quoted = false;
+    path.split(|character| {
+        if character == '"' {
+            quoted = !quoted;
+        }
+        character == ';' && !quoted
+    })
+    .filter(|entry| !same_path(entry, bin))
+    .collect::<Vec<_>>()
+    .join(";")
 }
 
 fn apply(environment: &Key, selections: &Key, tool: &str, install: &Installation) -> Result<()> {
@@ -466,5 +536,82 @@ mod tests {
         );
         assert_eq!(environment.1.get("Path").unwrap(), Some(original));
         assert_eq!(environment.1.get("CUSTOM_HOME").unwrap(), None);
+    }
+
+    #[test]
+    fn unset_removes_selection_path_and_matching_home_values() {
+        let environment = TestKey::new("env");
+        let selections = TestKey::new("selections");
+        let path = r"D:\Tools\java\25\bin;%USERPROFILE%\bin;D:\keep";
+        environment
+            .1
+            .write("Path", Some(&RegistryValue::new(path, REG_EXPAND_SZ).unwrap()))
+            .unwrap();
+        environment
+            .1
+            .write(
+                "JAVA_HOME",
+                Some(&RegistryValue::new(r"D:\Tools\java\25", REG_SZ).unwrap()),
+            )
+            .unwrap();
+        environment
+            .1
+            .write(
+                "JDK_HOME",
+                Some(&RegistryValue::new(r"D:\Tools\java\25", REG_SZ).unwrap()),
+            )
+            .unwrap();
+        selections
+            .1
+            .write(
+                "java",
+                Some(&RegistryValue::new(r"D:\Tools\java\25\bin", REG_SZ).unwrap()),
+            )
+            .unwrap();
+        let home_env = vec!["JAVA_HOME".into(), "JDK_HOME".into()];
+
+        let removed = unset_selection(&environment.1, &selections.1, "java", &home_env).unwrap();
+
+        assert!(removed);
+        assert_eq!(
+            environment.1.get("Path").unwrap(),
+            Some(RegistryValue::new(r"%USERPROFILE%\bin;D:\keep", REG_EXPAND_SZ).unwrap())
+        );
+        assert_eq!(environment.1.get("JAVA_HOME").unwrap(), None);
+        assert_eq!(environment.1.get("JDK_HOME").unwrap(), None);
+        assert_eq!(selections.1.get("java").unwrap(), None);
+    }
+
+    #[test]
+    fn unset_keeps_home_values_not_set_by_cart_and_reports_absent_selection() {
+        let environment = TestKey::new("env");
+        let selections = TestKey::new("selections");
+        let path = r"%USERPROFILE%\bin;D:\keep";
+        environment
+            .1
+            .write(
+                "Path",
+                Some(&RegistryValue::new(path, REG_EXPAND_SZ).unwrap()),
+            )
+            .unwrap();
+        environment
+            .1
+            .write(
+                "JAVA_HOME",
+                Some(&RegistryValue::new(r"D:\Manual\jdk", REG_SZ).unwrap()),
+            )
+            .unwrap();
+        let home_env = vec!["JAVA_HOME".into()];
+
+        assert!(!unset_selection(&environment.1, &selections.1, "java", &home_env).unwrap());
+        assert_eq!(
+            environment.1.get("Path").unwrap(),
+            Some(RegistryValue::new(path, REG_EXPAND_SZ).unwrap())
+        );
+        assert_eq!(
+            environment.1.get("JAVA_HOME").unwrap(),
+            Some(RegistryValue::new(r"D:\Manual\jdk", REG_SZ).unwrap())
+        );
+        assert_eq!(selections.1.get("java").unwrap(), None);
     }
 }

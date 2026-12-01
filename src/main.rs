@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
-use toml_edit::{DocumentMut, InlineTable, Item, Table, value};
+use toml_edit::{DocumentMut, InlineTable, Item, RawString, Table, value};
 
 mod doctor;
 mod messages;
@@ -225,6 +225,10 @@ fn update_project(path: &Path, tool: &str, version: &str) -> Result<()> {
         }
         tools.insert(tool, value(settings));
     }
+    write_document(path, &doc, &contents)
+}
+
+fn write_document(path: &Path, doc: &DocumentMut, original: &str) -> Result<()> {
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
     let suffix = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
     let temporary = path.with_extension(format!("toml.{}.{suffix}.tmp", std::process::id()));
@@ -241,10 +245,10 @@ fn update_project(path: &Path, tool: &str, version: &str) -> Result<()> {
         .open(&temporary)
         .map_err(write_error)?;
     let mut updated = doc.to_string();
-    if contents.contains("\r\n") {
+    if original.contains("\r\n") {
         updated = updated.replace("\r\n", "\n").replace('\n', "\r\n");
     }
-    if contents.starts_with('\u{feff}') {
+    if original.starts_with('\u{feff}') {
         updated.insert(0, '\u{feff}');
     }
     let written = file.write_all(updated.as_bytes());
@@ -297,6 +301,138 @@ fn use_tool(request: &str, global: bool) -> Result<(String, Inventory)> {
         format!("Using {tool}@{version}")
     };
     Ok((message, installed))
+}
+
+fn remove_project_tool(path: &Path, tool: &str) -> Result<bool> {
+    let _lock = project_lock::acquire(path)?;
+    let contents = match fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(read_error(path, error).into()),
+    };
+    let mut doc = parse_project(path, &contents)?;
+    let key = {
+        let Some(tools) = doc.get("tools").and_then(Item::as_table_like) else {
+            return Ok(false);
+        };
+        let Some((key, _)) = tools
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(tool))
+        else {
+            return Ok(false);
+        };
+        key.to_owned()
+    };
+    let removed = match doc.get_mut("tools") {
+        Some(Item::Table(table)) => table.remove(&key).is_some(),
+        Some(Item::Value(value)) => value
+            .as_inline_table_mut()
+            .map(|table| table.remove(&key).is_some())
+            .unwrap_or(false),
+        _ => false,
+    };
+    if !removed {
+        return Ok(false);
+    }
+    let empty = match doc.get("tools") {
+        Some(Item::Table(table)) => table.is_empty(),
+        Some(Item::Value(value)) => value
+            .as_inline_table()
+            .map(InlineTable::is_empty)
+            .unwrap_or(false),
+        _ => false,
+    };
+    if empty {
+        // Keep any comment above [tools] even after the table itself is removed.
+        let heading = match doc.get("tools") {
+            Some(Item::Table(table)) => table
+                .decor()
+                .prefix()
+                .and_then(RawString::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            Some(Item::Value(value)) => value
+                .as_inline_table()
+                .and_then(|table| table.decor().prefix())
+                .and_then(RawString::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            _ => String::new(),
+        };
+        doc.remove("tools");
+        if !heading.is_empty() {
+            let document_prefix = doc
+                .as_table_mut()
+                .decor()
+                .prefix()
+                .and_then(RawString::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let mut prefix = heading;
+            prefix.push_str(&document_prefix);
+            doc.as_table_mut().decor_mut().set_prefix(prefix);
+        }
+    }
+    write_document(path, &doc, &contents)?;
+    Ok(true)
+}
+
+fn unuse_tool(tool: &str, global: bool) -> Result<String> {
+    let tool = tools::tool_name(tool).ok_or_else(unuse_usage)?;
+    if global {
+        #[cfg(windows)]
+        {
+            let home_env = tools::rules(&install_root()?)
+                .map(|rules| {
+                    rules
+                        .get(&tool)
+                        .map(|rule| rule.home_env.clone())
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default();
+            let removed = user_env::unset(&tool, &home_env)?;
+            return Ok(if removed {
+                if chinese() {
+                    format!(
+                        "已撤销当前 Windows 用户对 {tool} 的全局选择。请重新打开终端以加载更新后的环境。"
+                    )
+                } else {
+                    format!(
+                        "Stopped using {tool} for the current Windows user. Reopen your terminal to load the updated environment."
+                    )
+                }
+            } else if chinese() {
+                format!("当前用户未全局选择 {tool}。")
+            } else {
+                format!("{tool} is not selected for the current Windows user.")
+            });
+        }
+        #[cfg(not(windows))]
+        return Err(choose(
+            "Global tool selection is only available on Windows",
+            "全局工具版本选择仅支持 Windows。",
+        )
+        .into());
+    }
+    let removed = remove_project_tool(&env::current_dir()?.join("cart.toml"), &tool)?;
+    Ok(if removed {
+        if chinese() {
+            format!("已停止在当前项目使用 {tool}。")
+        } else {
+            format!("Stopped using {tool} in this project")
+        }
+    } else if chinese() {
+        format!("当前目录未选择 {tool}。")
+    } else {
+        format!("{tool} is not selected in this directory")
+    })
+}
+
+fn unuse_usage() -> &'static str {
+    choose(
+        "Usage: cart unuse [-g] <tool>",
+        "用法：cart unuse [-g] 工具",
+    )
 }
 
 fn json_hex(data: &Value) -> Result<String> {
@@ -404,6 +540,17 @@ fn run(args: &[String]) -> Result<()> {
             println!("{}", json_hex(&json!({"message": message, "installed": inventory_data(&installed)}))?);
             Ok(())
         }
+        ["--unuse-tool", tool] => {
+            let message = unuse_tool(tool, false)?;
+            // Keep native stdout ASCII so PowerShell can recover UTF-8 paths on any code page.
+            println!("{}", json_hex(&json!({"message": message}))?);
+            Ok(())
+        }
+        ["unuse", tool] | ["unuse", "-g", tool] | ["unuse", tool, "-g"] => {
+            let message = unuse_tool(tool, args.len() == 3)?;
+            println!("{message}");
+            Ok(())
+        }
         ["doctor"] => doctor::run(None),
         ["doctor", target] => doctor::run(Some(target)),
         ["init", "pwsh"] => init(false),
@@ -430,10 +577,10 @@ fn run(args: &[String]) -> Result<()> {
         ["--inventory"] => print_json(inventory_data(&discover(&install_root()?)?)),
         ["--read-project", file] => print_json(json!({"tools": read_project(Path::new(file))?})),
         _ => Err(choose(concat!(
-            "Usage: cart list [tool] | cart use [-g] <tool>@<version> | cart doctor [<tool>@<version>]",
+            "Usage: cart list [tool] | cart use [-g] <tool>@<version> | cart unuse [-g] <tool> | cart doctor [<tool>@<version>]",
             " | cart init pwsh [--daemon] | cart refresh | cart exec [<tool>@<version>] -- <program> [args...]"
         ), concat!(
-            "用法：cart list [工具] | cart use [-g] 工具@版本 | cart doctor [工具@版本]",
+            "用法：cart list [工具] | cart use [-g] 工具@版本 | cart unuse [-g] 工具 | cart doctor [工具@版本]",
             " | cart init pwsh [--daemon] | cart refresh | cart exec [工具@版本] -- <程序> [参数...]"
         ))
         .into()),
@@ -495,5 +642,38 @@ mod tests {
             project_versions(&text.parse().unwrap()).unwrap()["java"].as_deref(),
             Some("21.0.2")
         );
+    }
+
+    #[test]
+    fn removes_project_tool_preserving_other_tools_comments_and_crlf() {
+        let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("test-unuse-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("cart.toml");
+        fs::write(
+            &path,
+            "# Project tools\r\n[tools]\r\nJava = { distribution = \"openjdk\", version = \"21.0.1\" }\r\nnode = { version = \"22\" }\r\n",
+        )
+        .unwrap();
+        assert!(remove_project_tool(&path, "java").unwrap());
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("# Project tools\r\n")
+                && text.contains("node = { version = \"22\" }")
+                && !text.to_lowercase().contains("java")
+        );
+        // Removing the last tool also removes the empty [tools] table but
+        // keeps the comment above it.
+        assert!(remove_project_tool(&path, "node").unwrap());
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("# Project tools\r\n")
+                && !text.contains("[tools]")
+                && !text.contains("node")
+        );
+        // A tool that is not selected and a missing file are both no-ops.
+        assert!(!remove_project_tool(&path, "go").unwrap());
+        assert!(!remove_project_tool(&directory.join("missing.toml"), "java").unwrap());
     }
 }

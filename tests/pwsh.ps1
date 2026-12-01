@@ -208,3 +208,16 @@ if ($env:Path -cne $originalPath -or $env:JAVA_HOME -ne 'external-java' -or
     $env:JDK_HOME -ne 'external-jdk' -or $env:CART_TEST_COMPILER_HOME -ne 'external-compiler') {
     throw 'Leaving a multi-tool project did not restore the session environment'
 }
+
+Set-Location -LiteralPath $multi
+if ($env:JAVA_HOME -ne (Join-Path $tools 'java\21.0.2') -or (Get-Command java.exe).Source -ne $java) {
+    throw 'The multi project did not activate Java before unuse'
+}
+cart unuse java
+if ($env:JAVA_HOME -ne 'external-java' -or $env:JDK_HOME -ne 'external-jdk' -or
+    $env:Path.Split([IO.Path]::PathSeparator) -contains (Split-Path -Parent $java)) {
+    throw 'cart unuse did not deactivate the project Java in this session'
+}
+if ((Get-Content -Raw -LiteralPath (Join-Path $multi 'cart.toml')) -match 'java') {
+    throw 'cart unuse left java in the project configuration'
+}

@@ -346,6 +346,18 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
             Update-CartEnvironment -StartDaemon -UpdatedProject $project
             return
         }
+        if ($args.Count -eq 2 -and $args[0] -ceq 'unuse') {
+            if ($PWD.Provider.Name -ne 'FileSystem') { throw $state.Messages.filesystem }
+            $encoded = & $state.Exe --unuse-tool $args[1]
+            if ($LASTEXITCODE -ne 0) { return }
+            $result = [Text.Encoding]::UTF8.GetString([Convert]::FromHexString($encoded)) |
+                ConvertFrom-Json -AsHashtable
+            $project = [IO.Path]::Combine($PWD.ProviderPath, 'cart.toml')
+            $state.Configs.Remove($project)
+            $result.message
+            Update-CartEnvironment -StartDaemon -UpdatedProject $project
+            return
+        }
         & $state.Exe @args
     }
 

@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 pub(crate) struct Rule {
     pub(crate) exe: PathBuf,
     version_args: Vec<String>,
-    home_env: Vec<String>,
+    pub(crate) home_env: Vec<String>,
 }
 
 impl Rule {

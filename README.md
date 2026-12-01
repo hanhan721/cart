@@ -55,6 +55,8 @@ node = { version = "22.14.0" }
 
 项目可提交此文件。切目录时，每个工具分别继承最近的配置。离开已配置的目录时，Cart 恢复接管的环境变量并移除自己加入的 `Path` 条目。在原地修改配置、切 Git 分支或增加本机工具后，可以运行 `cart refresh` 立即应用。
 
+`cart unuse <tool>` 撤销当前目录对该工具的选择：只从 `cart.toml` 移除对应条目，工具本身仍安装在 `CART_INSTALL_ROOT`，其他项目可以继续使用。该工具若未在当前目录选用，命令不报错并提示。`cart use` 只写当前目录的 `cart.toml`，如果选择来自上级目录的配置文件，请到对应目录运行 `cart unuse`。在已激活 Cart 的 PowerShell 中，`cart unuse` 会像 `cart use` 一样立即重新应用当前会话的工具环境，无需 `cart refresh` 或切换目录。
+
 ### 当前账户的全局版本
 
 `-g` 可以放在工具版本前或后，以下写法等效。
@@ -65,6 +67,8 @@ cart use java@21 -g
 ```
 
 这会从本机已安装的版本中选择 Java 21，将 `JAVA_HOME` 和 `JDK_HOME` 写入当前 Windows 用户的环境变量，并把 `java.exe` 所在的 `bin` 目录放到用户 `Path` 的开头。其他工具使用同样的规则，设置其 `home_env` 中声明的变量。再次选择同一工具时，Cart 会替换之前为它加入的 `Path` 项。全局操作只写当前账户，无需管理员权限，也不需要项目配置。
+
+`cart unuse -g <tool>` 撤销当前用户对该工具的全局选择，移除它写入的 `home_env` 变量和用户 `Path` 项，并清除全局选择记录。工具的安装不被删除。操作后重新打开终端或 IDE 以加载更新后的环境。
 
 重新打开 Windows Terminal 或 IDE 以加载更新后的环境。已激活 Cart 的 PowerShell 仍会优先应用项目配置。Windows 将系统 `Path` 排在用户 `Path` 前面，系统路径中已有同名程序时可能优先命中它。
 
