@@ -6,6 +6,8 @@ cart 在 Windows 的 PowerShell 7.2+ 会话内，按当前项目的配置切换�
 
 运行 `cart-<版本>-windows-x64-setup.exe`，选择程序目录和工具目录。两者默认分别为 `%LOCALAPPDATA%\Programs\cart` 和 `%LOCALAPPDATA%\cart\data`。安装器会将程序目录加入当前用户的 `Path`，并把工具目录设为 `CART_INSTALL_ROOT`。安装后关闭并重新打开 Windows Terminal 或 IDE，再运行 `cart list`。
 
+首次交互安装默认选中「将工具目录加入 Windows Defender 排除项」。这可以加快该目录中工具的首次启动和文件访问，应用时需要管理员授权。静默安装跳过此操作。
+
 安装器默认勾选 PowerShell 7 自动切换和后台加速。首次在 PowerShell 中激活 Cart 时启动后台，此后同一 Windows 用户和登录会话中的终端共享缓存。可在安装时取消勾选后台加速，继续使用每个终端自己的缓存。重装会保留选择，静默安装可用 `/CARTDAEMON=0` 或 `/CARTDAEMON=1` 覆盖。
 
 遇到脚本策略限制时，可以从开始菜单打开 **Cart PowerShell**。缺少 PowerShell 7.2+ 时，向导提供可复制的 WinGet 命令和[微软官方安装页](https://learn.microsoft.com/powershell/scripting/install/install-powershell-on-windows)。更新后重新运行同一个 Setup 即可配置自动切换。
@@ -50,6 +52,19 @@ node = { version = "22.14.0" }
 ```
 
 项目可提交此文件。切目录时，每个工具分别继承最近的配置。离开已配置的目录时，Cart 恢复接管的环境变量并移除自己加入的 `Path` 条目。在原地修改配置、切 Git 分支或增加本机工具后，可以运行 `cart refresh` 立即应用。
+
+### 当前账户的全局版本
+
+`-g` 可以放在工具版本前或后，以下写法等效。
+
+```powershell
+cart use -g java@21
+cart use java@21 -g
+```
+
+这会从本机已安装的版本中选择 Java 21，将 `JAVA_HOME` 和 `JDK_HOME` 写入当前 Windows 用户的环境变量，并把 `java.exe` 所在的 `bin` 目录放到用户 `Path` 的开头。其他工具使用同样的规则，设置其 `home_env` 中声明的变量。再次选择同一工具时，Cart 会替换之前为它加入的 `Path` 项。全局操作只写当前账户，无需管理员权限，也不需要项目配置。
+
+重新打开 Windows Terminal 或 IDE 以加载更新后的环境。已激活 Cart 的 PowerShell 仍会优先应用项目配置。Windows 将系统 `Path` 排在用户 `Path` 前面，系统路径中已有同名程序时可能优先命中它。
 
 ### 自定义工具
 

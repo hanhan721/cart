@@ -16,9 +16,9 @@ mod platform {
         fn CloseHandle(handle: Handle) -> i32;
     }
 
-    pub struct ProjectLock(Handle);
+    pub struct NamedLock(Handle);
 
-    impl Drop for ProjectLock {
+    impl Drop for NamedLock {
         fn drop(&mut self) {
             unsafe {
                 ReleaseMutex(self.0);
@@ -27,33 +27,35 @@ mod platform {
         }
     }
 
-    pub fn acquire(path: &Path) -> crate::Result<ProjectLock> {
+    pub fn acquire(path: &Path) -> crate::Result<NamedLock> {
         let path = path
             .parent()
             .expect("project path has a directory")
             .canonicalize()?;
         let mut hash = DefaultHasher::new();
         path.to_string_lossy().to_lowercase().hash(&mut hash);
-        let name: Vec<_> = format!("Local\\cart-project-{:016x}", hash.finish())
-            .encode_utf16()
-            .chain([0])
-            .collect();
+        acquire_named(
+            &format!("Local\\cart-project-{:016x}", hash.finish()),
+            choose(
+                "Timed out waiting to update cart.toml",
+                "等待更新 cart.toml 超时。",
+            ),
+        )
+    }
+
+    pub fn acquire_named(name: &str, timeout: &str) -> crate::Result<NamedLock> {
+        let name: Vec<_> = name.encode_utf16().chain([0]).collect();
         let handle = unsafe { CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr()) };
         if handle.is_null() {
             return Err(io::Error::last_os_error().into());
         }
         match unsafe { WaitForSingleObject(handle, 5000) } {
-            // An abandoned mutex is acquired. The next writer reads the committed TOML.
-            0 | 0x80 => Ok(ProjectLock(handle)),
+            0 | 0x80 => Ok(NamedLock(handle)),
             status => {
                 let error = io::Error::last_os_error();
                 unsafe { CloseHandle(handle) };
                 if status == 0x102 {
-                    Err(choose(
-                        "Timed out waiting to update cart.toml",
-                        "等待更新 cart.toml 超时。",
-                    )
-                    .into())
+                    Err(timeout.into())
                 } else {
                     Err(error.into())
                 }
@@ -63,7 +65,7 @@ mod platform {
 }
 
 #[cfg(windows)]
-pub use platform::acquire;
+pub use platform::{acquire, acquire_named};
 
 #[cfg(not(windows))]
 pub fn acquire(_path: &std::path::Path) -> crate::Result<std::sync::MutexGuard<'static, ()>> {

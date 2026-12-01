@@ -18,6 +18,8 @@ mod tools;
 mod daemon;
 #[cfg(windows)]
 mod java_exec;
+#[cfg(windows)]
+mod user_env;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 use tools::{Inventory, discover, inventory_data};
@@ -257,11 +259,33 @@ fn print_json(data: Value) -> Result<()> {
     Ok(())
 }
 
-fn use_tool(request: &str) -> Result<(String, Inventory)> {
+fn use_tool(request: &str, global: bool) -> Result<(String, Inventory)> {
     let (tool, request) = tools::request(request)?;
     let installed = discover(&install_root()?)?;
     let (version, installation) = tools::select(&installed, &tool, request)?;
     installation.check_exe()?;
+    if global {
+        #[cfg(windows)]
+        {
+            user_env::set(&tool, installation)?;
+            let message = if chinese() {
+                format!(
+                    "已为当前 Windows 用户启用 {tool}@{version}。请重新打开终端以加载更新后的环境。"
+                )
+            } else {
+                format!(
+                    "Using {tool}@{version} for the current Windows user. Reopen your terminal to load the updated environment."
+                )
+            };
+            return Ok((message, installed));
+        }
+        #[cfg(not(windows))]
+        return Err(choose(
+            "Global tool selection is only available on Windows",
+            "全局工具版本选择仅支持 Windows。",
+        )
+        .into());
+    }
     update_project(&env::current_dir()?.join("cart.toml"), &tool, version)?;
     let message = if tool == "java" {
         selected_message(version)
@@ -366,13 +390,13 @@ fn run(args: &[String]) -> Result<()> {
     {
         ["list"] => list(None),
         ["list", tool] => list(Some(tool)),
-        ["use", request] => {
-            let (message, _) = use_tool(request)?;
+        ["use", request] | ["use", "-g", request] | ["use", request, "-g"] => {
+            let (message, _) = use_tool(request, args.len() == 3)?;
             println!("{message}");
             Ok(())
         }
         ["--use-tool", request] => {
-            let (message, installed) = use_tool(request)?;
+            let (message, installed) = use_tool(request, false)?;
             // Keep native stdout ASCII so PowerShell can recover UTF-8 paths on any code page.
             println!("{}", json_hex(&json!({"message": message, "installed": inventory_data(&installed)}))?);
             Ok(())
@@ -396,10 +420,10 @@ fn run(args: &[String]) -> Result<()> {
         ["--inventory"] => print_json(inventory_data(&discover(&install_root()?)?)),
         ["--read-project", file] => print_json(json!({"tools": read_project(Path::new(file))?})),
         _ => Err(choose(concat!(
-            "Usage: cart list [tool] | cart use <tool>@<version> | cart doctor [<tool>@<version>]",
+            "Usage: cart list [tool] | cart use [-g] <tool>@<version> | cart doctor [<tool>@<version>]",
             " | cart init pwsh [--daemon] | cart refresh | cart exec [<tool>@<version>] -- <program> [args...]"
         ), concat!(
-            "用法：cart list [工具] | cart use 工具@版本 | cart doctor [工具@版本]",
+            "用法：cart list [工具] | cart use [-g] 工具@版本 | cart doctor [工具@版本]",
             " | cart init pwsh [--daemon] | cart refresh | cart exec [工具@版本] -- <程序> [参数...]"
         ))
         .into()),

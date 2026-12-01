@@ -186,7 +186,7 @@ pub fn launch() -> Result<()> {
     Ok(())
 }
 
-fn identity() -> io::Result<(String, u32)> {
+pub fn identity() -> io::Result<(String, u32)> {
     unsafe {
         let mut token = null_mut();
         checked(OpenProcessToken(GetCurrentProcess(), 8, &mut token))?; // TOKEN_QUERY

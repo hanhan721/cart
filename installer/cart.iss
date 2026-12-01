@@ -34,6 +34,12 @@ chinesesimplified.ToolStoragePrompt=请选择一个可写入的目录，用于�
 english.ToolStoragePrompt=Select a writable directory for Java, Node.js, Go, and Python.
 chinesesimplified.ToolDirectory=工具目录
 english.ToolDirectory=Tool directory
+chinesesimplified.DefenderExclusion=将工具目录加入 Windows Defender 排除项
+english.DefenderExclusion=Add the tool directory to Windows Defender exclusions
+chinesesimplified.DefenderExclusionHint=可以加快工具首次启动和文件访问。Defender 会跳过对该目录内文件的相应扫描，应用此选项需要管理员授权。
+english.DefenderExclusionHint=This can speed up initial tool startup and file access. Defender skips scanning files in this directory. Administrator approval is required.
+chinesesimplified.DefenderExclusionFailed=未能添加 Windows Defender 排除项。Cart 已安装，您仍可在 Windows 安全中心添加该工具目录。
+english.DefenderExclusionFailed=Setup could not add the Windows Defender exclusion. Cart is installed. You can add the tool directory in Windows Security.
 chinesesimplified.PowerShellTitle=PowerShell 集成
 english.PowerShellTitle=PowerShell integration
 chinesesimplified.PowerShellDescription=配置 PowerShell 中的工具版本切换。
@@ -159,7 +165,7 @@ const
 var
   DataPage: TInputDirWizardPage;
   PowerShellPage: TWizardPage;
-  EnableProfile, EnableDaemon: TNewCheckBox;
+  EnableProfile, EnableDaemon, EnableDefenderExclusion: TNewCheckBox;
   ProbeExe, ProbeVersion, ProbeProfile, ProbePolicy, ProbeLanguage: String;
   HasPowerShell, ProfileEnabled: Boolean;
   PreviousApp, PreviousData: String;
@@ -445,6 +451,39 @@ begin
   Result := '''' + Value + '''';
 end;
 
+function AddDefenderExclusion(const Directory: String): Boolean;
+var
+  Path, PowerShell, Params: String;
+  Status: Integer;
+begin
+  Result := False;
+  Path := RemoveBackslashUnlessRoot(ExpandFileName(Directory));
+  { Defender interprets wildcards and environment variables in exclusion paths. }
+  if ((Length(Path) = 3) and (Path[2] = ':')) or (Pos('%', Path) > 0) or
+    (Pos('*', Path) > 0) or (Pos('?', Path) > 0) or (Pos('"', Path) > 0) then begin
+    Log('Cannot add a literal Windows Defender tool directory exclusion for: ' + Path);
+    exit;
+  end;
+
+  PowerShell := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+  Params := '-NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference = ''Stop''; ' +
+    '$env:PSModulePath = $PSHOME + ''\Modules''; ' +
+    'Import-Module ($PSHOME + ''\Modules\Defender\Defender.psd1''); ' +
+    '$path = ' + PowerShellLiteral(Path) + '; ' +
+    'if ((Defender\Get-MpPreference).ExclusionPath -notcontains $path) ' +
+      '{ Defender\Add-MpPreference -ExclusionPath $path }; ' +
+    'if ((Defender\Get-MpPreference).ExclusionPath -notcontains $path) { exit 1 }"';
+  if not ShellExec('runas', PowerShell, Params, ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Status) then begin
+    Log('Could not launch the Windows Defender exclusion request: ' + SysErrorMessage(Status));
+    exit;
+  end;
+  Result := Status = 0;
+  if Result then
+    Log('Windows Defender tool directory exclusion is set for: ' + Path)
+  else
+    Log('Windows Defender exclusion setup exited with code ' + IntToStr(Status) + ': ' + Path);
+end;
+
 function ActivationCode(Param: String): String;
 var
   Exe, Loader: String;
@@ -654,7 +693,7 @@ end;
 
 procedure InitializeWizard;
 var
-  Status: TNewStaticText;
+  Status, DefenderHint: TNewStaticText;
   CopyButton, HelpButton: TNewButton;
   InitialData, Command: String;
 begin
@@ -670,6 +709,21 @@ begin
     CustomMessage('ToolStorageDescription'), CustomMessage('ToolStoragePrompt'), False, '');
   DataPage.Add(CustomMessage('ToolDirectory'));
   DataPage.Values[0] := InitialData;
+  EnableDefenderExclusion := TNewCheckBox.Create(DataPage);
+  EnableDefenderExclusion.Parent := DataPage.Surface;
+  EnableDefenderExclusion.Caption := CustomMessage('DefenderExclusion');
+  EnableDefenderExclusion.SetBounds(0, DataPage.Edits[0].Top + DataPage.Edits[0].Height + ScaleY(16),
+    DataPage.SurfaceWidth, ScaleY(22));
+  EnableDefenderExclusion.Checked := not RegValueExists(HKCU, StateKey, 'DefenderExclusionRequested') or
+    (StateNumber('DefenderExclusionRequested') <> 0);
+
+  DefenderHint := TNewStaticText.Create(DataPage);
+  DefenderHint.Parent := DataPage.Surface;
+  DefenderHint.Caption := CustomMessage('DefenderExclusionHint');
+  DefenderHint.AutoSize := False;
+  DefenderHint.WordWrap := True;
+  DefenderHint.SetBounds(ScaleX(16), EnableDefenderExclusion.Top + EnableDefenderExclusion.Height + ScaleY(4),
+    DataPage.SurfaceWidth - ScaleX(16), ScaleY(60));
 
   ProbePowerShell;
   PowerShellPage := CreateCustomPage(DataPage.ID, CustomMessage('PowerShellTitle'),
@@ -754,6 +808,8 @@ function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoType
 begin
   Result := MemoDirInfo + NewLine + NewLine + CustomMessage('ToolDirectory') + NewLine + Space + DataRoot +
     NewLine + NewLine + CustomMessage('AddUserPath');
+  if not WizardSilent and EnableDefenderExclusion.Checked then
+    Result := Result + NewLine + CustomMessage('DefenderExclusion');
 end;
 
 function CanInstallJavaShim(const Filename: String): Boolean;
@@ -828,6 +884,14 @@ begin
     FinishNote := FinishNote + #13#10#13#10 + CustomMessage('FinishPowerShellMissing')
   else if WantShortcut and not ProfileEnabled then
     FinishNote := FinishNote + #13#10#13#10 + CustomMessage('FinishPowerShellShortcut');
+  if WizardSilent then
+    Log('Skipping Windows Defender exclusion in silent setup.')
+  else begin
+    SaveNumber('DefenderExclusionRequested', Ord(EnableDefenderExclusion.Checked));
+    if EnableDefenderExclusion.Checked then
+      if not AddDefenderExclusion(DataRoot) then
+        FinishNote := FinishNote + #13#10#13#10 + CustomMessage('DefenderExclusionFailed');
+  end;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);

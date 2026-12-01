@@ -23,6 +23,17 @@ fn versioned_executable(exe: &Path, output: &str) {
 }
 
 #[test]
+fn global_use_accepts_the_flag_on_either_side_of_the_tool() {
+    let fixture = Fixture::new();
+    for args in [["use", "-g", "java@999"], ["use", "java@999", "-g"]] {
+        support::assert_error(
+            fixture.command(CART).args(args).output().unwrap(),
+            &["java@999 is not installed"],
+        );
+    }
+}
+
+#[test]
 fn directory_versions_are_authoritative_and_doctor_reports_the_binary_version() {
     let fixture = Fixture::new();
     let java = fixture.tools.join("java/21/bin/java.exe");

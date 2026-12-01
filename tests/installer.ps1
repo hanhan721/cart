@@ -157,6 +157,7 @@ if ($PreviousSetup) {
 } else {
     $log = Invoke-Installer first-install -Language chinesesimplified
 }
+if ($log.Content -notmatch 'Skipping Windows Defender exclusion in silent setup\.') { throw 'Silent setup did not skip the Windows Defender exclusion.' }
 if ($log.Content -notmatch 'PowerShell 检测结果：7\.[0-9.]+ FullLanguage RemoteSigned') { throw 'Supported PowerShell was not reported in Chinese.' }
 if ((Get-Content -Raw -LiteralPath $languageFile) -cne 'zh-CN') { throw 'Setup did not save the Chinese language choice.' }
 if ((Get-FileHash -LiteralPath $shim).Hash -ne (Get-FileHash -LiteralPath $cart).Hash) { throw 'Setup installed the wrong Java shim.' }

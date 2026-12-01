@@ -319,11 +319,9 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
             Update-CartEnvironment -StartDaemon -Refresh
             return
         }
-        if ($args.Count -gt 0 -and $args[0] -eq 'use' -and $PWD.Provider.Name -ne 'FileSystem') {
-            throw $global:CartJavaSession.Messages.filesystem
-        }
         $state = $global:CartJavaSession
         if ($args.Count -eq 2 -and $args[0] -ceq 'use') {
+            if ($PWD.Provider.Name -ne 'FileSystem') { throw $state.Messages.filesystem }
             $encoded = & $state.Exe --use-tool $args[1]
             if ($LASTEXITCODE -ne 0) { return }
             $result = [Text.Encoding]::UTF8.GetString([Convert]::FromHexString($encoded)) |
