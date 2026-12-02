@@ -164,7 +164,12 @@ projects\modern|C:\Users\Administrator\AppData\Local\mise\installs\java\21.0.2
 
 ### 2.9 复现
 
+先将 `JENV_PROBE_JDK17` 和 `JENV_PROBE_JDK21` 设为本机 JDK 17 和 JDK 21 的绝对路径。
+
 ```powershell
+$env:JENV_PROBE_JDK17 = 'C:\jdks\jdk-17'
+$env:JENV_PROBE_JDK21 = 'C:\jdks\jdk-21'
+
 # 从仓库根目录运行自动化验收
 pwsh -NoProfile -File '.\jenv-probe\probe.ps1'
 
@@ -476,6 +481,8 @@ pwsh 单引号字符串里只有单引号是特殊的，且 PowerShell 把 **U+2
 | `docs/design/java-env-manager.md` | 本文档 |
 
 ## 附录 B 复现命令
+
+先按 2.9 节设置本机 JDK 路径。
 
 ```powershell
 # 从仓库根目录运行自动化验收（独立进程，不污染任何终端）

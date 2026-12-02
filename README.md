@@ -126,19 +126,19 @@ $env:CART_INSTALL_ROOT = 'D:\tools\cart'
 
 ## 构建和验证
 
+安装 [Rustup](https://rustup.rs/) 并确保 `cargo` 和 `rustc` 在 `PATH` 中。Rustup 会根据仓库根目录的 `rust-toolchain.toml` 选择 Rust 1.100.0 的 Windows x64 GNU 工具链。
+
 安装 Inno Setup 6.5 或更新版本后，在仓库根目录用 `pwsh -NoProfile -File installer/build.ps1` 构建安装包。可用 `-Iscc <路径>` 指定编译器。产物位于 `target/installer/`。
 
 在隔离的 Windows 用户中运行 `pwsh -NoProfile -File tests/installer.ps1 -Setup target/installer/cart-0.1.0-windows-x64-setup.exe -Work target/installer-smoke -JdkFixtures target/cart-fixtures -TempRoot "$env:LOCALAPPDATA\Temp"`，验证普通权限下使用标准临时目录的安装、重装、卸载和终端激活。`-Work` 指定尚未创建的测试目录。
 
-用 mise 安装项目锁定的 Rust，并在本次构建中使用 Windows GNU 工具链自带的链接器。
+直接用 Cargo 构建和测试时，先在当前终端指定 Windows GNU 工具链自带的链接器。
 
 ```powershell
-mise.exe trust
-mise.exe install
-$rustBin = Join-Path (mise.exe exec -- rustc --print sysroot) 'lib/rustlib/x86_64-pc-windows-gnu/bin/self-contained'
+$rustBin = Join-Path (rustc --print sysroot) 'lib/rustlib/x86_64-pc-windows-gnu/bin/self-contained'
 $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = Join-Path $rustBin 'x86_64-w64-mingw32-gcc.exe'
-mise.exe exec -- cargo test
-mise.exe exec -- cargo build --release
+cargo test
+cargo build --release
 pwsh -NoProfile -File tests/pwsh.ps1 -Cart target/release/cart.exe -InstallRoot target/cart-fixtures
 pwsh -NoProfile -File tests/daemon.ps1 -Cart target/release/cart.exe -InstallRoot target/cart-fixtures
 ```

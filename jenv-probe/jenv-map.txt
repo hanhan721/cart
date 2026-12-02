@@ -1,5 +1,4 @@
 # 项目目录（相对此映射表或绝对路径）|JDK根目录（绝对路径）
-# 验证用映射，取自本机 mise 已安装的真实 JDK
-# legacy -> JDK 17, modern -> JDK 21
-projects\legacy|C:\Users\Administrator\AppData\Local\mise\installs\java\temurin-17.0.21+9
-projects\modern|C:\Users\Administrator\AppData\Local\mise\installs\java\21.0.2
+# 运行原型前，将对应的环境变量指向本机 JDK 17 和 JDK 21 的安装目录。
+projects\legacy|%JENV_PROBE_JDK17%
+projects\modern|%JENV_PROBE_JDK21%

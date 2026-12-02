@@ -1,5 +1,4 @@
 #requires -Version 7.2
-# Run under mise exec from this directory so the pinned tools are on PATH.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 

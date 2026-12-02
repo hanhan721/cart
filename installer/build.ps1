@@ -29,18 +29,18 @@ New-Item -ItemType Directory -Force -Path $build, $output | Out-Null
 $previousLinker = $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER
 Push-Location -LiteralPath $repo
 try {
-    $sysroot = & mise.exe exec -- rustc --print sysroot
-    if ($LASTEXITCODE -ne 0) { throw 'Could not locate the Rust toolchain pinned in mise.toml.' }
+    $sysroot = & rustc --print sysroot
+    if ($LASTEXITCODE -ne 0) { throw 'Could not locate the Rust toolchain pinned in rust-toolchain.toml.' }
     $linker = Join-Path $sysroot "lib/rustlib/$target/bin/self-contained/x86_64-w64-mingw32-gcc.exe"
     $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = $linker
-    & mise.exe exec -- cargo build --locked --release --target $target --target-dir $build
+    & cargo build --locked --release --target $target --target-dir $build
     if ($LASTEXITCODE -ne 0) { throw 'Building cart.exe failed.' }
 
-    & mise.exe exec -- rustc --edition=2024 --target $target -C "linker=$linker" -C opt-level=s -C strip=symbols `
+    & rustc --edition=2024 --target $target -C "linker=$linker" -C opt-level=s -C strip=symbols `
         (Join-Path $PSScriptRoot 'helper.rs') -o $helper
     if ($LASTEXITCODE -ne 0) { throw 'Building the setup helper failed.' }
 
-    $metadata = & mise.exe exec -- cargo metadata --format-version 1 --no-deps --locked
+    $metadata = & cargo metadata --format-version 1 --no-deps --locked
     if ($LASTEXITCODE -ne 0) { throw 'Reading the cart version failed.' }
     $version = ($metadata | ConvertFrom-Json).packages.Where({ $_.name -eq 'cart' })[0].version
     $cart = Join-Path $build "$target/release/cart.exe"

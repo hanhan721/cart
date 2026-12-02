@@ -4,16 +4,14 @@
 
 ## 复现
 
-在 Windows x64 和 pwsh 7.2+ 下，从本目录执行以下命令。把 JDK 路径换成本机已安装的 JDK 17 和 21。
+在 Windows x64 和 pwsh 7.2+ 下，将 Go 1.27.4、Rustup 和 LLVM-MinGW 20261117（UCRT x86_64）的 `bin` 目录加入 `PATH`，然后从本目录执行以下命令。把 JDK 路径换成本机已安装的 JDK 17 和 21。
 
 ```powershell
-mise.exe trust
-mise.exe install
-mise.exe exec -- pwsh -NoProfile -File .\build.ps1
+pwsh -NoProfile -File .\build.ps1
 pwsh -NoProfile -File .\measure.ps1 -Jdk17 'C:\jdks\jdk-17' -Jdk21 'C:\jdks\jdk-21'
 ```
 
-工具链固定为 Go 1.27.4、Rust 1.100.0 的 Windows GNU 目标和 LLVM-MinGW 20261117（Clang 23.1.6，C++23）。Go 禁用 cgo，Rust 使用工具链自带的链接器，C++ 静态链接 C++ 运行库。构建产物在 `out/`。
+Rustup 读取仓库根目录的 `rust-toolchain.toml`，选择 Rust 1.100.0 的 Windows GNU 工具链。上述 LLVM-MinGW 版本包含 Clang 23.1.6（支持 C++23）。Go 禁用 cgo，Rust 使用工具链自带的链接器，C++ 静态链接 C++ 运行库。构建产物在 `out/`。
 
 脚本先验证子目录继承、相对和绝对项目映射、大小写匹配、带空格和中文的工作目录、真实 Java 17/21 命令解析、离开项目后恢复环境，以及错误映射返回非零退出码。三份 CLI 共用同一个 PowerShell hook，解析 JSON 并设置环境。每轮先预热 15 次，再交错采集各实现的 200 个样本。带 hook 的耗时包括 `Set-Location`、启动并等待 CLI、JSON 解析和环境注入，以 p95 总耗时和 M1 的 20 ms 门槛比较。
 
