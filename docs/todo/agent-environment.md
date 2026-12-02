@@ -10,6 +10,13 @@
 
 [Codex 环境策略](https://developers.openai.com/codex/config-advanced#shell-environment-policy) · [Codex 0.172.0 客户端转发源码](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/tui/src/app_server_session.rs#L2570-L2603)
 
+## Codex 本地 MCP
+
+- 在 Windows 上用 Codex CLI 0.172.0 验证过，`shell_environment_policy.inherit = "all"` 和 `.set` 作用于 Codex 执行的 Shell 命令。本地 stdio MCP 使用自己的环境变量名单，默认不传递 `CART_INSTALL_ROOT`。Context7 通过 `cart exec node@26 -- npx.cmd` 启动时，Cart 因为读不到工具目录而退出，Codex 随后报告握手连接关闭。临时给 Context7 显式设置 `env.CART_INSTALL_ROOT`，或在 Codex 进程已有该变量时配置 `env_vars = ["CART_INSTALL_ROOT"]`，均已验证能完成握手并列出工具。
+- 接入 Codex 时，验证 PowerShell 当前会话中的变量能否传给新启动和已运行的 Codex 共享后台，并以 `codex --no-daemon` 作对照。再单独验证本地 stdio MCP 实际收到哪些变量，尤其是 `CART_INSTALL_ROOT` 和 `PATH`，确认是否有受支持的方式在不同项目会话中传递各自的值。
+
+[Codex MCP 配置](https://developers.openai.com/codex/mcp#stdio-servers) · [Codex 0.172.0 MCP 环境变量源码](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/rmcp-client/src/utils.rs#L16-L26)
+
 ## 安装和后续配置
 
 - 安装器提供可选的 Agent 终端环境注入，首个选项为 Codex。用可直接运行的 `codex --version` 检测可用性，检测失败时置灰。通过绝对路径启动的 Codex 安装不在检测范围内。
