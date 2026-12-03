@@ -1,0 +1,293 @@
+use super::{ARCHIVE_RECORD, confirm, interactive};
+use crate::{Result, choose, doctor, tools};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Component, Path, PathBuf};
+
+pub(super) struct Destination<'a> {
+    root: &'a Path,
+    tool: &'a str,
+    version: String,
+    path: PathBuf,
+    stage: PathBuf,
+    backup: PathBuf,
+    existing: bool,
+    quiet_stdout: bool,
+    _lock: File,
+}
+
+impl<'a> Destination<'a> {
+    pub(super) fn prepare(
+        root: &'a Path,
+        tool: &'a str,
+        version: &str,
+        reinstall: bool,
+        quiet_stdout: bool,
+    ) -> Result<Option<Self>> {
+        let cache = root.join(".cart-downloads");
+        let tool_dir = root.join(tool);
+        fs::create_dir_all(&cache)?;
+        fs::create_dir_all(&tool_dir)?;
+        let lock = lock_installation(&cache, tool, version)?;
+        let path = tool_dir.join(version);
+        let backup = tool_dir.join(format!(".cart-backup-{version}"));
+        recover(&path, &backup)?;
+        let existing = installation_exists(&path)?;
+        if existing && !reinstall {
+            if !quiet_stdout {
+                println!(
+                    "{tool}@{version} {}",
+                    choose(
+                        "already exists. Use --reinstall to replace it.",
+                        "已存在。可使用 --reinstall 重新安装。"
+                    )
+                );
+            }
+            return Ok(None);
+        }
+        if existing {
+            if !interactive() {
+                return Err(choose(
+                    "Reinstall requires an interactive terminal",
+                    "重新安装需要交互式终端确认",
+                )
+                .into());
+            }
+            if !confirm(&format!(
+                "{} {}",
+                choose("Replace", "是否替换"),
+                path.display()
+            ))? {
+                println!("{}", choose("Reinstall cancelled.", "已取消重新安装。"));
+                return Ok(None);
+            }
+        }
+        Ok(Some(Self {
+            root,
+            tool,
+            version: version.to_owned(),
+            path,
+            backup,
+            existing,
+            quiet_stdout,
+            _lock: lock,
+            stage: tool_dir.join(format!(".cart-stage-{version}")),
+        }))
+    }
+
+    pub(super) fn finish(self, archive: File, sha256: &str, probe: bool) -> Result<()> {
+        let rules = tools::rules(self.root)?;
+        let rule = &rules[self.tool];
+        remove_directory(&self.stage)?;
+        fs::create_dir(&self.stage)?;
+        let result = (|| -> Result<()> {
+            eprintln!("{}", choose("Extracting ZIP…", "正在解压 ZIP…"));
+            extract(archive, &self.stage)?;
+            let home = find_home(&self.stage, &rule.exe)?;
+            if probe {
+                eprintln!("{}", choose("Checking tool version…", "正在检查工具版本…"));
+                doctor::verify(self.tool, &self.version, &rule.installation(home.clone()))?;
+            }
+            let mut record = File::create_new(home.join(ARCHIVE_RECORD))?;
+            writeln!(record, "{sha256}")?;
+            record.sync_all()?;
+            drop(record);
+            publish(&home, &self.path, &self.backup, self.existing)
+        })();
+        if let Err(error) = result {
+            return Err(format!(
+                "{} ({error}). {} {}",
+                choose("Installation failed", "安装失败"),
+                choose("Temporary installation directory", "临时安装目录"),
+                self.stage.display()
+            )
+            .into());
+        }
+        for path in [&self.stage, &self.backup] {
+            if let Err(error) = remove_directory(path) {
+                eprintln!(
+                    "{} ({error})",
+                    choose("Installation cleanup failed", "安装后的临时文件清理失败")
+                );
+            }
+        }
+        if let Err(error) = crate::daemon::refresh_inventory(self.root) {
+            eprintln!(
+                "{} ({error})",
+                choose("Could not notify Cart daemon", "无法通知 Cart 后台")
+            );
+        }
+        let message = format!(
+            "{} {}@{}\t{}",
+            choose("Installed", "已安装"),
+            self.tool,
+            self.version,
+            self.path.display()
+        );
+        if self.quiet_stdout {
+            eprintln!("{message}");
+        } else {
+            println!("{message}");
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn lock_installation(cache: &Path, tool: &str, version: &str) -> Result<File> {
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(cache.join(format!("{tool}-{version}.lock")))?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(std::fs::TryLockError::WouldBlock) => Err(choose(
+            "Another Cart process is installing this version. Retry when it finishes.",
+            "另一个 Cart 进程正在安装此版本，请等待完成后重试。",
+        )
+        .into()),
+        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+pub(super) fn recover(destination: &Path, backup: &Path) -> io::Result<()> {
+    if backup.try_exists()? {
+        if installation_exists(destination)? {
+            remove_directory(backup)?;
+        } else {
+            fs::rename(backup, destination)?;
+        }
+    }
+    Ok(())
+}
+
+fn installation_exists(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => Ok(true),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!(
+                "{} {}",
+                choose(
+                    "Expected an installation directory at",
+                    "预期安装目录，但该位置已被占用"
+                ),
+                path.display(),
+            ),
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) fn publish(
+    home: &Path,
+    destination: &Path,
+    backup: &Path,
+    existing: bool,
+) -> Result<()> {
+    if existing {
+        fs::rename(destination, backup).map_err(|error| {
+            format!(
+                "{} {}: {error}",
+                choose(
+                    "Could not move the existing installation. Close programs using",
+                    "无法移走原安装。请关闭正在使用以下目录的程序"
+                ),
+                destination.display()
+            )
+        })?;
+    }
+    if let Err(error) = fs::rename(home, destination) {
+        if existing && let Err(restore) = fs::rename(backup, destination) {
+            return Err(format!(
+                "{} {error}; {} {}: {restore}",
+                choose("Could not publish:", "无法落位："),
+                choose("could not restore backup at", "无法恢复备份"),
+                backup.display()
+            )
+            .into());
+        }
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+fn remove_directory(path: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+fn extract(archive: File, stage: &Path) -> Result<()> {
+    let mut archive = zip::ZipArchive::new(archive)?;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        let relative = entry
+            .enclosed_name()
+            .filter(|path| {
+                !path.as_os_str().is_empty()
+                    && path.components().all(|component| match component {
+                        Component::Normal(name) => safe_windows_name(&name.to_string_lossy()),
+                        _ => false,
+                    })
+            })
+            .filter(|_| !entry.is_symlink())
+            .ok_or_else(|| choose("Unsafe ZIP entry", "ZIP 条目路径不安全"))?;
+        let path = stage.join(relative);
+        if entry.is_dir() {
+            fs::create_dir_all(path)?;
+        } else {
+            fs::create_dir_all(path.parent().expect("entry has parent"))?;
+            io::copy(&mut entry, &mut File::create_new(path)?)?;
+        }
+    }
+    Ok(())
+}
+
+fn safe_windows_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    !name.ends_with(['.', ' '])
+        && !name.contains([':', '\\'])
+        && !matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        )
+        && !["COM", "LPT"].iter().any(|prefix| {
+            stem.strip_prefix(prefix).is_some_and(|suffix| {
+                matches!(
+                    suffix,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+        })
+}
+
+fn find_home(stage: &Path, exe: &Path) -> Result<std::path::PathBuf> {
+    let mut candidates = Vec::new();
+    if stage.join(exe).is_file() {
+        candidates.push(stage.to_owned());
+    } else {
+        for entry in fs::read_dir(stage)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() && entry.path().join(exe).is_file() {
+                candidates.push(entry.path());
+            }
+        }
+    }
+    if candidates.len() != 1 {
+        return Err(choose(
+            "Expected one tool directory in the ZIP",
+            "ZIP 中应有且只有一个工具目录",
+        )
+        .into());
+    }
+    Ok(candidates.pop().expect("one tool directory"))
+}

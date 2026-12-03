@@ -1,3 +1,5 @@
+use super::archive::{lock_installation, publish, recover};
+use super::sources::{PAGE_SIZE, parse_asset, series};
 use super::*;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -86,13 +88,13 @@ fn asset(url: &str, payload: &str) -> Asset {
         build: 13,
         release: "jdk-21.0.2+13".to_owned(),
         url: Url::parse(url).unwrap(),
-        sha256: format!("{:x}", Sha256::digest(payload.as_bytes())),
-        size: payload.len() as u64,
+        sha256: Some(format!("{:x}", Sha256::digest(payload.as_bytes()))),
+        size: Some(payload.len() as u64),
     }
 }
 
 fn part(cache: &Path, asset: &Asset) -> PathBuf {
-    cache.join(format!("java-{}-{}.part", asset.version, asset.sha256))
+    cache.join(format!("java-{}-{}.part", asset.version, asset.sha256()))
 }
 
 #[test]
@@ -108,8 +110,8 @@ fn interrupted_transfer_resumes_with_validator() {
         ),
     ]);
     let asset = asset(&url, "abcdef");
-    let file = download::fetch(&test_client(), &temp.0, &asset).unwrap();
-    assert_eq!(fs::read_to_string(file).unwrap(), "abcdef");
+    let downloaded = download::fetch(&test_client(), &temp.0, "java", &asset).unwrap();
+    assert_eq!(fs::read_to_string(downloaded.path).unwrap(), "abcdef");
     let requests = requests.join().unwrap();
     assert!(requests[1].contains("range: bytes=3-\r\n"));
     assert!(requests[1].contains("if-range: \"v1\"\r\n"));
@@ -131,8 +133,8 @@ fn restarts_when_range_is_ignored_or_rejected() {
         let (url, requests) = server(responses);
         let asset = asset(&url, "abcdef");
         fs::write(part(&temp.0, &asset), "abc").unwrap();
-        let file = download::fetch(&test_client(), &temp.0, &asset).unwrap();
-        assert_eq!(fs::read_to_string(file).unwrap(), "abcdef");
+        let downloaded = download::fetch(&test_client(), &temp.0, "java", &asset).unwrap();
+        assert_eq!(fs::read_to_string(downloaded.path).unwrap(), "abcdef");
         let requests = requests.join().unwrap();
         assert!(requests[0].contains("range: bytes=3-\r\n"));
         if rejection.is_some() {
@@ -147,7 +149,10 @@ fn invalid_hash_discards_the_saved_bytes() {
     let temp = Temp::new();
     let (url, requests) = server(vec![response("200 OK", "ETag: \"v1\"\r\n", "abc")]);
     let asset = asset(&url, "bad");
-    assert!(download::fetch(&test_client(), &temp.0, &asset).is_err());
+    let Err(error) = download::fetch(&test_client(), &temp.0, "java", &asset) else {
+        panic!("invalid hash must fail the transfer");
+    };
+    assert!(download::stale_asset(error.as_ref()));
     requests.join().unwrap();
     assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 0);
 }
@@ -181,7 +186,7 @@ fn paginates_and_prefers_newest_build_of_exact_match() {
         response("200 OK", "", &second),
     ]);
     let assets = series(&test_client(), &url, 8).unwrap();
-    let requested = request("java@8u382").unwrap();
+    let (_, requested) = target("java@8u382").unwrap();
     let selected = select(assets.clone(), &requested, &[8, 0, 382]).unwrap();
     assert_eq!(selected.version, "8.0.382");
     assert_eq!(selected.build, 6);
@@ -217,9 +222,172 @@ fn failed_replacement_and_interrupted_swap_restore_old_installation() {
 #[test]
 fn installations_for_the_same_version_share_a_lock() {
     let temp = Temp::new();
-    let lock = lock_installation(&temp.0, "21.0.2").unwrap();
-    assert!(lock_installation(&temp.0, "21.0.2").is_err());
-    assert!(lock_installation(&temp.0, "21.0.3").is_ok());
+    let lock = lock_installation(&temp.0, "java", "21.0.2").unwrap();
+    assert!(lock_installation(&temp.0, "java", "21.0.2").is_err());
+    assert!(lock_installation(&temp.0, "java", "21.0.3").is_ok());
     drop(lock);
-    assert!(lock_installation(&temp.0, "21.0.2").is_ok());
+    assert!(lock_installation(&temp.0, "java", "21.0.2").is_ok());
+}
+
+#[test]
+fn cached_release_survives_a_network_failure_but_corrupt_data_does_not() {
+    let temp = Temp::new();
+    let client = test_client();
+    let releases = Releases::new(&client, Some(&temp.0), Official::Java);
+    let cache_dir = releases.cache.as_ref().unwrap();
+    let path = cache_dir.join("java-21.bin");
+    let original = asset("https://example.com/old.zip", "old archive");
+    let updated = asset("https://example.com/new.zip", "new archive");
+    let parts = [21, 0, 2];
+    let refresh_error = || Err("fixture is offline".into());
+
+    releases.save("java-21", &Catalog::new(vec![original.clone()]));
+    assert_eq!(
+        releases
+            .catalog_with(&parts, "21.0.2", Lookup::Exact, || panic!(
+                "exact hit should use the cache"
+            ))
+            .unwrap()[0]
+            .url,
+        original.url
+    );
+    assert_eq!(
+        releases
+            .catalog_with(&[21], "", Lookup::Series, || panic!(
+                "fresh series should use the cache"
+            ))
+            .unwrap()[0]
+            .url,
+        original.url
+    );
+    assert_eq!(
+        releases
+            .catalog_with(&[21], "", Lookup::RemoteList, refresh_error)
+            .unwrap()[0]
+            .url,
+        original.url
+    );
+
+    let mut bytes = fs::read(&path).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&path, bytes).unwrap();
+    assert!(
+        releases
+            .catalog_with(&[21], "", Lookup::RemoteList, refresh_error)
+            .is_err()
+    );
+    let catalog = releases
+        .catalog_with(&parts, "21.0.2", Lookup::Exact, || {
+            Ok(vec![updated.clone()])
+        })
+        .unwrap();
+    assert_eq!(catalog[0].url, updated.url);
+    assert_eq!(releases.load("java-21").unwrap().assets[0].url, updated.url);
+
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.pop();
+    fs::write(&path, bytes).unwrap();
+    assert!(
+        releases
+            .catalog_with(&parts, "21.0.2", Lookup::Exact, refresh_error)
+            .is_err()
+    );
+}
+
+#[test]
+fn temurin_checksum_matches_an_older_build_of_the_same_version() {
+    let temp = Temp::new();
+    let client = test_client();
+    let releases = Releases::new(&client, Some(&temp.0), Official::Java);
+    let original = asset("https://example.com/old.zip", "original");
+    let mut newer = asset("https://example.com/new.zip", "newer");
+    newer.build = original.build + 1;
+    releases.save("java-21", &Catalog::new(vec![original.clone(), newer]));
+    assert_eq!(
+        releases
+            .archive_matches("21.0.2", original.sha256())
+            .unwrap(),
+        Some(true)
+    );
+}
+
+#[test]
+fn downloads_without_catalog_size_resume_using_the_http_range() {
+    let temp = Temp::new();
+    let (url, requests) = server(vec![response(
+        "206 Partial Content",
+        "Content-Range: bytes 3-5/6\r\n",
+        "def",
+    )]);
+    let mut asset = asset(&url, "abcdef");
+    asset.size = None;
+    fs::write(
+        temp.0
+            .join(format!("node-{}-{}.part", asset.version, asset.sha256())),
+        "abc",
+    )
+    .unwrap();
+    let download = download::fetch(&test_client(), &temp.0, "node", &asset).unwrap();
+    assert_eq!(fs::read_to_string(download.path).unwrap(), "abcdef");
+    assert!(requests.join().unwrap()[0].contains("range: bytes=3-\r\n"));
+}
+
+#[test]
+fn detects_expired_links_separately_from_proxy_errors() {
+    let temp = Temp::new();
+    for (status, stale) in [
+        ("404 Not Found", true),
+        ("410 Gone", true),
+        ("407 Proxy Authentication Required", false),
+    ] {
+        let (url, requests) = server(vec![response(status, "", "")]);
+        let asset = asset(&url, "abcdef");
+        let Err(error) = download::fetch(&test_client(), &temp.0, "java", &asset) else {
+            panic!("unexpected success for {status}");
+        };
+        assert_eq!(download::stale_asset(error.as_ref()), stale);
+        requests.join().unwrap();
+    }
+}
+
+#[test]
+fn selects_official_windows_archives_from_each_release_index() {
+    let sha256 = "a".repeat(64);
+    let go = json!({"version":"go1.20","stable":true,"files":[
+        {"filename":"go1.20.windows-amd64.msi","os":"windows","arch":"amd64","kind":"installer"},
+        {"filename":"go1.20.windows-amd64.zip","os":"windows","arch":"amd64","kind":"archive","sha256":sha256,"size":123}
+    ]});
+    let go = sources::go_asset(&go).unwrap();
+    assert_eq!(go.version, "1.20.0");
+    assert_eq!(
+        go.url.as_str(),
+        "https://go.dev/dl/go1.20.windows-amd64.zip"
+    );
+    assert_eq!(go.sha256(), sha256);
+
+    let node = sources::node_asset(&json!({"version":"v22.14.0","files":["win-x64-zip"]})).unwrap();
+    assert_eq!(
+        node.url.as_str(),
+        "https://nodejs.org/dist/v22.14.0/node-v22.14.0-win-x64.zip"
+    );
+    assert_eq!(
+        sources::checksum_entry(
+            &format!("{sha256}  node-v22.14.0-win-x64.zip\r\n"),
+            "node-v22.14.0-win-x64.zip"
+        )
+        .as_deref(),
+        Some(sha256.as_str())
+    );
+
+    let page = Url::parse("https://www.python.org/ftp/python/index-windows.json").unwrap();
+    let mut release = json!({"company":"PythonCore","tag":"3.13-64","sort-version":"3.13.13",
+        "url":"3.13.13/python-3.13.13-amd64.zip","hash":{"sha256":sha256}});
+    let python = sources::python_asset(&release, &page).unwrap();
+    assert_eq!(python.version, "3.13.13");
+    assert_eq!(
+        python.url.as_str(),
+        "https://www.python.org/ftp/python/3.13.13/python-3.13.13-amd64.zip"
+    );
+    release["tag"] = json!("3.13t-64");
+    assert!(sources::python_asset(&release, &page).is_none());
 }

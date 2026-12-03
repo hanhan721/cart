@@ -22,16 +22,30 @@ cart 在 Windows 的 PowerShell 7.2+ 会话内，按当前项目的配置切换�
 
 ## 使用
 
-在 Windows x64 上可以直接安装 Eclipse Temurin JDK。Cart 从 Adoptium 查询正式版并在解压前验证 SHA-256。
+在 Windows x64 上，Cart 可以安装 Eclipse Temurin JDK、Go 官方工具链、Node.js 官方发行版和 Python.org 的标准 CPython。安装时会先显示官方 ZIP 下载链接和 SHA-256，下载后校验再解压。
 
 ```powershell
 cart list java --remote
 cart list java@21 --remote
+cart list node@22 --remote
 cart install java@21
+cart install go@1.24
+cart install python@3.13
 cart use java@21
 ```
 
-`cart install java@21` 选择 Java 21 系列的最新补丁版，也可以指定完整版本，如 `cart install java@21.0.2`。Java 8 的 `8u382` 也可以用于安装，安装目录及 `cart use` 使用 `8.0.382`。下载中断后，重跑安装时显示的续传命令即可继续，服务器返回完整文件时 Cart 会从头下载。已经存在的版本默认跳过。需要替换时，在交互终端运行 `cart install java@21.0.2 --reinstall` 并确认。
+`cart install java@21` 选择 Java 21 系列的最新补丁版，也可以指定完整版本，如 `cart install java@21.0.2`。Java 8 接受 `8u382`，安装目录及 `cart use` 使用 `8.0.382`。精确版本优先使用已缓存的官方发布信息。系列安装可使用 24 小时内的发布列表，`cart list <工具> --remote` 会尝试立即刷新。
+
+下载中断后，可以重跑提示中的续传命令。也可以在浏览器下载 ZIP，再运行提示中的导入命令。离线机器可以直接导入 U 盘上的 ZIP，文件名可任意，版本必须显式填写完整数字版本。`--sha256` 可选，提供时 Cart 会在解压前核对。`import` 保留原 ZIP，也接受符合目录布局的其他发行版 JDK。
+
+```powershell
+cart import java@21.0.2 'E:\packages\jdk.zip'
+cart doctor java@21.0.2
+```
+
+安装和导入遇到同版本默认跳过。需要替换时，追加 `--reinstall` 并在交互终端确认。交互式 `cart use` 缺少本地版本时，会询问是否从官方渠道安装并立即启用。取消或安装失败时，原选择会保留。
+
+`cart doctor` 会核对本机版本，并在有原包摘要记录时自动尝试与官方发布信息比对。对 Java，原包摘要只与官方 Eclipse Temurin 的对应版本比较。核验警告不影响本机版本检查。
 
 仍可手动安装 JDK 或其他工具。将解压好的工具放到 `CART_INSTALL_ROOT\<工具>\<版本>`。保留包内的文件布局，版本目录名使用由点分隔的 1 至 4 段数字。
 

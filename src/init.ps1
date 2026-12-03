@@ -333,7 +333,7 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
             return
         }
         $state = $global:CartJavaSession
-        if ($args.Count -ge 2 -and $args[0] -ceq 'install') {
+        if ($args.Count -ge 2 -and ($args[0] -ceq 'install' -or $args[0] -ceq 'import')) {
             & $state.Exe @args
             $installExit = $LASTEXITCODE
             if ($installExit -eq 0) {

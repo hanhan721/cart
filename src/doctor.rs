@@ -28,7 +28,8 @@ pub fn run(target: Option<&str>) -> Result<()> {
         )
         .into());
     }
-    let installed = discover(&install_root()?)?;
+    let root = install_root()?;
+    let installed = discover(&root)?;
     let mut failed = false;
     for (tool, version, file) in selection {
         let result = (|| -> Result<bool> {
@@ -38,7 +39,10 @@ pub fn run(target: Option<&str>) -> Result<()> {
                 version.as_deref().expect("explicit version")
             };
             let install = tools::exact(&installed, &tool, version)?;
-            report(&tool, version, install)
+            let result = report(&tool, version, install);
+            #[cfg(windows)]
+            crate::downloads::report_archive(&root, &tool, version, &install.home);
+            result
         })();
         match result {
             Ok(matches) => failed |= !matches,
@@ -78,21 +82,27 @@ fn report(tool: &str, version: &str, install: &Installation) -> Result<bool> {
 }
 
 #[cfg(windows)]
-pub(crate) fn verify_java(version: &str, install: &Installation) -> Result<()> {
-    let actual = detect_version("java", version, install)?;
-    if versions_match("java", version, &actual) {
+pub(crate) fn verify(tool: &str, version: &str, install: &Installation) -> Result<()> {
+    let actual = detect_version(tool, version, install)?;
+    if versions_match(tool, version, &actual) {
         return Ok(());
     }
     Err(if chinese() {
-        format!("预期 Java {version}，程序自报版本 {actual}")
+        format!("预期 {tool} {version}，程序自报版本 {actual}")
     } else {
-        format!("Expected Java {version}, executable reported {actual}")
+        format!("Expected {tool} {version}, executable reported {actual}")
     }
     .into())
 }
 
 fn versions_match(tool: &str, expected: &str, actual: &str) -> bool {
     expected == actual
+        || (tool == "go"
+            && actual.split('.').count() < 3
+            && tools::version_parts(actual).is_some_and(|mut parts| {
+                parts.resize(3, 0);
+                tools::version_parts(expected) == Some(parts)
+            }))
         || (tool == "java"
             && expected.split('.').count() > 1
             && expected.trim_end_matches(".0") == actual.trim_end_matches(".0")

@@ -311,20 +311,27 @@ pub fn select<'a>(
     tool: &str,
     version: &str,
 ) -> Result<(&'a str, &'a Installation)> {
+    select_match(installed, tool, version)?.ok_or_else(|| missing_version(tool, version).into())
+}
+
+pub(crate) fn select_match<'a>(
+    installed: &'a Inventory,
+    tool: &str,
+    version: &str,
+) -> Result<Option<(&'a str, &'a Installation)>> {
     let versions = versions(installed, tool)?;
     let prefix = version_parts(version).ok_or_else(version_usage)?;
     if prefix.len() > 1
         && let Some((key, value)) = versions.get_key_value(version)
     {
-        return Ok((key, value));
+        return Ok(Some((key, value)));
     }
-    versions
+    Ok(versions
         .iter()
         .filter_map(|(name, install)| Some((version_parts(name)?, name, install)))
         .filter(|(parts, _, _)| parts.starts_with(&prefix))
         .max_by(|(left, _, _), (right, _, _)| left.cmp(right))
-        .map(|(_, version, install)| (version.as_str(), install))
-        .ok_or_else(|| missing_version(tool, version).into())
+        .map(|(_, version, install)| (version.as_str(), install)))
 }
 
 pub fn exact<'a>(installed: &'a Inventory, tool: &str, version: &str) -> Result<&'a Installation> {

@@ -4,6 +4,7 @@
 mod support;
 
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::process::{Output, Stdio};
 use support::{CART, Fixture, configure, install_probe, probe};
@@ -52,6 +53,81 @@ fn global_use_accepts_the_flag_on_either_side_of_the_tool() {
             fixture.command(CART).args(args).output().unwrap(),
             &["java@999 is not installed"],
         );
+    }
+}
+
+#[test]
+fn imports_an_unverified_zip_offline_and_uses_its_explicit_version() {
+    let fixture = Fixture::new();
+    let archive = fixture.project.join("JDK from USB 版本.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create_new(&archive).unwrap());
+    zip.start_file(
+        "vendor-jdk/bin/java.exe",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    // Import only validates the layout. A non-executable fixture still imports.
+    zip.write_all(b"test executable").unwrap();
+    drop(zip.finish().unwrap());
+
+    let corrupted = "0".repeat(64);
+    support::assert_error(
+        fixture
+            .command(CART)
+            .args(["import", "java@21.0.2"])
+            .arg(&archive)
+            .args(["--sha256", &corrupted])
+            .output()
+            .unwrap(),
+        &["does not match"],
+    );
+    assert!(!fixture.tools.join("java/21.0.2").exists());
+
+    stdout(
+        fixture
+            .command(CART)
+            .args(["import", "java@21.0.2"])
+            .arg(&archive)
+            .env("HTTPS_PROXY", "http://127.0.0.1:1")
+            .env("NO_PROXY", "")
+            .output()
+            .unwrap(),
+    );
+    assert!(archive.is_file());
+    assert_eq!(
+        fs::read(fixture.tools.join("java/21.0.2/bin/java.exe")).unwrap(),
+        b"test executable"
+    );
+    stdout(
+        fixture
+            .command(CART)
+            .args(["use", "java@21"])
+            .output()
+            .unwrap(),
+    );
+    assert!(
+        fs::read_to_string(fixture.project.join("cart.toml"))
+            .unwrap()
+            .contains("21.0.2")
+    );
+}
+
+#[test]
+fn noninteractive_missing_use_preserves_project_selection() {
+    let fixture = Fixture::new();
+    configure(&fixture.project, "21.0.2");
+    let project = fixture.project.join("cart.toml");
+    let before = fs::read(&project).unwrap();
+    for command in ["use", "--use-tool"] {
+        support::assert_error(
+            fixture
+                .command(CART)
+                .args([command, "node@22"])
+                .output()
+                .unwrap(),
+            &["node@22 is not installed"],
+        );
+        assert_eq!(fs::read(&project).unwrap(), before);
     }
 }
 

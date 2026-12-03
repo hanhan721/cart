@@ -17,9 +17,9 @@ mod tools;
 #[cfg(windows)]
 mod daemon;
 #[cfg(windows)]
-mod shims;
+mod downloads;
 #[cfg(windows)]
-mod temurin;
+mod shims;
 #[cfg(windows)]
 mod tool_exec;
 #[cfg(windows)]
@@ -269,7 +269,28 @@ fn print_json(data: Value) -> Result<()> {
 
 fn use_tool(request: &str, global: bool) -> Result<(String, Inventory)> {
     let (tool, request) = tools::request(request)?;
-    let installed = discover(&install_root()?)?;
+    let root = install_root()?;
+    #[cfg(windows)]
+    let mut installed = if root.try_exists()? {
+        discover(&root)?
+    } else {
+        tools::rules(&root)?.into_keys().map(|name| (name, BTreeMap::new())).collect()
+    };
+    #[cfg(windows)]
+    let (version, installation) = match tools::select_match(&installed, &tool, request)? {
+        Some(selected) => selected,
+        None => {
+            let version = downloads::offer_install(&root, &tool, request)?;
+            installed = discover(&root)?;
+            let (version, installation) = tools::versions(&installed, &tool)?
+                .get_key_value(&version)
+                .ok_or_else(|| tools::missing_version(&tool, &version))?;
+            (version.as_str(), installation)
+        }
+    };
+    #[cfg(not(windows))]
+    let installed = discover(&root)?;
+    #[cfg(not(windows))]
     let (version, installation) = tools::select(&installed, &tool, request)?;
     installation.check_exe()?;
     if global {
@@ -532,10 +553,10 @@ fn run(args: &[String]) -> Result<()> {
         ["list"] => list(None),
         ["list", tool] => list(Some(tool)),
         #[cfg(windows)]
-        ["list", target, "--remote"] => temurin::list(target),
+        ["list", target, "--remote"] => downloads::list(target),
         #[cfg(windows)]
         ["install", target] | ["install", target, "--reinstall"] => {
-            temurin::install(target, args.len() == 3)
+            downloads::install(target, args.len() == 3)
         }
         ["use", request] | ["use", "-g", request] | ["use", request, "-g"] => {
             let (message, _) = use_tool(request, args.len() == 3)?;
@@ -585,10 +606,14 @@ fn run(args: &[String]) -> Result<()> {
         ["--inventory"] => print_json(inventory_data(&discover(&install_root()?)?)),
         ["--read-project", file] => print_json(json!({"tools": read_project(Path::new(file))?})),
         _ => Err(choose(concat!(
-            "Usage: cart list [tool] | cart list java[@major] --remote | cart install java@version [--reinstall] | cart use [-g] <tool>@<version> | cart unuse [-g] <tool> | cart doctor [<tool>@<version>]",
+            "Usage: cart list [tool] | cart list java[@major] --remote | cart list <go|node|python>[@series] --remote",
+            " | cart install <tool>@<version> [--reinstall] | cart import <tool>@<full.version> <ZIP> [--sha256 <digest>] [--reinstall]",
+            " | cart use [-g] <tool>@<version> | cart unuse [-g] <tool> | cart doctor [<tool>@<version>]",
             " | cart init pwsh [--daemon] | cart refresh | cart exec [<tool>@<version>] -- <program> [args...]"
         ), concat!(
-            "用法：cart list [工具] | cart list java[@主版本] --remote | cart install java@版本 [--reinstall] | cart use [-g] 工具@版本 | cart unuse [-g] 工具 | cart doctor [工具@版本]",
+            "用法：cart list [工具] | cart list java[@主版本] --remote | cart list <go|node|python>[@系列] --remote",
+            " | cart install 工具@版本 [--reinstall] | cart import 工具@完整版本 ZIP路径 [--sha256 摘要] [--reinstall]",
+            " | cart use [-g] 工具@版本 | cart unuse [-g] 工具 | cart doctor [工具@版本]",
             " | cart init pwsh [--daemon] | cart refresh | cart exec [工具@版本] -- <程序> [参数...]"
         ))
         .into()),
@@ -606,6 +631,18 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
+    }
+    #[cfg(windows)]
+    if let [command, rest @ ..] = args.as_slice()
+        && command == "import"
+    {
+        return match downloads::import(rest) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("cart: {}", display_error(error.as_ref()));
+                ExitCode::FAILURE
+            }
+        };
     }
     let args: Vec<_> = args
         .iter()

@@ -3,22 +3,60 @@ use super::http::{Client, Response, StatusError};
 use crate::{Result, choose};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, IsTerminal, Read, Seek, Write};
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const ATTEMPTS: usize = 3;
+const MAX_SIZE: u64 = 4 * 1024 * 1024 * 1024;
 
-pub(super) fn fetch(client: &Client, cache: &Path, asset: &Asset) -> Result<PathBuf> {
-    let part = cache.join(format!("java-{}-{}.part", asset.version, asset.sha256));
+pub(super) struct Downloaded {
+    pub path: PathBuf,
+    pub file: File,
+}
+
+pub(super) fn open_and_hash(path: &Path) -> Result<(u64, String, File)> {
+    let mut file = OpenOptions::new().read(true).share_mode(1).open(path)?; // FILE_SHARE_READ
+    let mut hash = Sha256::new();
+    let size = io::copy(&mut file, &mut hash)?;
+    file.rewind()?;
+    Ok((size, format!("{:x}", hash.finalize()), file))
+}
+
+#[derive(Debug)]
+struct StaleArchive(&'static str);
+
+impl std::fmt::Display for StaleArchive {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+
+impl std::error::Error for StaleArchive {}
+
+pub(super) fn stale_asset(error: &(dyn std::error::Error + 'static)) -> bool {
+    matches!(
+        error.downcast_ref::<StatusError>(),
+        Some(StatusError(404 | 410))
+    ) || error.is::<StaleArchive>()
+}
+
+pub(super) fn fetch(
+    client: &Client,
+    cache: &Path,
+    tool: &str,
+    asset: &Asset,
+) -> Result<Downloaded> {
+    let part = cache.join(format!("{tool}-{}-{}.part", asset.version, asset.sha256()));
     for attempt in 1..=ATTEMPTS {
-        let size = partial_size(&part)?;
-        if size > asset.size {
+        let mut offset = partial_size(&part)?;
+        if offset > asset.size.unwrap_or(MAX_SIZE) {
             discard(&part)?;
+            offset = 0;
         }
-        let offset = if size <= asset.size { size } else { 0 };
-        let result = if offset == asset.size {
+        let result = if Some(offset) == asset.size && offset != 0 {
             Ok(())
         } else {
             transfer(client, &part, asset, offset)
@@ -26,16 +64,16 @@ pub(super) fn fetch(client: &Client, cache: &Path, asset: &Asset) -> Result<Path
         match result {
             Ok(()) => {
                 eprintln!("{}", choose("Verifying SHA-256…", "正在校验 SHA-256…"));
-                let mut sha = Sha256::new();
-                let count = io::copy(&mut File::open(&part)?, &mut sha)?;
-                if count == asset.size && format!("{:x}", sha.finalize()) == asset.sha256 {
-                    return Ok(part);
+                let (size, sha256, file) = open_and_hash(&part)?;
+                if asset.size.is_none_or(|expected| size == expected) && sha256 == asset.sha256() {
+                    return Ok(Downloaded { path: part, file });
                 }
+                drop(file);
                 discard(&part)?;
-                return Err(choose(
+                return Err(StaleArchive(choose(
                     "SHA-256 mismatch. The invalid download was discarded.",
                     "SHA-256 校验失败，已清理损坏的下载文件。",
-                )
+                ))
                 .into());
             }
             Err(error) if attempt < ATTEMPTS && retryable(error.as_ref()) => {
@@ -45,9 +83,7 @@ pub(super) fn fetch(client: &Client, cache: &Path, asset: &Asset) -> Result<Path
                 );
                 thread::sleep(Duration::from_millis(500 * attempt as u64));
             }
-            Err(error) => {
-                return Err(format!("{}: {error}", choose("Download failed", "下载失败")).into());
-            }
+            Err(error) => return Err(error),
         }
     }
     unreachable!("the last attempt returns")
@@ -108,17 +144,24 @@ fn transfer(client: &Client, part: &Path, asset: &Asset, offset: u64) -> Result<
         )
         .into());
     }
-    let start = match status {
-        200 => 0,
-        206 if offset > 0
-            && valid_range(&response, offset, asset.size)?
-            && !matches!((&etag, &new_etag), (Some(old), Some(new)) if old != new) =>
-        {
-            offset
-        }
+    let length = response
+        .header("Content-Length")?
+        .map(|length| length.parse::<u64>())
+        .transpose()?;
+    let (start, total) = match status {
+        200 => (0, asset.size.or(length)),
         206 if offset > 0 => {
-            discard(part)?;
-            return Err(restart_error());
+            let total = response
+                .header("Content-Range")?
+                .and_then(|range| range_total(&range, offset));
+            if total.is_none()
+                || asset.size.is_some_and(|expected| total != Some(expected))
+                || matches!((&etag, &new_etag), (Some(old), Some(new)) if old != new)
+            {
+                discard(part)?;
+                return Err(restart_error());
+            }
+            (offset, total)
         }
         _ => {
             return Err(format!(
@@ -128,17 +171,23 @@ fn transfer(client: &Client, part: &Path, asset: &Asset, offset: u64) -> Result<
             .into());
         }
     };
-    if response
-        .header("Content-Length")?
-        .is_some_and(|length| length.parse::<u64>().ok() != Some(asset.size - start))
+    if let (Some(length), Some(total)) = (length, total)
+        && length != total - start
     {
         if start > 0 {
             discard(part)?;
             return Err(restart_error());
         }
+        return Err(StaleArchive(choose(
+            "Archive size differs from official metadata",
+            "压缩包大小与官方元数据不符",
+        ))
+        .into());
+    }
+    if total.is_some_and(|total| total == 0 || total > MAX_SIZE) {
         return Err(choose(
-            "Archive size differs from Temurin metadata",
-            "压缩包大小与 Temurin 元数据不符",
+            "Archive size outside supported range",
+            "压缩包大小超出支持范围",
         )
         .into());
     }
@@ -172,7 +221,7 @@ fn transfer(client: &Client, part: &Path, asset: &Asset, offset: u64) -> Result<
     } else {
         eprintln!("{}", choose("Downloading…", "正在下载…"));
     }
-    let result = copy_response(&mut response, &mut file, start, asset.size);
+    let result = copy_response(&mut response, &mut file, start, total);
     file.flush()?;
     result
 }
@@ -186,9 +235,14 @@ fn strong_etag(value: &str) -> bool {
             .all(|byte| byte == 0x21 || (0x23..=0x7e).contains(&byte))
 }
 
-fn valid_range(response: &Response, offset: u64, size: u64) -> io::Result<bool> {
-    let expected = format!("bytes {offset}-{}/{size}", size - 1);
-    Ok(response.header("Content-Range")?.as_deref() == Some(expected.as_str()))
+fn range_total(header: &str, offset: u64) -> Option<u64> {
+    let (range, total) = header.strip_prefix("bytes ")?.split_once('/')?;
+    let (start, end) = range.split_once('-')?;
+    let total = total.parse::<u64>().ok()?;
+    (offset == start.parse::<u64>().ok()?
+        && offset < total
+        && end.parse::<u64>().ok()? == total - 1)
+        .then_some(total)
 }
 
 fn restart_error() -> Box<dyn std::error::Error> {
@@ -202,7 +256,12 @@ fn restart_error() -> Box<dyn std::error::Error> {
     .into()
 }
 
-fn copy_response(response: &mut Response, file: &mut File, start: u64, total: u64) -> Result<()> {
+fn copy_response(
+    response: &mut Response,
+    file: &mut File,
+    start: u64,
+    total: Option<u64>,
+) -> Result<()> {
     let progress = io::stderr().is_terminal();
     let began = Instant::now();
     let mut last_update = began;
@@ -219,7 +278,7 @@ fn copy_response(response: &mut Response, file: &mut File, start: u64, total: u6
             if count == 0 {
                 break;
             }
-            if count as u64 > total - done {
+            if count as u64 > total.unwrap_or(MAX_SIZE) - done {
                 return Err(choose(
                     "The server sent more bytes than expected",
                     "服务器返回的数据超过预期大小",
@@ -228,19 +287,24 @@ fn copy_response(response: &mut Response, file: &mut File, start: u64, total: u6
             }
             file.write_all(&buffer[..count])?;
             done += count as u64;
-            if progress && (last_update.elapsed() >= Duration::from_millis(250) || done == total) {
+            if progress
+                && (last_update.elapsed() >= Duration::from_millis(250) || Some(done) == total)
+            {
                 const MIB: f64 = 1024.0 * 1024.0;
                 let speed = (done - start) as f64 / MIB / began.elapsed().as_secs_f64().max(0.001);
-                eprint!(
-                    "\r{:.1}/{:.1} MiB  {:.1} MiB/s    ",
-                    done as f64 / MIB,
-                    total as f64 / MIB,
-                    speed
-                );
+                if let Some(total) = total {
+                    eprint!(
+                        "\r{:.1}/{:.1} MiB  {speed:.1} MiB/s    ",
+                        done as f64 / MIB,
+                        total as f64 / MIB
+                    );
+                } else {
+                    eprint!("\r{:.1} MiB  {speed:.1} MiB/s    ", done as f64 / MIB);
+                }
                 last_update = Instant::now();
             }
         }
-        if done != total {
+        if total.is_some_and(|total| done != total) {
             return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
         }
         Ok(())
