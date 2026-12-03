@@ -128,6 +128,10 @@ chinesesimplified.StoppingDaemon=正在停止此安装的 Cart 后台进程…
 english.StoppingDaemon=Stopping this installation's Cart background process…
 chinesesimplified.DaemonStopTimeout=等待此安装的 Cart 后台进程退出超时。请结束该进程后重试。
 english.DaemonStopTimeout=Timed out waiting for this installation's Cart background process. Close it, then try again.
+chinesesimplified.CartExecutableInUse=Cart 正在运行，无法更新以下文件：%n%1%n%n请在任务管理器中手动结束占用该文件的 cart.exe 进程。若进程由 Codex 或 OpenCode 启动，也可以先关闭对应的 MCP 服务或客户端。
+english.CartExecutableInUse=Cart is running and Setup cannot update this file:%n%1%n%nManually end the cart.exe process using this file in Task Manager. If Codex or OpenCode launched it, you can also close the corresponding MCP server or client.
+chinesesimplified.RetryInstallation=处理完成后，点击“重试”继续安装。
+english.RetryInstallation=When ready, click Retry to continue.
 chinesesimplified.PowerShellProbeLog=PowerShell 检测结果：%1 %2 %3
 english.PowerShellProbeLog=PowerShell probe: %1 %2 %3
 chinesesimplified.ProfileRemoveLog=无法移除 Cart 的 PowerShell 启动配置块：%1
@@ -176,6 +180,11 @@ const
   RegExpandSz = 2;
   StringTypesNoExpand = $10000006;
   WmCopy = $0301;
+  FileWriteData = $0002;
+  ShareReadWriteDelete = $0007;
+  OpenExisting = 3;
+  ErrorSharingViolation = 32;
+  ErrorUserMappedFile = 1224;
 
 var
   DataPage: TInputDirWizardPage;
@@ -243,6 +252,13 @@ function RegGetValueW(Key: LongWord; SubKey, Name: String; Flags: LongWord;
 function RegSetKeyValueW(Key: LongWord; SubKey, Name: String; ValueType: LongWord;
   Value: String; DataSize: LongWord): Longint;
   external 'RegSetKeyValueW@advapi32.dll stdcall';
+
+function CreateFileW(Filename: String; Access, ShareMode: LongWord; Security: THandle;
+  Creation, Flags: LongWord; Template: THandle): THandle;
+  external 'CreateFileW@kernel32.dll stdcall';
+
+function CloseHandle(Handle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
 
 function UserStringType(const SubKey, Name: String): LongWord;
 var
@@ -740,7 +756,7 @@ procedure DaemonStopOutput(const Line: String; const Error, FirstLine: Boolean);
 begin
   if not Error and (Line = 'cart-daemon-stopping') then begin
     Log(CustomMessage('StoppingDaemon'));
-    if not IsUninstaller then
+    if not IsUninstaller and (WizardForm.CurPageID = wpPreparing) then
       WizardForm.PreparingLabel.Caption := CustomMessage('StoppingDaemon');
   end else if not Error and (Line = 'cart-daemon-stop-timeout') then begin
     DaemonStopTimedOut := True;
@@ -969,20 +985,6 @@ begin
   EnableProfile.OnClick := @UpdateDaemonOption;
 end;
 
-function NextButtonClick(CurPageID: Integer): Boolean;
-begin
-  Result := True;
-  if CurPageID = DataPage.ID then begin
-    if (PreviousData <> '') and (CompareText(DataRoot, PreviousData) <> 0) then begin
-      MsgBox(FmtMessage(CustomMessage('ReinstallToolDirectory'), [PreviousData]), mbError, MB_OK);
-      Result := False;
-    end else if not IsAbsoluteDirectory(DataRoot) then begin
-      MsgBox(CustomMessage('InvalidToolDirectory'), mbError, MB_OK);
-      Result := False;
-    end;
-  end;
-end;
-
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
   MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
 begin
@@ -1056,12 +1058,29 @@ begin
     Log(Action + ' exited with ' + IntToStr(ResultCode));
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+function CartExecutableInUse(const Filename: String): Boolean;
 var
-  Directory, TestFile: String;
+  Handle: THandle;
+  ErrorCode: Integer;
+begin
+  { A running executable's image mapping denies write access. Open without modifying it. }
+  Handle := CreateFileW(Filename, FileWriteData, ShareReadWriteDelete, 0, OpenExisting, 0, 0);
+  Result := False;
+  if Handle <> THandle(-1) then
+    CloseHandle(Handle)
+  else begin
+    ErrorCode := DLLGetLastError;
+    Result := (ErrorCode = ErrorSharingViolation) or (ErrorCode = ErrorUserMappedFile);
+  end;
+end;
+
+function CheckInstallation: String;
+var
+  Directory, TestFile, CartExe: String;
 begin
   Result := '';
   Directory := WizardDirValue;
+  CartExe := AddBackslash(Directory) + 'cart.exe';
   if not IsAbsoluteDirectory(Directory) then
     Result := CustomMessage('InvalidProgramDirectory')
   else if (PreviousApp <> '') and (CompareText(Directory, PreviousApp) <> 0) then
@@ -1085,10 +1104,44 @@ begin
       Result := FmtMessage(CustomMessage('CannotWriteJdkDirectory'), [Directory])
     else if not DeleteFile(TestFile) then
       Result := FmtMessage(CustomMessage('CannotRemoveWriteTest'), [Directory]);
-    if Result = '' then
+    if Result = '' then begin
       if not StopInstalledDaemon(PreviousApp) then
-        Result := DaemonStopFailure;
+        Result := DaemonStopFailure
+      else if CartExecutableInUse(CartExe) then
+        Result := FmtMessage(CustomMessage('CartExecutableInUse'), [CartExe]);
+    end;
   end;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Problem: String;
+begin
+  Result := True;
+  if CurPageID = DataPage.ID then begin
+    if (PreviousData <> '') and (CompareText(DataRoot, PreviousData) <> 0) then begin
+      MsgBox(FmtMessage(CustomMessage('ReinstallToolDirectory'), [PreviousData]), mbError, MB_OK);
+      Result := False;
+    end else if not IsAbsoluteDirectory(DataRoot) then begin
+      MsgBox(CustomMessage('InvalidToolDirectory'), mbError, MB_OK);
+      Result := False;
+    end;
+  end else if (CurPageID = wpReady) and not WizardSilent then begin
+    Problem := CheckInstallation;
+    Result := Problem = '';
+    if not Result then begin
+      Log(Problem);
+      WizardForm.ReadyMemo.Lines.Text := Problem + #13#10#13#10 + CustomMessage('RetryInstallation');
+      WizardForm.NextButton.Caption := SetupMessage(msgRetryCancelRetry);
+    end;
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if WizardSilent then
+    Result := CheckInstallation;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
