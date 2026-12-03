@@ -19,6 +19,8 @@ mod daemon;
 #[cfg(windows)]
 mod shims;
 #[cfg(windows)]
+mod temurin;
+#[cfg(windows)]
 mod tool_exec;
 #[cfg(windows)]
 mod user_env;
@@ -529,6 +531,12 @@ fn run(args: &[String]) -> Result<()> {
     {
         ["list"] => list(None),
         ["list", tool] => list(Some(tool)),
+        #[cfg(windows)]
+        ["list", target, "--remote"] => temurin::list(target),
+        #[cfg(windows)]
+        ["install", target] | ["install", target, "--reinstall"] => {
+            temurin::install(target, args.len() == 3)
+        }
         ["use", request] | ["use", "-g", request] | ["use", request, "-g"] => {
             let (message, _) = use_tool(request, args.len() == 3)?;
             println!("{message}");
@@ -577,10 +585,10 @@ fn run(args: &[String]) -> Result<()> {
         ["--inventory"] => print_json(inventory_data(&discover(&install_root()?)?)),
         ["--read-project", file] => print_json(json!({"tools": read_project(Path::new(file))?})),
         _ => Err(choose(concat!(
-            "Usage: cart list [tool] | cart use [-g] <tool>@<version> | cart unuse [-g] <tool> | cart doctor [<tool>@<version>]",
+            "Usage: cart list [tool] | cart list java[@major] --remote | cart install java@version [--reinstall] | cart use [-g] <tool>@<version> | cart unuse [-g] <tool> | cart doctor [<tool>@<version>]",
             " | cart init pwsh [--daemon] | cart refresh | cart exec [<tool>@<version>] -- <program> [args...]"
         ), concat!(
-            "用法：cart list [工具] | cart use [-g] 工具@版本 | cart unuse [-g] 工具 | cart doctor [工具@版本]",
+            "用法：cart list [工具] | cart list java[@主版本] --remote | cart install java@版本 [--reinstall] | cart use [-g] 工具@版本 | cart unuse [-g] 工具 | cart doctor [工具@版本]",
             " | cart init pwsh [--daemon] | cart refresh | cart exec [工具@版本] -- <程序> [参数...]"
         ))
         .into()),

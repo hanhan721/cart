@@ -57,31 +57,63 @@ pub fn run(target: Option<&str>) -> Result<()> {
 
 fn report(tool: &str, version: &str, install: &Installation) -> Result<bool> {
     println!("{tool}@{version}\t{}", install.exe.display());
-    let (stdout, stderr) = probe(tool, install)?;
-    let reported = reported_version(&stdout).or_else(|| reported_version(&stderr));
-    match reported {
-        Some(actual) => {
-            let matches = actual == version;
-            if chinese() {
-                println!(
-                    "目录版本 {version}，程序版本 {actual}{}",
-                    if matches {
-                        "。"
-                    } else {
-                        "，版本不一致。"
-                    }
-                );
+    let actual = detect_version(tool, version, install)?;
+    let matches = versions_match(tool, version, &actual);
+    if chinese() {
+        println!(
+            "目录版本 {version}，程序版本 {actual}{}",
+            if matches {
+                "。"
             } else {
-                println!(
-                    "Directory version {version}, executable version {actual}{}",
-                    if matches { "" } else { " (mismatch)" }
-                );
+                "，版本不一致。"
             }
-            Ok(matches)
-        }
-        None => {
+        );
+    } else {
+        println!(
+            "Directory version {version}, executable version {actual}{}",
+            if matches { "" } else { " (mismatch)" }
+        );
+    }
+    Ok(matches)
+}
+
+#[cfg(windows)]
+pub(crate) fn verify_java(version: &str, install: &Installation) -> Result<()> {
+    let actual = detect_version("java", version, install)?;
+    if versions_match("java", version, &actual) {
+        return Ok(());
+    }
+    Err(if chinese() {
+        format!("预期 Java {version}，程序自报版本 {actual}")
+    } else {
+        format!("Expected Java {version}, executable reported {actual}")
+    }
+    .into())
+}
+
+fn versions_match(tool: &str, expected: &str, actual: &str) -> bool {
+    expected == actual
+        || (tool == "java"
+            && expected.split('.').count() > 1
+            && expected.trim_end_matches(".0") == actual.trim_end_matches(".0")
+            && actual != "0")
+}
+
+fn detect_version(tool: &str, expected: &str, install: &Installation) -> Result<String> {
+    let legacy_args =
+        tool == "java" && expected.starts_with("8.") && install.version_args == ["--version"];
+    let (stdout, stderr) = probe(tool, install, legacy_args)?;
+    let read_version = |output: &str| {
+        (tool == "java")
+            .then(|| legacy_java_version(output))
+            .flatten()
+            .or_else(|| reported_version(output).map(str::to_owned))
+    };
+    read_version(&stdout)
+        .or_else(|| read_version(&stderr))
+        .ok_or_else(|| {
             let output = format!("{stdout}\n{stderr}");
-            Err(if chinese() {
+            if chinese() {
                 format!("无法从程序输出识别版本：{}", output.trim())
             } else {
                 format!(
@@ -89,9 +121,17 @@ fn report(tool: &str, version: &str, install: &Installation) -> Result<bool> {
                     output.trim()
                 )
             }
-            .into())
-        }
+            .into()
+        })
+}
+
+fn legacy_java_version(output: &str) -> Option<String> {
+    let mut words = output.split_whitespace();
+    if !matches!(words.next()?, "openjdk" | "java") || words.next()? != "version" {
+        return None;
     }
+    let update = words.next()?.trim_matches('"').strip_prefix("1.8.0_")?;
+    Some(format!("8.0.{}", update.parse::<u32>().ok()?))
 }
 
 fn reported_version(output: &str) -> Option<&str> {
@@ -131,11 +171,15 @@ fn clean_version(word: &str) -> Option<&str> {
     tools::version_parts(word).map(|_| word)
 }
 
-fn probe(tool: &str, install: &Installation) -> Result<(String, String)> {
+fn probe(tool: &str, install: &Installation, legacy_args: bool) -> Result<(String, String)> {
     install.check_exe()?;
     let mut command = Command::new(&install.exe);
+    if legacy_args {
+        command.arg("-version");
+    } else {
+        command.args(&install.version_args);
+    }
     command
-        .args(&install.version_args)
         .current_dir(&install.home)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -209,7 +253,18 @@ fn timeout() -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use super::reported_version;
+    use super::{legacy_java_version, reported_version, versions_match};
+
+    #[test]
+    fn matches_legacy_and_modern_java_release_numbers() {
+        assert_eq!(
+            legacy_java_version("openjdk version \"1.8.0_382\"\n").as_deref(),
+            Some("8.0.382")
+        );
+        assert!(versions_match("java", "21.0.0", "21"));
+        assert!(!versions_match("java", "21", "21.0.2"));
+        assert!(!versions_match("java", "21.0.13.1", "21.0.13"));
+    }
 
     #[test]
     fn reads_common_version_command_formats() {

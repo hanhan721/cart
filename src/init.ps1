@@ -333,6 +333,15 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
             return
         }
         $state = $global:CartJavaSession
+        if ($args.Count -ge 2 -and $args[0] -ceq 'install') {
+            & $state.Exe @args
+            $installExit = $LASTEXITCODE
+            if ($installExit -eq 0) {
+                Update-CartEnvironment -StartDaemon -Refresh
+                $global:LASTEXITCODE = $installExit
+            }
+            return
+        }
         if ($args.Count -eq 2 -and $args[0] -ceq 'use') {
             if ($PWD.Provider.Name -ne 'FileSystem') { throw $state.Messages.filesystem }
             $encoded = & $state.Exe --use-tool $args[1]

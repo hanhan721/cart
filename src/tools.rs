@@ -20,6 +20,15 @@ impl Rule {
             home_env: home_env.iter().map(|name| (*name).to_owned()).collect(),
         }
     }
+
+    pub(crate) fn installation(&self, home: PathBuf) -> Installation {
+        Installation {
+            exe: home.join(&self.exe),
+            home,
+            home_env: self.home_env.clone(),
+            version_args: self.version_args.clone(),
+        }
+    }
 }
 
 pub struct Installation {
@@ -250,16 +259,7 @@ fn discover_filtered(root: &Path, only: Option<&str>) -> Result<Inventory> {
                     if !entry.file_type()?.is_dir() {
                         continue;
                     }
-                    let home = entry.path();
-                    versions.insert(
-                        version.to_owned(),
-                        Installation {
-                            exe: home.join(&rule.exe),
-                            home,
-                            home_env: rule.home_env.clone(),
-                            version_args: rule.version_args.clone(),
-                        },
-                    );
+                    versions.insert(version.to_owned(), rule.installation(entry.path()));
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}

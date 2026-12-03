@@ -23,6 +23,28 @@ fn versioned_executable(exe: &Path, output: &str) {
 }
 
 #[test]
+fn remote_list_uses_list_with_a_trailing_flag() {
+    let fixture = Fixture::new();
+    support::assert_error(
+        fixture
+            .command(CART)
+            .args(["list", "java@21.0.2", "--remote"])
+            .output()
+            .unwrap(),
+        &["cart list java[@major] --remote"],
+    );
+    let retired = fixture
+        .command(CART)
+        .args(["list-remote", "java"])
+        .output()
+        .unwrap();
+    support::assert_error(
+        retired,
+        &["cart list [tool]", "cart list java[@major] --remote"],
+    );
+}
+
+#[test]
 fn global_use_accepts_the_flag_on_either_side_of_the_tool() {
     let fixture = Fixture::new();
     for args in [["use", "-g", "java@999"], ["use", "java@999", "-g"]] {

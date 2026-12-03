@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
@@ -16,6 +17,42 @@ const MAX_FRAME: usize = 65_536;
 const MAX_CACHE: usize = 512;
 const MAX_WORKERS: usize = 4;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
+
+pub fn refresh_inventory(root: &Path) -> Result<()> {
+    refresh_inventory_at(root, &PipeAddress::new(2)?)
+}
+
+fn refresh_inventory_at(root: &Path, address: &PipeAddress) -> Result<()> {
+    let name = OsString::from_wide(&address.name[..address.name.len() - 1]);
+    let deadline = Instant::now() + REQUEST_TIMEOUT;
+    let pipe: OwnedHandle = loop {
+        match fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(0x4000_0000) // FILE_FLAG_OVERLAPPED
+            .open(&name)
+        {
+            Ok(pipe) => break pipe.into(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.raw_os_error() == Some(231) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20)); // ERROR_PIPE_BUSY
+            }
+            Err(error) => return Err(error.into()),
+        }
+    };
+    let request = serde_json::to_vec(&json!({"op": "inventory", "path": root, "force": true}))?;
+    write_frame(&pipe, &request, deadline)?;
+    let reply: Value = serde_json::from_slice(&read_frame(&pipe, deadline)?)?;
+    if reply["ok"].as_bool() == Some(true) {
+        Ok(())
+    } else {
+        Err(reply["error"]
+            .as_str()
+            .unwrap_or("Invalid Cart daemon response")
+            .to_owned()
+            .into())
+    }
+}
 
 #[repr(C)]
 struct SecurityAttributes {
@@ -484,7 +521,9 @@ impl Cache {
                     *inventory = None;
                     *inventory = Some(discover(&path)?);
                 }
-                Ok(crate::inventory_data(inventory.as_ref().expect("inventory is loaded")))
+                Ok(crate::inventory_data(
+                    inventory.as_ref().expect("inventory is loaded"),
+                ))
             }
             Some("project")
                 if path
@@ -539,8 +578,7 @@ impl Cache {
     }
 }
 
-fn handle_request(pipe: &OwnedHandle, cache: &Cache) -> Result<()> {
-    let deadline = Instant::now() + REQUEST_TIMEOUT;
+fn read_frame(pipe: &OwnedHandle, deadline: Instant) -> Result<Vec<u8>> {
     let mut header = [0u8; 4];
     read_exact(pipe, &mut header, deadline)?;
     let size = u32::from_le_bytes(header) as usize;
@@ -549,12 +587,10 @@ fn handle_request(pipe: &OwnedHandle, cache: &Cache) -> Result<()> {
     }
     let mut bytes = vec![0; size];
     read_exact(pipe, &mut bytes, deadline)?;
-    let request = serde_json::from_slice(&bytes)?;
-    let value = match cache.request(&request) {
-        Ok(value) => json!({"ok": true, "value": value}),
-        Err(error) => json!({"ok": false, "error": display_error(error.as_ref())}),
-    };
-    let payload = serde_json::to_vec(&value)?;
+    Ok(bytes)
+}
+
+fn write_frame(pipe: &OwnedHandle, payload: &[u8], deadline: Instant) -> Result<()> {
     if payload.len() > MAX_FRAME {
         return Err(choose(
             "Cart response is too large",
@@ -564,7 +600,7 @@ fn handle_request(pipe: &OwnedHandle, cache: &Cache) -> Result<()> {
     }
     let mut frame = Vec::with_capacity(payload.len() + 4);
     frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-    frame.extend_from_slice(&payload);
+    frame.extend_from_slice(payload);
     let mut remaining = frame.as_slice();
     while !remaining.is_empty() {
         let count = pipe_io(pipe, Some(deadline), false, |handle, operation| unsafe {
@@ -581,6 +617,17 @@ fn handle_request(pipe: &OwnedHandle, cache: &Cache) -> Result<()> {
         }
         remaining = &remaining[count..];
     }
+    Ok(())
+}
+
+fn handle_request(pipe: &OwnedHandle, cache: &Cache) -> Result<()> {
+    let deadline = Instant::now() + REQUEST_TIMEOUT;
+    let request = serde_json::from_slice(&read_frame(pipe, deadline)?)?;
+    let value = match cache.request(&request) {
+        Ok(value) => json!({"ok": true, "value": value}),
+        Err(error) => json!({"ok": false, "error": display_error(error.as_ref())}),
+    };
+    write_frame(pipe, &serde_json::to_vec(&value)?, deadline)?;
     // Leave the instance open until the client consumes the reply and disconnects.
     let _ = read_exact(pipe, &mut [0], deadline);
     Ok(())
@@ -590,6 +637,40 @@ fn handle_request(pipe: &OwnedHandle, cache: &Cache) -> Result<()> {
 mod tests {
     use super::*;
     use std::sync::Barrier;
+
+    #[test]
+    fn refresh_inventory_updates_cached_root() {
+        let id = std::process::id();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("test-daemon-inventory-{id}"));
+        fs::create_dir_all(&root).unwrap();
+        let cache = Cache::default();
+        let request = json!({"op": "inventory", "path": root});
+        assert!(cache.request(&request).unwrap()["java"]["21.0.2"].is_null());
+        fs::create_dir_all(root.join("java/21.0.2")).unwrap();
+        assert!(cache.request(&request).unwrap()["java"]["21.0.2"].is_null());
+
+        let mut address = PipeAddress::new(2).unwrap();
+        address.name = wide(&format!(r"\\.\pipe\cart-inventory-test-{id}"));
+        let pipe = address.listen(true).unwrap();
+        std::thread::scope(|scope| {
+            let server = scope.spawn(|| {
+                pipe_io(
+                    &pipe,
+                    Some(Instant::now() + REQUEST_TIMEOUT),
+                    true,
+                    |handle, operation| unsafe { ConnectNamedPipe(handle, operation) },
+                )
+                .unwrap();
+                handle_request(&pipe, &cache).unwrap();
+            });
+            refresh_inventory_at(&root, &address).unwrap();
+            server.join().unwrap();
+        });
+        assert!(cache.request(&request).unwrap()["java"]["21.0.2"]["home"].is_string());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn simultaneous_requests_parse_a_changed_project_once() {

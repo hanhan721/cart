@@ -22,7 +22,18 @@ cart 在 Windows 的 PowerShell 7.2+ 会话内，按当前项目的配置切换�
 
 ## 使用
 
-将解压好的工具放到 `CART_INSTALL_ROOT\<工具>\<版本>`。保留包内的文件布局，版本目录名使用由点分隔的 1 至 4 段数字。
+在 Windows x64 上可以直接安装 Eclipse Temurin JDK。Cart 从 Adoptium 查询正式版并在解压前验证 SHA-256。
+
+```powershell
+cart list java --remote
+cart list java@21 --remote
+cart install java@21
+cart use java@21
+```
+
+`cart install java@21` 选择 Java 21 系列的最新补丁版，也可以指定完整版本，如 `cart install java@21.0.2`。Java 8 的 `8u382` 也可以用于安装，安装目录及 `cart use` 使用 `8.0.382`。下载中断后，重跑安装时显示的续传命令即可继续，服务器返回完整文件时 Cart 会从头下载。已经存在的版本默认跳过。需要替换时，在交互终端运行 `cart install java@21.0.2 --reinstall` 并确认。
+
+仍可手动安装 JDK 或其他工具。将解压好的工具放到 `CART_INSTALL_ROOT\<工具>\<版本>`。保留包内的文件布局，版本目录名使用由点分隔的 1 至 4 段数字。
 
 ```text
 java\21.0.2\bin\java.exe

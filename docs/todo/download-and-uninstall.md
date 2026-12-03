@@ -21,14 +21,14 @@
 ```powershell
 cart install java@21.0.2
 cart install java@21        # 解析为该系列最新可用版本
-cart list-remote java        # 列出可下载版本
+cart list java --remote      # 列出可下载版本
 ```
 
 安装后自动落到 `CART_INSTALL_ROOT\<工具>\<版本号>`，其中 `<工具>` 与 `<版本号>` 与 `cart list` / `cart use` 完全兼容，无需再手动改名或 `refresh`。
 
 ### 待办
 
-- **CLI 与命令解析**（`src/main.rs`）：新增 `install` / `list-remote` 两个入口。`install` 复用 `tools::request` 解析 `<工具>@<版本>`，`request` 目前要求版本是纯数字段，需决定单段版本请求是「升至最新」还是「只装给定的精确段」。
+- **CLI 与命令解析**（`src/main.rs`）：新增 `install` 和 `list <工具> --remote` 入口。`install` 复用 `tools::request` 解析 `<工具>@<版本>`，`request` 目前要求版本是纯数字段，需决定单段版本请求是「升至最新」还是「只装给定的精确段」。
 - **版本来源清单**：每个内置工具（java / node / go / python）需要一个「可下载版本 + 下载地址」的来源。设计文档定过基调：静态 index + 本地缓存，避免每次下载拉 3 MB 元数据（`docs/design/java-env-manager.md` §6.5）。落地形式待定：
   - 内置静态 index（随版本发布，局限是新增工具版本需要发新版）；
   - 运行时拉取上游 index 并本地缓存（npmmirror binary、各官方 API），失败回退静态快照；
