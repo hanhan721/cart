@@ -87,6 +87,15 @@ Write-Project $project '21.0.1'
 Write-Project $child '25.0.2'
 cart refresh
 Assert-Java '25.0.2'
+$env:JAVA_HOME = 'external-override'
+$env:Path = $originalPath
+$installOutput = cart install | Out-String
+if ($LASTEXITCODE -ne 0) { throw 'Project installation failed' }
+Assert-Java '25.0.2'
+$expectedHome = Join-Path $env:CART_INSTALL_ROOT 'java\25.0.2'
+foreach ($line in 'java@25.0.2', "PATH: $expectedHome\bin", "JAVA_HOME=$expectedHome", "JDK_HOME=$expectedHome") {
+    if (-not $installOutput.Contains($line)) { throw "Project installation did not report $line" }
+}
 Remove-Item -LiteralPath (Join-Path $child 'cart.toml')
 Set-Location -LiteralPath $project
 Set-Location -LiteralPath $child

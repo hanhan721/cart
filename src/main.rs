@@ -530,6 +530,8 @@ fn shell_messages() -> Value {
         "invalidTool": choose("Invalid version configuration for {0}", "工具“{0}”的版本配置无效。"),
         "missingExe": choose("Executable is missing: {0}", "找不到可执行文件“{0}”。"),
         "filesystem": choose("Run cart use from a filesystem directory", "请先切换到文件系统中的目录，再运行 `cart use`。"),
+        "installFilesystem": choose("Run cart install from a filesystem directory", "请先切换到文件系统中的目录，再运行 `cart install`。"),
+        "installEnvironment": choose("Tool environment in this PowerShell session", "已应用到当前 PowerShell 会话的工具环境"),
         "reopen": choose("Open a new PowerShell session to activate the updated Cart.", "请打开新的 PowerShell 会话以激活更新后的 Cart。"),
         "operationFailed": "无法应用 Cart 的工具环境（系统错误代码 {0}）。",
     })
@@ -565,6 +567,7 @@ fn help() -> &'static str {
   cart list [tool]
   cart list java[@major] --remote
   cart list <go|node|python>[@series] --remote
+  cart install
   cart install <tool>@<version> [--exact] [--reinstall]
   cart import <tool>@<full.version> <ZIP> [--sha256 <digest>] [--reinstall]
   cart use [-g] <tool>@<version>
@@ -577,6 +580,7 @@ fn help() -> &'static str {
 Examples
   cart list                               # Show installed versions
   cart list java@21 --remote              # Show available Java 21 releases
+  cart install                            # Install tools from local cart.toml
   cart install java@21                    # Install the latest Java 21 release
   cart use java@21                        # Select Java 21 for this project
   cart exec java@21 -- java --version     # Run once with installed Java 21",
@@ -586,6 +590,7 @@ Examples
   cart list [工具]
   cart list java[@主版本] --remote
   cart list <go|node|python>[@系列] --remote
+  cart install
   cart install 工具@版本 [--exact] [--reinstall]
   cart import 工具@完整版本 ZIP路径 [--sha256 摘要] [--reinstall]
   cart use [-g] 工具@版本
@@ -598,6 +603,7 @@ Examples
 示例
   cart list                               # 查看本机已安装的版本
   cart list java@21 --remote              # 查看可安装的 Java 21 版本
+  cart install                            # 按当前目录的 cart.toml 安装工具
   cart install java@21                    # 安装最新的 Java 21 版本
   cart use java@21                        # 为当前项目选择 Java 21
   cart exec java@21 -- java --version     # 用已安装的 Java 21 临时运行一次",
@@ -619,6 +625,8 @@ fn run(args: &[String]) -> Result<()> {
         ["list", tool] => list(Some(tool)),
         #[cfg(windows)]
         ["list", target, "--remote"] => downloads::list(target),
+        #[cfg(windows)]
+        ["install"] => downloads::install_project(),
         #[cfg(windows)]
         ["install", target, options @ ..] => downloads::install(target, options),
         ["use", request] | ["use", "-g", request] | ["use", request, "-g"] => {

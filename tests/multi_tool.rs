@@ -54,6 +54,44 @@ fn global_use_accepts_the_flag_on_either_side_of_the_tool() {
 }
 
 #[test]
+fn project_install_uses_only_the_current_config_and_exact_local_versions() {
+    let fixture = Fixture::new();
+    let child = fixture.project.join("child");
+    fs::create_dir(&child).unwrap();
+    configure(&fixture.project, "21.0.2");
+    support::assert_error(
+        fixture
+            .command(CART)
+            .current_dir(&child)
+            .arg("install")
+            .output()
+            .unwrap(),
+        &["No cart.toml in the current directory"],
+    );
+
+    let config = "[tools]\ngo = { version = \"1.20\" }\n";
+    let file = child.join("cart.toml");
+    fs::write(&file, config).unwrap();
+    let go = fixture.tools.join("go").join("1.20");
+    install_probe(&go.join("bin/go.exe"));
+    install_probe(&fixture.tools.join("go/1.20.2/bin/go.exe"));
+
+    let result = stdout(
+        fixture
+            .command(CART)
+            .current_dir(&child)
+            .arg("install")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        result.trim(),
+        format!("Using local installation go@1.20\t{}", go.display())
+    );
+    assert_eq!(fs::read_to_string(file).unwrap(), config);
+}
+
+#[test]
 fn imports_an_unverified_zip_offline_and_uses_its_explicit_version() {
     let fixture = Fixture::new();
     let archive = fixture.project.join("JDK from USB 版本.zip");

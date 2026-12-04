@@ -102,6 +102,11 @@ pub(super) fn fetch(
         let result = if Some(offset) == asset.size && offset != 0 {
             Ok(())
         } else {
+            eprintln!(
+                "{} {tool}@{}",
+                choose("Downloading", "正在下载"),
+                asset.version
+            );
             transfer(client, &part, asset, offset)
         };
         match result {

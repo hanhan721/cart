@@ -1,9 +1,10 @@
 use self::archive::Destination;
 use self::cache::Catalog;
 use self::http::Client;
-use crate::{Result, choose, install_root, tools};
+use crate::{Result, choose, install_root, project_version, read_error, read_project, tools};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, IsTerminal, Read, Write};
@@ -555,6 +556,58 @@ fn retry_command(tool: Official, version: &str, reinstall: bool) -> String {
     let exact = if is_series(version) { " --exact" } else { "" };
     let reinstall = if reinstall { " --reinstall" } else { "" };
     format!("cart install {}@{version}{exact}{reinstall}", tool.name())
+}
+
+pub fn install_project() -> Result<()> {
+    let path = env::current_dir()?.join("cart.toml");
+    let project = read_project(&path).map_err(|error| match error.downcast::<io::Error>() {
+        Ok(error) if error.kind() == io::ErrorKind::NotFound => choose(
+            "No cart.toml in the current directory. Run from the project directory or specify a tool and version.",
+            "当前目录没有 cart.toml。请切换到项目目录，或指定工具和版本。",
+        )
+        .into(),
+        Ok(error) => read_error(&path, *error).into(),
+        Err(error) => error,
+    })?;
+    if project.is_empty() {
+        println!(
+            "{}",
+            choose("No tools configured in cart.toml.", "cart.toml 中没有配置工具。")
+        );
+        return Ok(());
+    }
+
+    let root = install_root()?;
+    let installed = tools::discover(&root)?;
+    let client = Client::new();
+    for (tool, version) in project {
+        let version = project_version(&tool, version.as_deref(), &path)?;
+        if let Some(local) = installed.get(&tool).and_then(|versions| versions.get(version)) {
+            local.check_exe()?;
+            println!(
+                "{} {tool}@{version}\t{}",
+                choose("Using local installation", "使用本地已安装版本"),
+                local.home.display()
+            );
+            continue;
+        }
+
+        let official = Official::of(&tool).ok_or_else(|| {
+            if crate::chinese() {
+                format!("{tool}@{version} 尚未安装。请先手动安装此自定义工具。")
+            } else {
+                format!("{tool}@{version} is missing. Install this custom tool manually first.")
+            }
+        })?;
+        println!(
+            "{} {tool}@{version}",
+            choose("Installing missing version", "正在安装缺失版本")
+        );
+        let releases = Releases::new(&client, Some(&root), official);
+        let selected = install_selection(&releases, version, Lookup::Exact)?;
+        install_selected(&root, &releases, selected.asset, false, false)?;
+    }
+    Ok(())
 }
 
 pub fn install(raw: &str, options: &[&str]) -> Result<()> {

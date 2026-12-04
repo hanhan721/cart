@@ -44,6 +44,7 @@ fn help_lists_commands_and_examples_in_both_languages() {
         let forms: Vec<_> = forms
             .map(|line| line.strip_prefix("  cart ").unwrap())
             .collect();
+        assert!(forms.contains(&"install"));
         assert!(forms.contains(&java_usage.strip_prefix("cart ").unwrap()));
         for command in [
             "--help", "-h", "list", "install", "import", "use", "unuse", "doctor", "init",
@@ -67,6 +68,7 @@ fn help_lists_commands_and_examples_in_both_languages() {
             [
                 "cart list",
                 "cart list java@21 --remote",
+                "cart install",
                 "cart install java@21",
                 "cart use java@21",
                 "cart exec java@21 -- java --version",

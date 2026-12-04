@@ -178,10 +178,10 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
         }
     }
 
-    function global:Set-CartEnvironment([string[]]$Paths = @(), [hashtable]$Variables = @{}) {
+    function global:Set-CartEnvironment([string[]]$Paths = @(), [hashtable]$Variables = @{}, [switch]$Reapply) {
         $state = $global:CartJavaSession
         $pathKey = $Paths -join [char]0
-        if ($state.ActivePathKey -cne $pathKey) {
+        if ($Reapply -or $state.ActivePathKey -cne $pathKey) {
             $entries = [Collections.Generic.List[string]]::new()
             if ($null -ne $env:Path) {
                 $entries.AddRange($env:Path.Split([IO.Path]::PathSeparator))
@@ -217,7 +217,7 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
             if (-not $state.OriginalEnv.ContainsKey($name)) {
                 $state.OriginalEnv[$name] = [Environment]::GetEnvironmentVariable($name)
             }
-            if ($state.ActiveEnv[$name] -cne $Variables[$name]) {
+            if ($Reapply -or $state.ActiveEnv[$name] -cne $Variables[$name]) {
                 [Environment]::SetEnvironmentVariable($name, $Variables[$name])
             }
         }
@@ -225,7 +225,7 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
     }
 
     function global:Update-CartEnvironment {
-        param([switch]$StartDaemon, [switch]$Refresh, [string]$UpdatedProject)
+        param([switch]$StartDaemon, [switch]$Refresh, [string]$UpdatedProject, [switch]$Report)
         $state = $global:CartJavaSession
         $budget = $null
         try {
@@ -304,7 +304,14 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
                     if (-not $variables.ContainsKey($name)) { $variables[$name] = $install.home }
                 }
             }
-            Set-CartEnvironment ($paths.ToArray()) $variables
+            Set-CartEnvironment ($paths.ToArray()) $variables -Reapply:$Report
+            if ($Report -and ($paths.Count -or $variables.Count)) {
+                Write-Output $state.Messages.installEnvironment
+                foreach ($path in $paths) { Write-Output "  PATH: $path" }
+                foreach ($name in ($variables.get_Keys() | Sort-Object)) {
+                    Write-Output "  $name=$($variables[$name])"
+                }
+            }
         } catch {
             Set-CartEnvironment
             $message = if ($budget -and $budget.IsCancellationRequested) {
@@ -333,11 +340,17 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
             return
         }
         $state = $global:CartJavaSession
-        if ($args.Count -ge 2 -and ($args[0] -ceq 'install' -or $args[0] -ceq 'import')) {
+        $projectInstall = $args.Count -eq 1 -and $args[0] -ceq 'install'
+        if ($projectInstall -and $PWD.Provider.Name -ne 'FileSystem') {
+            $global:LASTEXITCODE = 1
+            Write-Error $state.Messages.installFilesystem
+            return
+        }
+        if ($projectInstall -or ($args.Count -ge 2 -and ($args[0] -ceq 'install' -or $args[0] -ceq 'import'))) {
             & $state.Exe @args
             $installExit = $LASTEXITCODE
             if ($installExit -eq 0) {
-                Update-CartEnvironment -StartDaemon -Refresh
+                Update-CartEnvironment -StartDaemon -Refresh -Report:$projectInstall
                 $global:LASTEXITCODE = $installExit
             }
             return
