@@ -39,10 +39,7 @@ fn remote_list_uses_list_with_a_trailing_flag() {
         .args(["list-remote", "java"])
         .output()
         .unwrap();
-    support::assert_error(
-        retired,
-        &["cart list [tool]", "cart list java[@major] --remote"],
-    );
+    support::assert_error(retired, &["cart --help"]);
 }
 
 #[test]

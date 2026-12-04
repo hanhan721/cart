@@ -557,6 +557,53 @@ fn list(tool: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+fn help() -> &'static str {
+    choose(
+        r"Usage
+  cart --help
+  cart -h
+  cart list [tool]
+  cart list java[@major] --remote
+  cart list <go|node|python>[@series] --remote
+  cart install <tool>@<version> [--exact] [--reinstall]
+  cart import <tool>@<full.version> <ZIP> [--sha256 <digest>] [--reinstall]
+  cart use [-g] <tool>@<version>
+  cart unuse [-g] <tool>
+  cart doctor [<tool>@<version>]
+  cart init pwsh [--daemon]
+  cart refresh
+  cart exec [<tool>@<version>] -- <program> [args...]
+
+Examples
+  cart list                               # Show installed versions
+  cart list java@21 --remote              # Show available Java 21 releases
+  cart install java@21                    # Install the latest Java 21 release
+  cart use java@21                        # Select Java 21 for this project
+  cart exec java@21 -- java --version     # Run once with installed Java 21",
+        r"用法
+  cart --help
+  cart -h
+  cart list [工具]
+  cart list java[@主版本] --remote
+  cart list <go|node|python>[@系列] --remote
+  cart install 工具@版本 [--exact] [--reinstall]
+  cart import 工具@完整版本 ZIP路径 [--sha256 摘要] [--reinstall]
+  cart use [-g] 工具@版本
+  cart unuse [-g] 工具
+  cart doctor [工具@版本]
+  cart init pwsh [--daemon]
+  cart refresh
+  cart exec [工具@版本] -- <程序> [参数...]
+
+示例
+  cart list                               # 查看本机已安装的版本
+  cart list java@21 --remote              # 查看可安装的 Java 21 版本
+  cart install java@21                    # 安装最新的 Java 21 版本
+  cart use java@21                        # 为当前项目选择 Java 21
+  cart exec java@21 -- java --version     # 用已安装的 Java 21 临时运行一次",
+    )
+}
+
 fn run(args: &[String]) -> Result<()> {
     match args
         .iter()
@@ -564,6 +611,10 @@ fn run(args: &[String]) -> Result<()> {
         .collect::<Vec<_>>()
         .as_slice()
     {
+        [] | ["--help" | "-h"] => {
+            println!("{}", help());
+            Ok(())
+        }
         ["list"] => list(None),
         ["list", tool] => list(Some(tool)),
         #[cfg(windows)]
@@ -617,17 +668,10 @@ fn run(args: &[String]) -> Result<()> {
         ["refresh"] => Err(choose("Activate cart in PowerShell before running cart refresh", "请先在 PowerShell 中激活 Cart，再运行 `cart refresh`。").into()),
         ["--inventory"] => print_json(inventory_data(&discover(&install_root()?)?)),
         ["--read-project", file] => print_json(json!({"tools": read_project(Path::new(file))?})),
-        _ => Err(choose(concat!(
-            "Usage: cart list [tool] | cart list java[@major] --remote | cart list <go|node|python>[@series] --remote",
-            " | cart install <tool>@<version> [--exact] [--reinstall] | cart import <tool>@<full.version> <ZIP> [--sha256 <digest>] [--reinstall]",
-            " | cart use [-g] <tool>@<version> | cart unuse [-g] <tool> | cart doctor [<tool>@<version>]",
-            " | cart init pwsh [--daemon] | cart refresh | cart exec [<tool>@<version>] -- <program> [args...]"
-        ), concat!(
-            "用法：cart list [工具] | cart list java[@主版本] --remote | cart list <go|node|python>[@系列] --remote",
-            " | cart install 工具@版本 [--exact] [--reinstall] | cart import 工具@完整版本 ZIP路径 [--sha256 摘要] [--reinstall]",
-            " | cart use [-g] 工具@版本 | cart unuse [-g] 工具 | cart doctor [工具@版本]",
-            " | cart init pwsh [--daemon] | cart refresh | cart exec [工具@版本] -- <程序> [参数...]"
-        ))
+        _ => Err(choose(
+            "Invalid command or arguments. Run `cart --help` for usage.",
+            "命令或参数无效。请运行 `cart --help` 查看用法。",
+        )
         .into()),
     }
 }

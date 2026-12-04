@@ -1,0 +1,79 @@
+#![cfg(windows)]
+
+#[allow(dead_code)]
+mod support;
+
+use std::fs;
+use support::{CART, Fixture, assert_error};
+
+#[test]
+fn help_lists_commands_and_examples_in_both_languages() {
+    for (locale, usage_heading, examples_heading, java_usage) in [
+        ("en", "Usage", "Examples", "cart list java[@major] --remote"),
+        ("zh-CN", "用法", "示例", "cart list java[@主版本] --remote"),
+    ] {
+        let fixture = Fixture::new();
+        let executable = fixture.shims.join("cart.exe");
+        let setup = fixture.shims.join("setup");
+        fs::copy(CART, &executable).unwrap();
+        fs::create_dir(&setup).unwrap();
+        fs::write(setup.join("cart-language"), locale).unwrap();
+        let invoke = |args: &[&str]| {
+            fixture
+                .command(&executable)
+                .env_remove("CART_INSTALL_ROOT")
+                .args(args)
+                .output()
+                .unwrap()
+        };
+
+        let help = invoke(&[]);
+        assert!(help.status.success(), "{help:?}");
+        assert!(help.stderr.is_empty(), "{help:?}");
+        for flag in ["--help", "-h"] {
+            let output = invoke(&[flag]);
+            assert!(output.status.success(), "{output:?}");
+            assert!(output.stderr.is_empty(), "{output:?}");
+            assert_eq!(output.stdout, help.stdout, "{locale} {flag}");
+        }
+
+        let help = String::from_utf8(help.stdout).unwrap();
+        let (usage, examples) = help.split_once("\n\n").unwrap();
+        let mut forms = usage.lines();
+        assert_eq!(forms.next(), Some(usage_heading));
+        let forms: Vec<_> = forms
+            .map(|line| line.strip_prefix("  cart ").unwrap())
+            .collect();
+        assert!(forms.contains(&java_usage.strip_prefix("cart ").unwrap()));
+        for command in [
+            "--help", "-h", "list", "install", "import", "use", "unuse", "doctor", "init",
+            "refresh", "exec",
+        ] {
+            assert!(
+                forms
+                    .iter()
+                    .any(|form| form.split_whitespace().next() == Some(command)),
+                "missing {locale} usage for {command}"
+            );
+        }
+
+        let mut examples = examples.lines();
+        assert_eq!(examples.next(), Some(examples_heading));
+        let commands: Vec<_> = examples
+            .map(|line| line.split_once('#').unwrap().0.trim())
+            .collect();
+        assert_eq!(
+            commands,
+            [
+                "cart list",
+                "cart list java@21 --remote",
+                "cart install java@21",
+                "cart use java@21",
+                "cart exec java@21 -- java --version",
+            ]
+        );
+
+        assert_error(invoke(&["unknown-command"]), &["cart --help"]);
+        assert_error(invoke(&["exec"]), &["cart exec", " -- "]);
+    }
+}
