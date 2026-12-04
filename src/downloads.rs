@@ -121,8 +121,8 @@ fn valid_sha256(value: &str) -> bool {
 
 fn usage() -> &'static str {
     choose(
-        "Usage: cart list <java|go|node|python>[@series] --remote (cart list java[@major] --remote) | cart install <tool>@<version> [--reinstall]",
-        "用法：cart list <java|go|node|python>[@系列] --remote（Java 仅接受主版本） | cart install 工具@版本 [--reinstall]",
+        "Usage: cart list <java|go|node|python>[@series] --remote (cart list java[@major] --remote) | cart install <tool>@<version> [--exact] [--reinstall]",
+        "用法：cart list <java|go|node|python>[@系列] --remote（Java 仅接受主版本） | cart install 工具@版本 [--exact] [--reinstall]",
     )
 }
 
@@ -141,12 +141,33 @@ fn target(raw: &str) -> Result<(Official, String)> {
     Ok((tool, version))
 }
 
+pub fn supports(tool: &str) -> bool {
+    Official::of(tool).is_some()
+}
+
+pub fn is_series(version: &str) -> bool {
+    version.split('.').count() <= 2
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Lookup {
     Exact,
-    Series,
+    Latest,
+    CachedLatest,
     RemoteList,
     Refresh,
+}
+
+#[derive(Clone, Copy)]
+enum Origin {
+    Remote,
+    Cached(u64),
+    Fallback(u64),
+}
+
+struct Selection {
+    asset: Asset,
+    origin: Origin,
 }
 
 struct Releases<'a> {
@@ -165,7 +186,19 @@ impl<'a> Releases<'a> {
     }
 
     fn load(&self, key: &str) -> Option<Catalog> {
-        cache::load(self.cache.as_deref()?, key)
+        let mut catalog = cache::load(self.cache.as_deref()?, key)?;
+        if self.tool == Official::Go {
+            for asset in &mut catalog.assets {
+                // Earlier caches added ".0" to Go releases that had two components.
+                if let Some(released) = asset.release.strip_prefix("go")
+                    && released.split('.').count() == 2
+                    && asset.version.strip_suffix(".0") == Some(released)
+                {
+                    asset.version = released.to_owned();
+                }
+            }
+        }
+        Some(catalog)
     }
 
     fn save(&self, key: &str, catalog: &Catalog) {
@@ -174,7 +207,7 @@ impl<'a> Releases<'a> {
         }
     }
 
-    fn catalog(&self, parts: &[u32], requested: &str, lookup: Lookup) -> Result<Vec<Asset>> {
+    fn catalog(&self, parts: &[u32], requested: &str, lookup: Lookup) -> Result<(Catalog, Origin)> {
         self.catalog_with(parts, requested, lookup, || {
             sources::releases(self.client, self.tool, parts.first().copied())
         })
@@ -186,7 +219,7 @@ impl<'a> Releases<'a> {
         requested: &str,
         lookup: Lookup,
         refresh: impl FnOnce() -> Result<Vec<Asset>>,
-    ) -> Result<Vec<Asset>> {
+    ) -> Result<(Catalog, Origin)> {
         let major = parts.first().copied();
         let key = self.tool.catalog_key(major);
         let stored = self.load(&key);
@@ -196,75 +229,93 @@ impl<'a> Releases<'a> {
                     .assets
                     .iter()
                     .any(|asset| asset.version == requested),
-                Lookup::Series => {
-                    catalog.is_fresh()
-                        && catalog
-                            .assets
-                            .iter()
-                            .any(|asset| matches_series(asset, parts))
-                }
-                Lookup::RemoteList | Lookup::Refresh => false,
+                Lookup::CachedLatest => catalog
+                    .assets
+                    .iter()
+                    .any(|asset| matches_series(asset, parts)),
+                Lookup::Latest | Lookup::RemoteList | Lookup::Refresh => false,
             };
             if hit {
-                return Ok(stored.expect("cache hit").assets);
+                let origin = Origin::Cached(catalog.age_minutes());
+                return Ok((stored.expect("cache hit"), origin));
             }
         }
         match refresh() {
             Ok(assets) => {
                 let catalog = Catalog::new(assets);
                 self.save(&key, &catalog);
-                Ok(catalog.assets)
+                Ok((catalog, Origin::Remote))
             }
             Err(error) => match stored {
-                Some(catalog) if lookup == Lookup::Series || lookup == Lookup::RemoteList => {
+                Some(catalog)
+                    if lookup == Lookup::Latest
+                        && catalog
+                            .assets
+                            .iter()
+                            .any(|asset| matches_series(asset, parts)) =>
+                {
+                    eprintln!(
+                        "{} ({error})",
+                        choose(
+                            "Could not refresh the official release list",
+                            "无法刷新官方发布列表"
+                        )
+                    );
+                    let origin = Origin::Fallback(catalog.age_minutes());
+                    Ok((catalog, origin))
+                }
+                Some(catalog) if lookup == Lookup::RemoteList => {
                     eprintln!(
                         "{} ({error})",
                         choose("Using cached release list", "正在使用缓存的发布列表")
                     );
-                    Ok(catalog.assets)
+                    let origin = Origin::Fallback(catalog.age_minutes());
+                    Ok((catalog, origin))
                 }
                 _ => Err(error),
             },
         }
     }
 
-    fn asset(&self, requested: &str, lookup: Lookup) -> Result<Option<Asset>> {
+    fn select(&self, requested: &str, lookup: Lookup) -> Result<Option<Selection>> {
         let parts = tools::version_parts(requested).expect("validated version");
         if self.tool == Official::Node
             && lookup == Lookup::Exact
-            && let Some(asset) = self.cached_node_asset(requested)
+            && let Some((asset, age)) = self.cached_node_asset(requested)
         {
-            return Ok(Some(asset));
+            return Ok(Some(Selection {
+                asset,
+                origin: Origin::Cached(age),
+            }));
         }
-        let assets = self.catalog(&parts, requested, lookup)?;
-        let mut asset = match lookup {
-            Lookup::Exact | Lookup::Refresh => exact_assets(assets, requested)
+        let (catalog, origin) = self.catalog(&parts, requested, lookup)?;
+        let asset = match lookup {
+            Lookup::Exact | Lookup::Refresh => exact_assets(catalog.assets, requested)
                 .into_iter()
                 .max_by(compare_builds),
-            _ => select(assets, requested, &parts),
+            _ => latest(catalog.assets, &parts),
         };
-        if self.tool == Official::Node
-            && let Some(asset) = &mut asset
-        {
-            if lookup == Lookup::Series
-                && let Some(cached) = self.cached_node_asset(&asset.version)
-            {
-                return Ok(Some(cached));
-            }
-            self.populate_node_checksum(asset)?;
-        }
-        Ok(asset)
+        Ok(asset.map(|asset| Selection { asset, origin }))
     }
 
-    fn cached_node_asset(&self, version: &str) -> Option<Asset> {
+    fn cached_node_asset(&self, version: &str) -> Option<(Asset, u64)> {
         let catalog = self.load(&format!("node-{version}"))?;
+        let age = catalog.age_minutes();
         catalog
             .assets
             .into_iter()
             .find(|asset| asset.version == version && asset.sha256.is_some())
+            .map(|asset| (asset, age))
     }
 
-    fn populate_node_checksum(&self, asset: &mut Asset) -> Result<()> {
+    fn resolve_checksum(&self, asset: &mut Asset, refresh: bool) -> Result<()> {
+        if self.tool != Official::Node || asset.sha256.is_some() {
+            return Ok(());
+        }
+        if !refresh && let Some((cached, _)) = self.cached_node_asset(&asset.version) {
+            asset.sha256 = cached.sha256;
+            return Ok(());
+        }
         asset.sha256 = Some(sources::node_checksum(self.client, asset)?);
         self.save(
             &format!("node-{}", asset.version),
@@ -277,13 +328,15 @@ impl<'a> Releases<'a> {
         if self.tool == Official::Node {
             if self
                 .cached_node_asset(version)
-                .is_some_and(|asset| asset.sha256() == digest)
+                .is_some_and(|(asset, _)| asset.sha256() == digest)
             {
                 return Ok(Some(true));
             }
-            return Ok(self
-                .asset(version, Lookup::Refresh)?
-                .map(|asset| asset.sha256() == digest));
+            let Some(mut selected) = self.select(version, Lookup::Refresh)? else {
+                return Ok(None);
+            };
+            self.resolve_checksum(&mut selected.asset, true)?;
+            return Ok(Some(selected.asset.sha256() == digest));
         }
 
         let parts = tools::version_parts(version).expect("validated installed version");
@@ -291,7 +344,12 @@ impl<'a> Releases<'a> {
         let matches = |assets: Vec<Asset>| {
             let mut hashes = assets
                 .iter()
-                .filter(|asset| asset.version == version)
+                .filter(|asset| {
+                    asset.version == version
+                        || (self.tool == Official::Go
+                            && asset.version.split('.').count() == 2
+                            && version.strip_suffix(".0") == Some(asset.version.as_str()))
+                })
                 .filter_map(|asset| asset.sha256.as_deref())
                 .peekable();
             hashes.peek()?;
@@ -300,7 +358,9 @@ impl<'a> Releases<'a> {
         if self.load(&key).and_then(|catalog| matches(catalog.assets)) == Some(true) {
             return Ok(Some(true));
         }
-        Ok(matches(self.catalog(&parts, version, Lookup::Refresh)?))
+        Ok(matches(
+            self.catalog(&parts, version, Lookup::Refresh)?.0.assets,
+        ))
     }
 }
 
@@ -338,14 +398,8 @@ fn exact_assets(mut assets: Vec<Asset>, version: &str) -> Vec<Asset> {
     assets
 }
 
-fn select(assets: Vec<Asset>, requested: &str, prefix: &[u32]) -> Option<Asset> {
-    let mut versions = ordered(assets);
-    if prefix.len() > 1
-        && let Some(exact) = versions.remove(&(prefix.to_vec(), requested.to_owned()))
-    {
-        return Some(exact);
-    }
-    versions
+fn latest(assets: Vec<Asset>, prefix: &[u32]) -> Option<Asset> {
+    ordered(assets)
         .into_iter()
         .rev()
         .find(|((parts, _), _)| parts.starts_with(prefix))
@@ -402,6 +456,7 @@ pub fn list(target: &str) -> Result<()> {
                         scope.spawn(move || {
                             releases
                                 .catalog(&[*major], "", Lookup::RemoteList)
+                                .map(|(catalog, _)| catalog.assets)
                                 .map_err(|e| e.to_string())
                         })
                     })
@@ -414,7 +469,7 @@ pub fn list(target: &str) -> Result<()> {
         }
         assets
     } else {
-        releases.catalog(&parts, "", Lookup::RemoteList)?
+        releases.catalog(&parts, "", Lookup::RemoteList)?.0.assets
     };
     let mut matching = ordered(assets)
         .into_iter()
@@ -483,11 +538,12 @@ fn print_download(tool: Official, asset: &Asset, reinstall: bool) {
         choose("Official SHA-256", "官方 SHA-256"),
         asset.sha256()
     );
-    let reinstall = if reinstall { " --reinstall" } else { "" };
     eprintln!(
-        "{} cart install {target}{reinstall}",
-        choose("To resume, run", "续传命令")
+        "{} {}",
+        choose("To resume, run", "续传命令"),
+        retry_command(tool, &asset.version, reinstall)
     );
+    let reinstall = if reinstall { " --reinstall" } else { "" };
     eprintln!(
         "{} cart import {target} \"C:\\path\\package.zip\" --sha256 {}{reinstall}",
         choose("For a manually downloaded ZIP, run", "手动下载后导入"),
@@ -495,10 +551,48 @@ fn print_download(tool: Official, asset: &Asset, reinstall: bool) {
     );
 }
 
-pub fn install(raw: &str, reinstall: bool) -> Result<()> {
+fn retry_command(tool: Official, version: &str, reinstall: bool) -> String {
+    let exact = if is_series(version) { " --exact" } else { "" };
+    let reinstall = if reinstall { " --reinstall" } else { "" };
+    format!("cart install {}@{version}{exact}{reinstall}", tool.name())
+}
+
+pub fn install(raw: &str, options: &[&str]) -> Result<()> {
     let (tool, version) = target(raw)?;
+    let mut exact = !is_series(&version);
+    let mut reinstall = false;
+    match options {
+        [] => {}
+        ["--exact"] => exact = true,
+        ["--reinstall"] => reinstall = true,
+        ["--exact", "--reinstall"] | ["--reinstall", "--exact"] => {
+            exact = true;
+            reinstall = true;
+        }
+        _ => return Err(usage().into()),
+    }
     let root = install_root()?;
-    install_official(&root, tool, &version, reinstall, false).map(|_| ())
+    let client = Client::new();
+    let releases = Releases::new(&client, Some(&root), tool);
+    let lookup = if exact { Lookup::Exact } else { Lookup::Latest };
+    let selected = install_selection(&releases, &version, lookup)?;
+    if let Origin::Fallback(age) = selected.origin {
+        let cached = cached_version(tool.name(), &selected.asset, age);
+        if !interactive() {
+            return Err(format!("{} {cached}", choose(
+                "Using a cached release after an online lookup failure requires confirmation in an interactive terminal.",
+                "在线查询失败，使用缓存版本需要在交互终端确认。",
+            )).into());
+        }
+        let prompt = format!(
+            "{cached} {}",
+            choose("Install this version?", "是否安装这个版本？")
+        );
+        if !confirm(&prompt)? {
+            return Err(choose("Installation cancelled.", "已取消安装。").into());
+        }
+    }
+    install_selected(&root, &releases, selected.asset, reinstall, false).map(|_| ())
 }
 
 pub fn offer_install(root: &Path, tool: &str, version: &str) -> Result<String> {
@@ -507,45 +601,66 @@ pub fn offer_install(root: &Path, tool: &str, version: &str) -> Result<String> {
     if !interactive() {
         return Err(missing().into());
     }
-    let prompt = if crate::chinese() {
-        format!("未安装 {tool}@{version}。是否下载并启用？")
+    let client = Client::new();
+    let releases = Releases::new(&client, Some(root), official);
+    let lookup = if is_series(version) {
+        Lookup::CachedLatest
     } else {
-        format!("{tool}@{version} is not installed. Download and use it?")
+        Lookup::Exact
     };
+    let selected = install_selection(&releases, version, lookup)?;
+    let candidate = match selected.origin {
+        Origin::Cached(age) => cached_version(tool, &selected.asset, age),
+        _ => format!("{tool}@{}.", selected.asset.version),
+    };
+    let prompt = format!(
+        "{candidate} {}",
+        choose("Download and use this version?", "是否下载并启用这个版本？")
+    );
     if !confirm(&prompt)? {
         return Err(choose("Installation cancelled.", "已取消安装。").into());
     }
-    install_official(root, official, version, false, true)
+    install_selected(root, &releases, selected.asset, false, true)
 }
 
-fn install_official(
+fn cached_version(tool: &str, asset: &Asset, minutes: u64) -> String {
+    let version = &asset.version;
+    if crate::chinese() {
+        format!("缓存中的版本为 {tool}@{version}（{minutes} 分钟前查询）。")
+    } else {
+        format!("Cached version {tool}@{version} (queried {minutes} minutes ago).")
+    }
+}
+
+fn install_selection(releases: &Releases<'_>, version: &str, lookup: Lookup) -> Result<Selection> {
+    let tool = releases.tool;
+    releases
+        .select(version, lookup)
+        .and_then(|selection| selection.ok_or_else(|| no_package(tool, version)))
+        .inspect_err(|_| offline_hint(&format!("{}@{version}", tool.name())))
+}
+
+fn install_selected(
     root: &Path,
-    tool: Official,
-    version: &str,
+    releases: &Releases<'_>,
+    mut asset: Asset,
     reinstall: bool,
     quiet_stdout: bool,
 ) -> Result<String> {
-    let client = Client::new();
-    let releases = Releases::new(&client, Some(root), tool);
-    let parts = tools::version_parts(version).expect("validated requested version");
-    let lookup = if parts.len() >= 3 {
-        Lookup::Exact
-    } else {
-        Lookup::Series
-    };
-    let mut asset = releases
-        .asset(version, lookup)
-        .and_then(|asset| asset.ok_or_else(|| no_package(tool, version)))
-        .inspect_err(|_| offline_hint(&format!("{}@{version}", tool.name())))?;
-
+    let tool = releases.tool;
     let Some(destination) =
         Destination::prepare(root, tool.name(), &asset.version, reinstall, quiet_stdout)?
     else {
         return Ok(asset.version);
     };
     let download_dir = root.join(".cart-downloads");
+    releases
+        .resolve_checksum(&mut asset, false)
+        .inspect_err(|_| {
+            offline_hint(&format!("{}@{}", tool.name(), asset.version));
+        })?;
     print_download(tool, &asset, reinstall);
-    let fetched = match download::fetch(&client, &download_dir, tool.name(), &asset) {
+    let fetched = match download::fetch(releases.client, &download_dir, tool.name(), &asset) {
         Err(error) if download::stale_asset(error.as_ref()) => {
             eprintln!(
                 "{}",
@@ -554,16 +669,28 @@ fn install_official(
                     "正在重新获取官方发布信息…"
                 )
             );
-            asset = releases
-                .asset(&asset.version, Lookup::Refresh)?
-                .ok_or_else(|| no_package(tool, &asset.version))?;
+            asset = install_selection(releases, &asset.version, Lookup::Refresh)?.asset;
+            releases.resolve_checksum(&mut asset, true)?;
             print_download(tool, &asset, reinstall);
-            download::fetch(&client, &download_dir, tool.name(), &asset)
+            download::fetch(releases.client, &download_dir, tool.name(), &asset)
         }
         result => result,
     }?;
-    destination.finish(fetched.file, asset.sha256(), true)?;
-    if let Err(error) = download::discard(&fetched.path) {
+    destination
+        .finish(fetched.file, asset.sha256(), true)
+        .inspect_err(|_| {
+            eprintln!(
+                "{} {}",
+                choose("Verified ZIP retained at", "已保留通过校验的 ZIP"),
+                fetched.path.display()
+            );
+            eprintln!(
+                "{} {}",
+                choose("To retry, run", "重试命令"),
+                retry_command(tool, &asset.version, reinstall)
+            );
+        })?;
+    if let Err(error) = fs::remove_file(&fetched.path) {
         eprintln!(
             "{} ({error})",
             choose("Could not remove the download cache", "无法清理下载缓存")
@@ -584,7 +711,7 @@ pub fn import(args: &[OsString]) -> Result<()> {
     };
     let (tool, version) = tools::request(request.to_str().ok_or_else(usage)?)?;
     let parts = tools::version_parts(version).expect("validated version");
-    if Official::of(&tool).is_none() || parts.len() < 3 {
+    if Official::of(&tool).is_none() || parts.len() < 2 {
         return Err(usage().into());
     }
     let mut expected = None;

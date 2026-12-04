@@ -18,7 +18,10 @@ pub(super) struct Downloaded {
 }
 
 pub(super) fn open_and_hash(path: &Path) -> Result<(u64, String, File)> {
-    let mut file = OpenOptions::new().read(true).share_mode(1).open(path)?; // FILE_SHARE_READ
+    hash_file(OpenOptions::new().read(true).share_mode(1).open(path)?) // FILE_SHARE_READ
+}
+
+fn hash_file(mut file: File) -> Result<(u64, String, File)> {
     let mut hash = Sha256::new();
     let size = io::copy(&mut file, &mut hash)?;
     file.rewind()?;
@@ -49,7 +52,47 @@ pub(super) fn fetch(
     tool: &str,
     asset: &Asset,
 ) -> Result<Downloaded> {
-    let part = cache.join(format!("{tool}-{}-{}.part", asset.version, asset.sha256()));
+    let key = format!("{tool}-{}-{}", asset.version, asset.sha256());
+    let verified_dir = cache.join("verified");
+    let archive = verified_dir.join(format!("{key}.zip"));
+    if archive.try_exists()? {
+        if partial_size(&archive)? <= MAX_SIZE {
+            let (size, sha256, file) = open_and_hash(&archive)?;
+            if matches_archive(asset, size, &sha256) {
+                eprintln!(
+                    "{} {}",
+                    choose("Using verified local ZIP", "正在使用本地已校验的 ZIP"),
+                    archive.display()
+                );
+                return Ok(Downloaded {
+                    path: archive,
+                    file,
+                });
+            }
+        }
+        remove_file(&archive)?;
+    }
+
+    let partial_dir = cache.join("partial");
+    fs::create_dir_all(&partial_dir)?;
+    fs::create_dir_all(&verified_dir)?;
+    let filename = format!("{key}.part");
+    let part = partial_dir.join(&filename);
+    let legacy = cache.join(filename);
+    if !part.try_exists()? && legacy.try_exists()? {
+        fs::rename(&legacy, &part)?;
+        let etag = legacy.with_extension("etag");
+        if etag.try_exists()? {
+            fs::rename(etag, part.with_extension("etag"))?;
+        }
+        // Older Cart versions also kept completed downloads as .part.
+        if asset.size.is_none()
+            && partial_size(&part)? <= MAX_SIZE
+            && let Some(file) = verify_partial(&part, asset)?
+        {
+            return promote(&part, archive, file);
+        }
+    }
     for attempt in 1..=ATTEMPTS {
         let mut offset = partial_size(&part)?;
         if offset > asset.size.unwrap_or(MAX_SIZE) {
@@ -64,11 +107,9 @@ pub(super) fn fetch(
         match result {
             Ok(()) => {
                 eprintln!("{}", choose("Verifying SHA-256…", "正在校验 SHA-256…"));
-                let (size, sha256, file) = open_and_hash(&part)?;
-                if asset.size.is_none_or(|expected| size == expected) && sha256 == asset.sha256() {
-                    return Ok(Downloaded { path: part, file });
+                if let Some(file) = verify_partial(&part, asset)? {
+                    return promote(&part, archive, file);
                 }
-                drop(file);
                 discard(&part)?;
                 return Err(StaleArchive(choose(
                     "SHA-256 mismatch. The invalid download was discarded.",
@@ -87,6 +128,26 @@ pub(super) fn fetch(
         }
     }
     unreachable!("the last attempt returns")
+}
+
+fn matches_archive(asset: &Asset, size: u64, sha256: &str) -> bool {
+    asset.size.is_none_or(|expected| size == expected) && sha256 == asset.sha256()
+}
+
+fn verify_partial(part: &Path, asset: &Asset) -> Result<Option<File>> {
+    // Keep the hashed handle open through the rename, allowing rename but denying writes.
+    let file = OpenOptions::new().read(true).share_mode(1 | 4).open(part)?;
+    let (size, sha256, file) = hash_file(file)?;
+    Ok(matches_archive(asset, size, &sha256).then_some(file))
+}
+
+fn promote(part: &Path, archive: PathBuf, file: File) -> Result<Downloaded> {
+    fs::rename(part, &archive)?;
+    remove_file(&part.with_extension("etag"))?;
+    Ok(Downloaded {
+        path: archive,
+        file,
+    })
 }
 
 fn retryable(error: &(dyn std::error::Error + 'static)) -> bool {
@@ -322,7 +383,7 @@ fn remove_file(path: &Path) -> io::Result<()> {
     }
 }
 
-pub(super) fn discard(part: &Path) -> io::Result<()> {
+fn discard(part: &Path) -> io::Result<()> {
     remove_file(part)?;
     remove_file(&part.with_extension("etag"))
 }

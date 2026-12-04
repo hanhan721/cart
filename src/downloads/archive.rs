@@ -75,7 +75,7 @@ impl<'a> Destination<'a> {
         }))
     }
 
-    pub(super) fn finish(self, archive: File, sha256: &str, probe: bool) -> Result<()> {
+    pub(super) fn finish(&self, archive: File, sha256: &str, probe: bool) -> Result<()> {
         let rules = tools::rules(self.root)?;
         let rule = &rules[self.tool];
         remove_directory(&self.stage)?;
@@ -192,8 +192,8 @@ pub(super) fn publish(
             format!(
                 "{} {}: {error}",
                 choose(
-                    "Could not move the existing installation. Close programs using",
-                    "无法移走原安装。请关闭正在使用以下目录的程序"
+                    "The existing installation was left unchanged. Close programs using",
+                    "原安装未改动。请关闭正在使用以下目录的程序"
                 ),
                 destination.display()
             )

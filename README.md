@@ -29,14 +29,14 @@ cart list java --remote
 cart list java@21 --remote
 cart list node@22 --remote
 cart install java@21
-cart install go@1.24
-cart install python@3.13
+cart install go@1.24.2
+cart install python@3.13.13
 cart use java@21
 ```
 
-`cart install java@21` 选择 Java 21 系列的最新补丁版，也可以指定完整版本，如 `cart install java@21.0.2`。Java 8 接受 `8u382`，安装目录及 `cart use` 使用 `8.0.382`。精确版本优先使用已缓存的官方发布信息。系列安装可使用 24 小时内的发布列表，`cart list <工具> --remote` 会尝试立即刷新。
+`cart install java@21` 和 `cart install go@1.24` 都会先查官方发布列表，再按一段或两段的版本前缀选择最新可安装版本。如果该系列只发布了 `1.24`，Cart 就安装 `1.24`。查询失败且有缓存时，Cart 在交互终端显示缓存里的精确版本和缓存已有多久，并询问是否继续。三段或更多数字的版本号按精确版本处理，优先使用缓存。要锁定字面上的两段版本，可加 `--exact`，例如 `cart install go@1.20 --exact`。续传和重装提示会在需要时自动加上这个参数。发布缓存长期保留，`cart list <工具> --remote` 会尝试立即刷新。Java 8 的 `install` 接受 `8u382`，安装目录和 `cart use` 使用 `8.0.382`。
 
-下载中断后，可以重跑提示中的续传命令。也可以在浏览器下载 ZIP，再运行提示中的导入命令。离线机器可以直接导入 U 盘上的 ZIP，文件名可任意，版本必须显式填写完整数字版本。`--sha256` 可选，提供时 Cart 会在解压前核对。`import` 保留原 ZIP，也接受符合目录布局的其他发行版 JDK。
+下载中断后，可以重跑提示中的续传命令，Cart 会尝试使用 `.cart-downloads\partial` 下的半包。已校验的 ZIP 放在 `.cart-downloads\verified`。如果 Windows 阻止替换正在使用的工具，原安装和完整 ZIP 都会保留，关闭占用程序后用提示中的精确版本命令重试即可。也可以在浏览器下载 ZIP，再运行提示中的导入命令。离线机器可以直接导入 U 盘上的 ZIP，文件名可任意，版本必须显式填写完整数字版本。`--sha256` 可选，提供时 Cart 会在解压前核对。`import` 保留原 ZIP，也接受符合目录布局的其他发行版 JDK。
 
 ```powershell
 cart import java@21.0.2 'E:\packages\jdk.zip'
@@ -70,7 +70,7 @@ cart use node@22
 java -version
 ```
 
-`cart list` 列出所有有规则的工具版本，`cart list java` 只列 Java。单段版本号选择该系列的最高已安装版本。多段版本号优先匹配同名目录，再按版本前缀选择最高版本。`cart use` 将选中的精确版本写入当前目录的 `cart.toml`。
+`cart list` 列出所有有规则的工具版本，`cart list java` 只列 Java。对 Java、Go、Node.js 和 Python，`cart use` 按一段或两段的版本前缀选最高的已安装版本，三段或更多数字则精确匹配。缺版本时优先用发布缓存，在确认提示中显示要下载并启用的精确版本。自定义工具继续支持多段版本前缀匹配。`cart use` 将选中的精确版本写入当前目录的 `cart.toml`。
 
 ```toml
 [tools]
@@ -128,7 +128,7 @@ cart exec -- .\mvnw.cmd clean
 
 命令可以是原生可执行文件，也可以是显式指定的 `.cmd` 或 `.bat`。`cart exec` 不修改项目配置或当前终端的环境。Maven Wrapper 等程序可以从子进程环境读取 `JAVA_HOME`。
 
-直接运行工具命中 Cart 启动器时，Cart 会从当前目录向上查找该工具的配置。没有配置时，启动器会提示如何列出版本、为项目选择版本或临时运行一次，例如 `cart list go`、`cart use go@1.24` 和 `cart exec go@1.24 -- go version`。
+直接运行工具命中 Cart 启动器时，Cart 会从当前目录向上查找该工具的配置。没有配置时，启动器会提示如何列出版本、为项目选择版本或临时运行一次，例如 `cart list go`、`cart use go@1.24.2` 和 `cart exec go@1.24.2 -- go version`。
 
 ## 后台加速
 

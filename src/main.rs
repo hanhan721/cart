@@ -271,13 +271,27 @@ fn use_tool(request: &str, global: bool) -> Result<(String, Inventory)> {
     let (tool, request) = tools::request(request)?;
     let root = install_root()?;
     #[cfg(windows)]
+    let managed = downloads::supports(&tool);
+    #[cfg(windows)]
     let mut installed = if root.try_exists()? {
         discover(&root)?
     } else {
         tools::rules(&root)?.into_keys().map(|name| (name, BTreeMap::new())).collect()
     };
     #[cfg(windows)]
-    let (version, installation) = match tools::select_match(&installed, &tool, request)? {
+    let matched = if managed {
+        let versions = tools::versions(&installed, &tool)?;
+        if downloads::is_series(request) {
+            let prefix = tools::version_parts(request).expect("validated version");
+            tools::latest_installed(versions, &prefix)
+        } else {
+            versions.get_key_value(request).map(|(key, installation)| (key.as_str(), installation))
+        }
+    } else {
+        tools::select_match(&installed, &tool, request)?
+    };
+    #[cfg(windows)]
+    let (version, installation) = match matched {
         Some(selected) => selected,
         None => {
             let version = downloads::offer_install(&root, &tool, request)?;
@@ -555,9 +569,7 @@ fn run(args: &[String]) -> Result<()> {
         #[cfg(windows)]
         ["list", target, "--remote"] => downloads::list(target),
         #[cfg(windows)]
-        ["install", target] | ["install", target, "--reinstall"] => {
-            downloads::install(target, args.len() == 3)
-        }
+        ["install", target, options @ ..] => downloads::install(target, options),
         ["use", request] | ["use", "-g", request] | ["use", request, "-g"] => {
             let (message, _) = use_tool(request, args.len() == 3)?;
             println!("{message}");
@@ -607,12 +619,12 @@ fn run(args: &[String]) -> Result<()> {
         ["--read-project", file] => print_json(json!({"tools": read_project(Path::new(file))?})),
         _ => Err(choose(concat!(
             "Usage: cart list [tool] | cart list java[@major] --remote | cart list <go|node|python>[@series] --remote",
-            " | cart install <tool>@<version> [--reinstall] | cart import <tool>@<full.version> <ZIP> [--sha256 <digest>] [--reinstall]",
+            " | cart install <tool>@<version> [--exact] [--reinstall] | cart import <tool>@<full.version> <ZIP> [--sha256 <digest>] [--reinstall]",
             " | cart use [-g] <tool>@<version> | cart unuse [-g] <tool> | cart doctor [<tool>@<version>]",
             " | cart init pwsh [--daemon] | cart refresh | cart exec [<tool>@<version>] -- <program> [args...]"
         ), concat!(
             "用法：cart list [工具] | cart list java[@主版本] --remote | cart list <go|node|python>[@系列] --remote",
-            " | cart install 工具@版本 [--reinstall] | cart import 工具@完整版本 ZIP路径 [--sha256 摘要] [--reinstall]",
+            " | cart install 工具@版本 [--exact] [--reinstall] | cart import 工具@完整版本 ZIP路径 [--sha256 摘要] [--reinstall]",
             " | cart use [-g] 工具@版本 | cart unuse [-g] 工具 | cart doctor [工具@版本]",
             " | cart init pwsh [--daemon] | cart refresh | cart exec [工具@版本] -- <程序> [参数...]"
         ))

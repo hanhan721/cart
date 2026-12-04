@@ -24,10 +24,8 @@ impl Catalog {
         }
     }
 
-    pub fn is_fresh(&self) -> bool {
-        now()
-            .checked_sub(self.fetched)
-            .is_some_and(|age| age < 24 * 60 * 60)
+    pub fn age_minutes(&self) -> u64 {
+        now().saturating_sub(self.fetched) / 60
     }
 }
 

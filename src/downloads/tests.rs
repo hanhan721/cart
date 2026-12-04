@@ -51,6 +51,7 @@ fn server(responses: Vec<String>) -> (String, JoinHandle<Vec<String>>) {
                     Err(error) => panic!("missing fixture request: {error}"),
                 }
             };
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();
@@ -154,7 +155,8 @@ fn invalid_hash_discards_the_saved_bytes() {
     };
     assert!(download::stale_asset(error.as_ref()));
     requests.join().unwrap();
-    assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(temp.0.join("partial")).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(temp.0.join("verified")).unwrap().count(), 0);
 }
 
 fn release(version: &str, build: u32) -> Value {
@@ -187,10 +189,13 @@ fn paginates_and_prefers_newest_build_of_exact_match() {
     ]);
     let assets = series(&test_client(), &url, 8).unwrap();
     let (_, requested) = target("java@8u382").unwrap();
-    let selected = select(assets.clone(), &requested, &[8, 0, 382]).unwrap();
+    let selected = exact_assets(assets.clone(), &requested)
+        .into_iter()
+        .max_by(compare_builds)
+        .unwrap();
     assert_eq!(selected.version, "8.0.382");
     assert_eq!(selected.build, 6);
-    assert_eq!(select(assets, "8", &[8]).unwrap().version, "8.0.392");
+    assert_eq!(latest(assets, &[8]).unwrap().version, "8.0.392");
     let requests = requests.join().unwrap();
     assert!(requests[0].contains("page=0&"));
     assert!(requests[1].contains("page=1&"));
@@ -247,23 +252,29 @@ fn cached_release_survives_a_network_failure_but_corrupt_data_does_not() {
             .catalog_with(&parts, "21.0.2", Lookup::Exact, || panic!(
                 "exact hit should use the cache"
             ))
-            .unwrap()[0]
+            .unwrap()
+            .0
+            .assets[0]
             .url,
         original.url
     );
     assert_eq!(
         releases
-            .catalog_with(&[21], "", Lookup::Series, || panic!(
-                "fresh series should use the cache"
+            .catalog_with(&[21], "", Lookup::CachedLatest, || panic!(
+                "use should select from the existing cache"
             ))
-            .unwrap()[0]
+            .unwrap()
+            .0
+            .assets[0]
             .url,
         original.url
     );
     assert_eq!(
         releases
             .catalog_with(&[21], "", Lookup::RemoteList, refresh_error)
-            .unwrap()[0]
+            .unwrap()
+            .0
+            .assets[0]
             .url,
         original.url
     );
@@ -281,7 +292,7 @@ fn cached_release_survives_a_network_failure_but_corrupt_data_does_not() {
             Ok(vec![updated.clone()])
         })
         .unwrap();
-    assert_eq!(catalog[0].url, updated.url);
+    assert_eq!(catalog.0.assets[0].url, updated.url);
     assert_eq!(releases.load("java-21").unwrap().assets[0].url, updated.url);
 
     let mut bytes = fs::read(&path).unwrap();
@@ -292,6 +303,36 @@ fn cached_release_survives_a_network_failure_but_corrupt_data_does_not() {
             .catalog_with(&parts, "21.0.2", Lookup::Exact, refresh_error)
             .is_err()
     );
+}
+
+#[test]
+fn major_install_refreshes_even_with_a_cache_and_reports_a_fallback() {
+    let temp = Temp::new();
+    let client = test_client();
+    let releases = Releases::new(&client, Some(&temp.0), Official::Java);
+    let original = asset("https://example.com/old.zip", "original");
+    let mut newer = asset("https://example.com/new.zip", "new");
+    newer.version = "21.0.3".into();
+    releases.save("java-21", &Catalog::new(vec![original]));
+    let (catalog, origin) = releases
+        .catalog_with(&[21], "21", Lookup::Latest, || Ok(vec![newer.clone()]))
+        .unwrap();
+    assert!(matches!(origin, Origin::Remote));
+    assert_eq!(latest(catalog.assets, &[21]).unwrap().version, "21.0.3");
+
+    let (catalog, origin) = releases
+        .catalog_with(&[21], "21", Lookup::Latest, || {
+            Err("fixture is offline".into())
+        })
+        .unwrap();
+    assert!(matches!(origin, Origin::Fallback(_)));
+    assert_eq!(latest(catalog.assets, &[21]).unwrap().version, "21.0.3");
+
+    let (catalog, origin) = releases
+        .catalog_with(&[21], "21", Lookup::Latest, || Ok(Vec::new()))
+        .unwrap();
+    assert!(matches!(origin, Origin::Remote));
+    assert!(latest(catalog.assets, &[21]).is_none());
 }
 
 #[test]
@@ -333,6 +374,48 @@ fn downloads_without_catalog_size_resume_using_the_http_range() {
 }
 
 #[test]
+fn an_occupied_install_can_retry_with_the_verified_zip_without_network() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let temp = Temp::new();
+    let (url, requests) = server(vec![response("200 OK", "", "abcdef")]);
+    let mut asset = asset(&url, "abcdef");
+    asset.size = None;
+    let downloaded = download::fetch(&test_client(), &temp.0, "node", &asset).unwrap();
+    assert_eq!(
+        downloaded.path.parent(),
+        Some(temp.0.join("verified").as_path())
+    );
+    assert_eq!(fs::read_dir(temp.0.join("partial")).unwrap().count(), 0);
+    requests.join().unwrap();
+
+    let destination = temp.0.join("installed");
+    let stage = temp.0.join("stage");
+    let backup = temp.0.join("backup");
+    fs::create_dir(&destination).unwrap();
+    fs::create_dir(&stage).unwrap();
+    fs::write(destination.join("original"), "existing runtime").unwrap();
+    fs::write(stage.join("replacement"), "new runtime").unwrap();
+    let locked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1 | 2)
+        .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS allows opening a directory.
+        .open(&destination)
+        .unwrap();
+    let error = publish(&stage, &destination, &backup, true).unwrap_err();
+    assert!(error.to_string().contains("left unchanged"));
+    assert!(destination.join("original").is_file());
+    drop(downloaded.file);
+    drop(locked);
+
+    let retried = download::fetch(&test_client(), &temp.0, "node", &asset).unwrap();
+    assert_eq!(retried.path, downloaded.path);
+    assert_eq!(fs::read_to_string(&retried.path).unwrap(), "abcdef");
+    publish(&stage, &destination, &backup, true).unwrap();
+    assert!(destination.join("replacement").is_file());
+}
+
+#[test]
 fn detects_expired_links_separately_from_proxy_errors() {
     let temp = Temp::new();
     for (status, stale) in [
@@ -358,7 +441,7 @@ fn selects_official_windows_archives_from_each_release_index() {
         {"filename":"go1.20.windows-amd64.zip","os":"windows","arch":"amd64","kind":"archive","sha256":sha256,"size":123}
     ]});
     let go = sources::go_asset(&go).unwrap();
-    assert_eq!(go.version, "1.20.0");
+    assert_eq!(go.version, "1.20");
     assert_eq!(
         go.url.as_str(),
         "https://go.dev/dl/go1.20.windows-amd64.zip"
@@ -390,4 +473,44 @@ fn selects_official_windows_archives_from_each_release_index() {
     );
     release["tag"] = json!("3.13t-64");
     assert!(sources::python_asset(&release, &page).is_none());
+}
+
+#[test]
+fn two_component_release_resolves_from_a_legacy_cache_and_supports_exact_retry() {
+    let temp = Temp::new();
+    let client = test_client();
+    let releases = Releases::new(&client, Some(&temp.0), Official::Go);
+    let mut base = asset("https://go.dev/dl/go1.20.windows-amd64.zip", "original");
+    base.release = "go1.20".into();
+    base.version = "1.20.0".into();
+    let (_, requested) = target("go@1.20").unwrap();
+    assert_eq!(requested, "1.20");
+    assert!(is_series(&requested));
+    releases.save("go", &Catalog::new(vec![base.clone()]));
+
+    let selected = releases
+        .select(&requested, Lookup::CachedLatest)
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected.asset.version, "1.20");
+    assert_eq!(selected.asset.url, base.url);
+    assert_eq!(
+        releases.archive_matches("1.20.0", base.sha256()).unwrap(),
+        Some(true)
+    );
+
+    let mut patch = asset("https://go.dev/dl/go1.20.9.windows-amd64.zip", "newer");
+    patch.release = "go1.20.9".into();
+    patch.version = "1.20.9".into();
+    releases.save("go", &Catalog::new(vec![base, patch]));
+    let latest = releases
+        .select(&requested, Lookup::CachedLatest)
+        .unwrap()
+        .unwrap();
+    assert_eq!(latest.asset.version, "1.20.9");
+    let exact = releases.select(&requested, Lookup::Exact).unwrap().unwrap();
+    assert_eq!(
+        retry_command(Official::Go, &exact.asset.version, true),
+        "cart install go@1.20 --exact --reinstall"
+    );
 }

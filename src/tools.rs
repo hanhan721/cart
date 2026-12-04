@@ -326,12 +326,19 @@ pub(crate) fn select_match<'a>(
     {
         return Ok(Some((key, value)));
     }
-    Ok(versions
+    Ok(latest_installed(versions, &prefix))
+}
+
+pub(crate) fn latest_installed<'a>(
+    versions: &'a BTreeMap<String, Installation>,
+    prefix: &[u32],
+) -> Option<(&'a str, &'a Installation)> {
+    versions
         .iter()
         .filter_map(|(name, install)| Some((version_parts(name)?, name, install)))
-        .filter(|(parts, _, _)| parts.starts_with(&prefix))
+        .filter(|(parts, _, _)| parts.starts_with(prefix))
         .max_by(|(left, _, _), (right, _, _)| left.cmp(right))
-        .map(|(_, version, install)| (version.as_str(), install)))
+        .map(|(_, version, install)| (version.as_str(), install))
 }
 
 pub fn exact<'a>(installed: &'a Inventory, tool: &str, version: &str) -> Result<&'a Installation> {

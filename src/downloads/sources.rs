@@ -88,7 +88,6 @@ pub(super) fn go_asset(release: &Value) -> Option<Asset> {
     Some(Asset {
         version: match parts.as_slice() {
             [major] => format!("{major}.0.0"),
-            [major, minor] => format!("{major}.{minor}.0"),
             _ => version.to_owned(),
         },
         build: 0,

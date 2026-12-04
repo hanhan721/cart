@@ -132,6 +132,46 @@ fn noninteractive_missing_use_preserves_project_selection() {
 }
 
 #[test]
+fn use_selects_the_highest_matching_two_part_series() {
+    let fixture = Fixture::new();
+    for (tool, exe, major, minor) in [
+        ("java", "bin/java.exe", 25, 0),
+        ("go", "bin/go.exe", 1, 24),
+        ("node", "node.exe", 22, 14),
+        ("python", "python.exe", 3, 13),
+    ] {
+        let base = format!("{major}.{minor}");
+        let latest = format!("{base}.9");
+        let selector = format!("{tool}@{base}");
+        let root = fixture.tools.join(tool);
+        let path = fixture.project.join("cart.toml");
+        for version in [&base, &latest] {
+            install_probe(&root.join(version).join(exe));
+            stdout(
+                fixture
+                    .command(CART)
+                    .args(["use", &selector])
+                    .output()
+                    .unwrap(),
+            );
+            let data: toml_edit::DocumentMut = fs::read_to_string(&path).unwrap().parse().unwrap();
+            assert_eq!(
+                data["tools"][tool]["version"].as_str(),
+                Some(version.as_str())
+            );
+        }
+        support::assert_error(
+            fixture
+                .command(CART)
+                .args(["use", &format!("{selector}.0")])
+                .output()
+                .unwrap(),
+            &[&format!("{selector}.0 is not installed")],
+        );
+    }
+}
+
+#[test]
 fn directory_versions_are_authoritative_and_doctor_reports_the_binary_version() {
     let fixture = Fixture::new();
     let java = fixture.tools.join("java/21/bin/java.exe");
