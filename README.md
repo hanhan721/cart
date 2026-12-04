@@ -72,7 +72,24 @@ cart use node@22
 java -version
 ```
 
-`cart list` 列出所有有规则的工具版本，`cart list java` 只列 Java。对 Java、Go、Node.js 和 Python，`cart use` 按一段或两段的版本前缀选最高的已安装版本，三段或更多数字则精确匹配。缺版本时优先用发布缓存，在确认提示中显示要下载并启用的精确版本。自定义工具继续支持多段版本前缀匹配。`cart use` 将选中的精确版本写入当前目录的 `cart.toml`。
+`cart list` 先显示当前位置的选择，按当前项目、父级项目和用户全局分组，再列出其余已安装版本。`cart list java` 只显示 Java。
+
+~~~text
+当前位置的选择
+  当前项目  D:\projects\my-app\cart.toml
+    java@21.0.2
+  用户全局
+    node@22.14.0
+
+其余已安装
+  java  25.0.2
+~~~
+
+`cart list -g` 按版本显示本机安装、Windows 用户全局选择和后台缓存中的项目引用。可用 `cart list -g java` 过滤工具。项目引用取自当前后台的内存快照，配置修改或删除后可能暂时保留旧记录。后台不可用时，命令仍显示安装和全局选择，并提示项目引用缓存不可用。
+
+`cart list java --details` 显示完整路径、安装目录、bin 和相关环境变量。重定向时路径也完整保留。设定 `NO_COLOR` 可关闭状态颜色。脚本可以用 `cart list --plain` 获取原有的 `工具@版本<TAB>路径` 两列输出。
+
+对 Java、Go、Node.js 和 Python，`cart use` 按一段或两段的版本前缀选最高的已安装版本，三段或更多数字则精确匹配。缺版本时优先用发布缓存，在确认提示中显示要下载并启用的精确版本。自定义工具继续支持多段版本前缀匹配。`cart use` 将选中的精确版本写入当前目录的 `cart.toml`。
 
 ```toml
 [tools]

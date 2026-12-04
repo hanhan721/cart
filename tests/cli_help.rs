@@ -77,5 +77,33 @@ fn help_lists_commands_and_examples_in_both_languages() {
 
         assert_error(invoke(&["unknown-command"]), &["cart --help"]);
         assert_error(invoke(&["exec"]), &["cart exec", " -- "]);
+
+        let install = fixture.install("21.0.2");
+        support::configure(&fixture.project, "21.0.2");
+        let list = |args: &[&str]| {
+            let output = fixture.command(&executable).args(args).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let current = list(&["list", "java", "--details"]);
+        let source = if locale == "en" {
+            "Current project"
+        } else {
+            "当前项目"
+        };
+        assert!(current.contains(source), "{current}");
+        assert!(
+            current.contains(&fixture.project.join("cart.toml").display().to_string()),
+            "{current}"
+        );
+        assert!(current.contains("java@21.0.2"), "{current}");
+        assert!(
+            current.contains(&format!("JAVA_HOME={}", install.display())),
+            "{current}"
+        );
+        assert_eq!(
+            list(&["list", "java", "--plain"]),
+            format!("java@21.0.2\t{}\n", install.display()),
+        );
     }
 }

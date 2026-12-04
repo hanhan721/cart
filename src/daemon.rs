@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 const MAX_FRAME: usize = 65_536;
+const MAX_SNAPSHOT: usize = 64 * 1024 * 1024;
 const MAX_CACHE: usize = 512;
 const MAX_WORKERS: usize = 4;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
@@ -23,28 +24,38 @@ pub fn refresh_inventory(root: &Path) -> Result<()> {
 }
 
 fn refresh_inventory_at(root: &Path, address: &PipeAddress) -> Result<()> {
-    let name = OsString::from_wide(&address.name[..address.name.len() - 1]);
     let deadline = Instant::now() + REQUEST_TIMEOUT;
-    let pipe: OwnedHandle = loop {
+    let Some(pipe) = connect(address, deadline)? else {
+        return Ok(());
+    };
+    let request = serde_json::to_vec(&json!({"op": "inventory", "path": root, "force": true}))?;
+    write_frame(&pipe, &request, deadline)?;
+    reply_value(serde_json::from_slice(&read_frame(&pipe, deadline)?)?)?;
+    Ok(())
+}
+
+fn connect(address: &PipeAddress, deadline: Instant) -> Result<Option<OwnedHandle>> {
+    let name = OsString::from_wide(&address.name[..address.name.len() - 1]);
+    loop {
         match fs::OpenOptions::new()
             .read(true)
             .write(true)
             .custom_flags(0x4000_0000) // FILE_FLAG_OVERLAPPED
             .open(&name)
         {
-            Ok(pipe) => break pipe.into(),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Ok(pipe) => return Ok(Some(pipe.into())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) if error.raw_os_error() == Some(231) && Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(20)); // ERROR_PIPE_BUSY
             }
             Err(error) => return Err(error.into()),
         }
-    };
-    let request = serde_json::to_vec(&json!({"op": "inventory", "path": root, "force": true}))?;
-    write_frame(&pipe, &request, deadline)?;
-    let reply: Value = serde_json::from_slice(&read_frame(&pipe, deadline)?)?;
+    }
+}
+
+fn reply_value(mut reply: Value) -> Result<Value> {
     if reply["ok"].as_bool() == Some(true) {
-        Ok(())
+        Ok(reply["value"].take())
     } else {
         Err(reply["error"]
             .as_str()
@@ -52,6 +63,31 @@ fn refresh_inventory_at(root: &Path, address: &PipeAddress) -> Result<()> {
             .to_owned()
             .into())
     }
+}
+
+pub fn list_projects() -> Result<Option<Vec<(PathBuf, crate::Project)>>> {
+    list_projects_at(&PipeAddress::new(2)?)
+}
+
+fn list_projects_at(address: &PipeAddress) -> Result<Option<Vec<(PathBuf, crate::Project)>>> {
+    let deadline = Instant::now() + REQUEST_TIMEOUT;
+    let Some(pipe) = connect(address, deadline)? else {
+        return Ok(None);
+    };
+    write_frame(&pipe, br#"{"op":"list-projects"}"#, deadline)?;
+    let length = reply_value(serde_json::from_slice(&read_frame(&pipe, deadline)?)?)?
+        .as_u64()
+        .filter(|&size| size > 0 && size <= MAX_SNAPSHOT as u64)
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))? as usize;
+    let mut snapshot = Vec::new();
+    while snapshot.len() < length {
+        let frame = read_frame(&pipe, deadline)?;
+        if frame.len() > length - snapshot.len() {
+            return Err(io::Error::from(io::ErrorKind::InvalidData).into());
+        }
+        snapshot.extend(frame);
+    }
+    Ok(Some(serde_json::from_slice(&snapshot)?))
 }
 
 #[repr(C)]
@@ -479,9 +515,15 @@ fn read_exact(pipe: &OwnedHandle, mut bytes: &mut [u8], deadline: Instant) -> io
 
 type CacheSlots<T> = Mutex<HashMap<PathBuf, Arc<Mutex<Option<T>>>>>;
 
+struct CachedProject {
+    modified: SystemTime,
+    path: PathBuf,
+    tools: crate::Project,
+}
+
 #[derive(Default)]
 struct Cache {
-    configs: CacheSlots<(SystemTime, crate::Project)>,
+    configs: CacheSlots<CachedProject>,
     inventories: CacheSlots<Inventory>,
 }
 
@@ -497,6 +539,29 @@ fn slot<T>(map: &CacheSlots<T>, path: &Path) -> Result<Arc<Mutex<Option<T>>>> {
 }
 
 impl Cache {
+    fn list_projects(&self) -> Result<Vec<(PathBuf, crate::Project)>> {
+        let lock_error = || {
+            choose(
+                "cart project lock failed",
+                "无法访问 Cart 后台的项目配置缓存。",
+            )
+        };
+        let slots: Vec<_> = self
+            .configs
+            .lock()
+            .map_err(|_| lock_error())?
+            .values()
+            .cloned()
+            .collect();
+        let mut projects = Vec::new();
+        for slot in slots {
+            if let Some(project) = slot.lock().map_err(|_| lock_error())?.as_ref() {
+                projects.push((project.path.clone(), project.tools.clone()));
+            }
+        }
+        Ok(projects)
+    }
+
     fn request(&self, request: &Value) -> Result<Value> {
         let path = PathBuf::from(
             request["path"]
@@ -554,16 +619,20 @@ impl Cache {
                 })?;
                 for _ in 0..2 {
                     let modified = fs::metadata(&path)?.modified()?;
-                    if let Some((cached, tools)) = config.as_ref() {
-                        if !force && *cached == modified {
-                            return Ok(json!({"tools": tools, "parsed": false}));
+                    if let Some(project) = config.as_ref() {
+                        if !force && project.modified == modified {
+                            return Ok(json!({"tools": project.tools, "parsed": false}));
                         }
                     }
                     let tools = read_project(&path);
                     if fs::metadata(&path)?.modified()? == modified {
                         let tools = tools?;
                         let value = json!({"tools": tools, "parsed": true});
-                        *config = Some((modified, tools));
+                        *config = Some(CachedProject {
+                            modified,
+                            path,
+                            tools,
+                        });
                         return Ok(value);
                     }
                 }
@@ -622,12 +691,27 @@ fn write_frame(pipe: &OwnedHandle, payload: &[u8], deadline: Instant) -> Result<
 
 fn handle_request(pipe: &OwnedHandle, cache: &Cache) -> Result<()> {
     let deadline = Instant::now() + REQUEST_TIMEOUT;
-    let request = serde_json::from_slice(&read_frame(pipe, deadline)?)?;
-    let value = match cache.request(&request) {
-        Ok(value) => json!({"ok": true, "value": value}),
-        Err(error) => json!({"ok": false, "error": display_error(error.as_ref())}),
-    };
-    write_frame(pipe, &serde_json::to_vec(&value)?, deadline)?;
+    let request: Value = serde_json::from_slice(&read_frame(pipe, deadline)?)?;
+    if request["op"] == "list-projects" {
+        let snapshot = serde_json::to_vec(&cache.list_projects()?)?;
+        if snapshot.len() > MAX_SNAPSHOT {
+            return Err(io::Error::from(io::ErrorKind::InvalidData).into());
+        }
+        write_frame(
+            pipe,
+            &serde_json::to_vec(&json!({"ok": true, "value": snapshot.len()}))?,
+            deadline,
+        )?;
+        for chunk in snapshot.chunks(MAX_FRAME) {
+            write_frame(pipe, chunk, deadline)?;
+        }
+    } else {
+        let value = match cache.request(&request) {
+            Ok(value) => json!({"ok": true, "value": value}),
+            Err(error) => json!({"ok": false, "error": display_error(error.as_ref())}),
+        };
+        write_frame(pipe, &serde_json::to_vec(&value)?, deadline)?;
+    }
     // Leave the instance open until the client consumes the reply and disconnects.
     let _ = read_exact(pipe, &mut [0], deadline);
     Ok(())
@@ -637,6 +721,63 @@ fn handle_request(pipe: &OwnedHandle, cache: &Cache) -> Result<()> {
 mod tests {
     use super::*;
     use std::sync::Barrier;
+
+    #[test]
+    fn list_projects_streams_cached_references_even_after_files_vanish() {
+        let cache = Cache::default();
+        assert!(cache.list_projects().unwrap().is_empty());
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("test-list-project-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("cart.toml");
+        fs::write(&path, "[tools]\njava = { version = '21.0.2' }\n").unwrap();
+        cache
+            .request(&json!({"op":"project", "path":path}))
+            .unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(&directory).unwrap();
+        // Populate enough successful cached configurations to exceed the wire frame size.
+        for index in 0..300 {
+            let file = directory
+                .join(format!("{index}-{}", "long-project-name".repeat(14)))
+                .join("cart.toml");
+            let cached = slot(&cache.configs, &file).unwrap();
+            *cached.lock().unwrap() = Some(CachedProject {
+                modified: SystemTime::UNIX_EPOCH,
+                path: file,
+                tools: crate::Project::from([("node".into(), Some("22.14.0".into()))]),
+            });
+        }
+        assert!(
+            serde_json::to_vec(&cache.list_projects().unwrap())
+                .unwrap()
+                .len()
+                > MAX_FRAME
+        );
+        let mut address = PipeAddress::new(2).unwrap();
+        address.name = wide(&format!(r"\\.\pipe\cart-list-test-{}", std::process::id()));
+        assert!(list_projects_at(&address).unwrap().is_none());
+        let server = address.listen(true).unwrap();
+        let projects = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                pipe_io(
+                    &server,
+                    Some(Instant::now() + REQUEST_TIMEOUT),
+                    true,
+                    |handle, operation| unsafe { ConnectNamedPipe(handle, operation) },
+                )
+                .unwrap();
+                handle_request(&server, &cache).unwrap();
+            });
+            let projects = list_projects_at(&address).unwrap().unwrap();
+            worker.join().unwrap();
+            projects
+        });
+        assert_eq!(projects.len(), 301);
+        let (_, tools) = projects.iter().find(|(file, _)| *file == path).unwrap();
+        assert_eq!(tools["java"].as_deref(), Some("21.0.2"));
+    }
 
     #[test]
     fn refresh_inventory_updates_cached_root() {

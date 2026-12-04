@@ -31,6 +31,7 @@ impl Rule {
     }
 }
 
+#[derive(Clone)]
 pub struct Installation {
     pub home: PathBuf,
     pub exe: PathBuf,

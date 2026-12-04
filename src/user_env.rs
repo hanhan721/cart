@@ -17,6 +17,8 @@ const RRF_RT_REG_SZ: u32 = 0x2;
 const RRF_RT_REG_EXPAND_SZ: u32 = 0x4;
 const RRF_NOEXPAND: u32 = 0x1000_0000;
 const ERROR_FILE_NOT_FOUND: i32 = 2;
+const ERROR_NO_MORE_ITEMS: i32 = 259;
+const MAX_VALUE_NAME: usize = 16_383;
 const MAX_ENV_LENGTH: usize = 32_767;
 const GLOBAL_TOOLS: &str = r"Software\cart-cli\GlobalTools";
 
@@ -35,6 +37,16 @@ unsafe extern "system" {
     ) -> i32;
     fn RegOpenKeyExW(root: Hkey, name: *const u16, options: u32, access: u32, key: *mut Hkey) -> i32;
     fn RegCloseKey(key: Hkey) -> i32;
+    fn RegEnumValueW(
+        key: Hkey,
+        index: u32,
+        name: *mut u16,
+        name_length: *mut u32,
+        reserved: *mut u32,
+        kind: *mut u32,
+        data: *mut u8,
+        data_length: *mut u32,
+    ) -> i32;
     fn RegGetValueW(
         key: Hkey,
         subkey: *const u16,
@@ -109,37 +121,98 @@ pub fn global_installation(tool: &str) -> Result<Option<Installation>> {
         .transpose()
 }
 
-fn installation_at_bin(tool: &str, bin: &str) -> Result<Installation> {
+pub fn list_selections() -> Result<Vec<(String, String)>> {
+    let Some(selections) = Key::open(GLOBAL_TOOLS)? else {
+        return Ok(Vec::new());
+    };
+    list_key_selections(&selections)
+}
+
+fn list_key_selections(selections: &Key) -> Result<Vec<(String, String)>> {
+    let mut entries = Vec::new();
+    let mut buffer = vec![0u16; MAX_VALUE_NAME + 1];
+    for index in 0..u32::MAX {
+        let mut length = buffer.len() as u32;
+        let mut kind = 0;
+        let status = unsafe {
+            RegEnumValueW(
+                selections.0,
+                index,
+                buffer.as_mut_ptr(),
+                &mut length,
+                null_mut(),
+                &mut kind,
+                null_mut(),
+                null_mut(),
+            )
+        };
+        if status == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        checked(status)?;
+        if matches!(kind, REG_SZ | REG_EXPAND_SZ)
+            && let Ok(name) = String::from_utf16(&buffer[..length as usize])
+            && let Some(tool) = tools::tool_name(&name)
+            && let Some(value) = selections.get(&name)?
+        {
+            entries.push((tool, value.text));
+        }
+    }
+    Ok(entries)
+}
+
+pub fn list_home_values(names: &[String]) -> Result<Vec<(String, Option<String>)>> {
+    let environment = Key::open("Environment")?;
+    names
+        .iter()
+        .map(|name| {
+            let value = match &environment {
+                Some(key) => key.get(name)?.map(|value| value.text),
+                None => None,
+            };
+            Ok((name.clone(), value))
+        })
+        .collect()
+}
+
+pub fn selection_homes<'a>(
+    tool: &'a str,
+    bin: &'a str,
+) -> impl Iterator<Item = (&'a Path, &'a str)> {
+    let directory = Path::new(bin);
+    directory.ancestors().filter_map(move |home| {
+        let tool_dir = home.parent()?;
+        let name = tool_dir.file_name()?;
+        let version = home.file_name()?.to_str()?;
+        (directory.is_absolute()
+            && name.eq_ignore_ascii_case(tool)
+            && tools::version_parts(version).is_some())
+        .then_some((home, version))
+    })
+}
+
+pub fn installation_at_bin(tool: &str, bin: &str) -> Result<Installation> {
     let unavailable = || {
         if crate::chinese() {
             format!("工具“{tool}”的全局版本在“{bin}”不可用。请使用 `cart use -g` 重新选择版本。")
         } else {
-            format!("The global selection for {tool} is unavailable at {bin}. Select a version again with `cart use -g`.")
+            format!(
+                "The global selection for {tool} is unavailable at {bin}. Select a version again with `cart use -g`."
+            )
         }
     };
-    let directory = Path::new(bin);
-    if directory.is_absolute() {
-        // The saved bin can be below the version directory, including for custom tools.
-        for home in directory.ancestors() {
-            let Some(tool_dir) = home.parent() else {
-                continue;
-            };
-            let correct_tool = tool_dir.file_name().is_some_and(|name| name.eq_ignore_ascii_case(tool));
-            let version = home.file_name().and_then(|name| name.to_str());
-            if !correct_tool || version.and_then(tools::version_parts).is_none() {
-                continue;
-            }
-            let Some(root) = tool_dir.parent() else {
-                continue;
-            };
-            let Some(rule) = tools::rules(root)?.remove(tool) else {
-                continue;
-            };
-            let installation = rule.installation(home.to_owned());
-            let executable_bin = installation.exe.parent().and_then(Path::to_str);
-            if executable_bin.is_some_and(|path| same_path(path, bin)) && installation.exe.is_file() {
-                return Ok(installation);
-            }
+    // The saved bin can be below the version directory, including for custom tools.
+    for (home, _) in selection_homes(tool, bin) {
+        let Some(root) = home.parent().and_then(Path::parent) else {
+            continue;
+        };
+        let Some(rule) = tools::rules(root)?.remove(tool) else {
+            continue;
+        };
+        let installation = rule.installation(home.to_owned());
+        let executable_bin = installation.exe.parent().and_then(Path::to_str);
+        if executable_bin.is_some_and(|path| same_path(path, bin)) && installation.exe.is_file() {
+            return Ok(installation);
         }
     }
     Err(unavailable().into())
@@ -332,7 +405,7 @@ fn new_path(path: &str, previous: Option<&str>, bin: &str) -> String {
     entries.join(";")
 }
 
-fn same_path(entry: &str, bin: &str) -> bool {
+pub fn same_path(entry: &str, bin: &str) -> bool {
     const CSTR_EQUAL: i32 = 2;
     let normalized = |path: &str| {
         path.trim_matches('"')
@@ -523,6 +596,20 @@ mod tests {
             home_env: names.iter().map(|name| (*name).into()).collect(),
             version_args: Vec::new(),
         }
+    }
+
+    fn list_global_selections_preserves_paths_and_normalizes_tool_names() {
+        let selections = TestKey::new("list-selections");
+        assert!(list_key_selections(&selections.1).unwrap().is_empty());
+        let bin = r"D:\工具\java\21\bin";
+        selections
+            .1
+            .write("Java", Some(&RegistryValue::new(bin, REG_SZ).unwrap()))
+            .unwrap();
+        assert_eq!(
+            list_key_selections(&selections.1).unwrap(),
+            vec![("java".into(), bin.into())]
+        );
     }
 
     #[test]

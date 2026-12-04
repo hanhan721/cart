@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use toml_edit::{DocumentMut, InlineTable, Item, RawString, Table, value};
 
 mod doctor;
+mod list;
 mod messages;
 mod project_lock;
 mod tools;
@@ -537,34 +538,13 @@ fn shell_messages() -> Value {
     })
 }
 
-fn list(tool: Option<&str>) -> Result<()> {
-    let installed = discover(&install_root()?)?;
-    let name = tool
-        .map(|name| {
-            let name = tools::tool_name(name).ok_or_else(tools::version_usage)?;
-            tools::versions(&installed, &name)?;
-            Ok::<_, Box<dyn std::error::Error>>(name)
-        })
-        .transpose()?;
-    for (tool, versions) in &installed {
-        if name.as_ref().is_some_and(|name| name != tool) {
-            continue;
-        }
-        let mut entries: Vec<_> = versions.iter().collect();
-        entries.sort_by_key(|(version, _)| tools::version_parts(version));
-        for (version, entry) in entries {
-            println!("{tool}@{version}\t{}", entry.home.display());
-        }
-    }
-    Ok(())
-}
-
 fn help() -> &'static str {
     choose(
         r"Usage
   cart --help
   cart -h
-  cart list [tool]
+  cart list [-g] [tool] [--details]
+  cart list [tool] --plain
   cart list java[@major] --remote
   cart list <go|node|python>[@series] --remote
   cart install
@@ -578,7 +558,7 @@ fn help() -> &'static str {
   cart exec [<tool>@<version>] -- <program> [args...]
 
 Examples
-  cart list                               # Show installed versions
+  cart list                               # Show selections and installed versions
   cart list java@21 --remote              # Show available Java 21 releases
   cart install                            # Install tools from local cart.toml
   cart install java@21                    # Install the latest Java 21 release
@@ -587,7 +567,8 @@ Examples
         r"用法
   cart --help
   cart -h
-  cart list [工具]
+  cart list [-g] [工具] [--details]
+  cart list [工具] --plain
   cart list java[@主版本] --remote
   cart list <go|node|python>[@系列] --remote
   cart install
@@ -601,7 +582,7 @@ Examples
   cart exec [工具@版本] -- <程序> [参数...]
 
 示例
-  cart list                               # 查看本机已安装的版本
+  cart list                               # 查看当前位置的选择和已安装版本
   cart list java@21 --remote              # 查看可安装的 Java 21 版本
   cart install                            # 按当前目录的 cart.toml 安装工具
   cart install java@21                    # 安装最新的 Java 21 版本
@@ -621,10 +602,9 @@ fn run(args: &[String]) -> Result<()> {
             println!("{}", help());
             Ok(())
         }
-        ["list"] => list(None),
-        ["list", tool] => list(Some(tool)),
         #[cfg(windows)]
         ["list", target, "--remote"] => downloads::list(target),
+        ["list", options @ ..] => list::run(options),
         #[cfg(windows)]
         ["install"] => downloads::install_project(),
         #[cfg(windows)]
