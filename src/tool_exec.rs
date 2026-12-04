@@ -1,6 +1,6 @@
 use crate::messages::{chinese, choose, io_error};
 use crate::tools::{self, Installation};
-use crate::{Result, discover, install_root, project_selection, project_version, shims};
+use crate::{Result, discover, install_root, project_selection, project_version, shims, user_env};
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -72,12 +72,16 @@ fn shim(tool: &str, executable: &Path, args: &[OsString]) -> Result<i32> {
         .into());
     }
     let project = project_selection(&env::current_dir()?, Some(tool))?;
-    let (version, file) = project
-        .get(tool)
-        .ok_or_else(|| selection_hint(tool, executable))?;
-    let version = project_version(tool, version.as_deref(), file)?;
-    let installed = tools::discover_tool(&install_root()?, tool)?;
-    let installation = configured_installation(&installed, tool, version, file)?;
+    let installed;
+    let global;
+    let installation = if let Some((version, file)) = project.get(tool) {
+        let version = project_version(tool, version.as_deref(), file)?;
+        installed = tools::discover_tool(&install_root()?, tool)?;
+        configured_installation(&installed, tool, version, file)?
+    } else {
+        global = user_env::global_installation(tool)?.ok_or_else(|| selection_hint(tool, executable))?;
+        &global
+    };
     let chain = if chain.is_empty() {
         tool.to_owned()
     } else {

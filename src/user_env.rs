@@ -1,6 +1,6 @@
 use crate::Result;
 use crate::messages::{choose, io_error};
-use crate::tools::Installation;
+use crate::tools::{self, Installation};
 use std::ffi::c_void;
 use std::io;
 use std::path::Path;
@@ -18,6 +18,7 @@ const RRF_RT_REG_EXPAND_SZ: u32 = 0x4;
 const RRF_NOEXPAND: u32 = 0x1000_0000;
 const ERROR_FILE_NOT_FOUND: i32 = 2;
 const MAX_ENV_LENGTH: usize = 32_767;
+const GLOBAL_TOOLS: &str = r"Software\cart-cli\GlobalTools";
 
 #[link(name = "advapi32")]
 unsafe extern "system" {
@@ -32,6 +33,7 @@ unsafe extern "system" {
         key: *mut Hkey,
         disposition: *mut u32,
     ) -> i32;
+    fn RegOpenKeyExW(root: Hkey, name: *const u16, options: u32, access: u32, key: *mut Hkey) -> i32;
     fn RegCloseKey(key: Hkey) -> i32;
     fn RegGetValueW(
         key: Hkey,
@@ -89,12 +91,58 @@ pub fn set(tool: &str, installation: &Installation) -> Result<()> {
         )?;
         let environment = Key::create("Environment", REG_OPTION_NON_VOLATILE)?;
         // Remember the old directory even after its installation has been removed.
-        let selections = Key::create(r"Software\cart-cli\GlobalTools", REG_OPTION_NON_VOLATILE)?;
+        let selections = Key::create(GLOBAL_TOOLS, REG_OPTION_NON_VOLATILE)?;
         apply(&environment, &selections, tool, installation)?;
     }
     // Registry writes have committed. An unresponsive window cannot undo them.
     broadcast();
     Ok(())
+}
+
+pub fn global_installation(tool: &str) -> Result<Option<Installation>> {
+    let Some(selections) = Key::open(GLOBAL_TOOLS)? else {
+        return Ok(None);
+    };
+    selections
+        .get(tool)?
+        .map(|value| installation_at_bin(tool, &value.text))
+        .transpose()
+}
+
+fn installation_at_bin(tool: &str, bin: &str) -> Result<Installation> {
+    let unavailable = || {
+        if crate::chinese() {
+            format!("工具“{tool}”的全局版本在“{bin}”不可用。请使用 `cart use -g` 重新选择版本。")
+        } else {
+            format!("The global selection for {tool} is unavailable at {bin}. Select a version again with `cart use -g`.")
+        }
+    };
+    let directory = Path::new(bin);
+    if directory.is_absolute() {
+        // The saved bin can be below the version directory, including for custom tools.
+        for home in directory.ancestors() {
+            let Some(tool_dir) = home.parent() else {
+                continue;
+            };
+            let correct_tool = tool_dir.file_name().is_some_and(|name| name.eq_ignore_ascii_case(tool));
+            let version = home.file_name().and_then(|name| name.to_str());
+            if !correct_tool || version.and_then(tools::version_parts).is_none() {
+                continue;
+            }
+            let Some(root) = tool_dir.parent() else {
+                continue;
+            };
+            let Some(rule) = tools::rules(root)?.remove(tool) else {
+                continue;
+            };
+            let installation = rule.installation(home.to_owned());
+            let executable_bin = installation.exe.parent().and_then(Path::to_str);
+            if executable_bin.is_some_and(|path| same_path(path, bin)) && installation.exe.is_file() {
+                return Ok(installation);
+            }
+        }
+    }
+    Err(unavailable().into())
 }
 
 fn broadcast() {
@@ -126,7 +174,7 @@ pub fn unset(tool: &str, home_env: &[String]) -> Result<bool> {
             ),
         )?;
         let environment = Key::create("Environment", REG_OPTION_NON_VOLATILE)?;
-        let selections = Key::create(r"Software\cart-cli\GlobalTools", REG_OPTION_NON_VOLATILE)?;
+        let selections = Key::create(GLOBAL_TOOLS, REG_OPTION_NON_VOLATILE)?;
         unset_selection(&environment, &selections, tool, home_env)?
     };
     if removed {
@@ -328,6 +376,19 @@ struct Change<'a> {
 struct Key(Hkey);
 
 impl Key {
+    fn open(path: &str) -> io::Result<Option<Self>> {
+        let path = wide(path);
+        let mut key = null_mut();
+        let status = unsafe {
+            RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_QUERY_VALUE, &mut key)
+        };
+        if status == ERROR_FILE_NOT_FOUND {
+            return Ok(None);
+        }
+        checked(status)?;
+        Ok(Some(Self(key)))
+    }
+
     fn create(path: &str, options: u32) -> io::Result<Self> {
         let path = wide(path);
         let mut key = null_mut();
@@ -431,13 +492,6 @@ mod tests {
     #[link(name = "advapi32")]
     unsafe extern "system" {
         fn RegDeleteKeyW(root: Hkey, name: *const u16) -> i32;
-        fn RegOpenKeyExW(
-            root: Hkey,
-            name: *const u16,
-            options: u32,
-            access: u32,
-            key: *mut Hkey,
-        ) -> i32;
     }
 
     struct TestKey(String, Key);
@@ -509,6 +563,32 @@ mod tests {
                 Some(RegistryValue::new(r"D:\工具 目录\java\25", REG_SZ).unwrap())
             );
         }
+    }
+
+    #[test]
+    fn resolves_the_saved_global_installation_and_reports_a_stale_selection() {
+        let environment = TestKey::new("env");
+        let selections = TestKey::new("selections");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("test-global-shim-{}", std::process::id()));
+        let rule = tools::rules(&root).unwrap().remove("java").unwrap();
+        let selected = rule.installation(root.join("java").join("21.0.2"));
+        let bin = selected.exe.parent().unwrap();
+        std::fs::create_dir_all(bin).unwrap();
+        std::fs::write(&selected.exe, b"fixture").unwrap();
+        apply(&environment.1, &selections.1, "java", &selected).unwrap();
+
+        let reopened = Key::open(&selections.0).unwrap().unwrap();
+        let bin = reopened.get("java").unwrap().unwrap().text;
+        let resolved = installation_at_bin("java", &bin).unwrap();
+        assert_eq!(resolved.exe, selected.exe);
+        assert_eq!(resolved.home, selected.home);
+        assert_eq!(resolved.home_env, ["JAVA_HOME", "JDK_HOME"]);
+
+        std::fs::remove_file(&selected.exe).unwrap();
+        let error = installation_at_bin("java", &bin).err().unwrap().to_string();
+        assert!(error.contains(&bin) && error.contains("cart use -g"), "{error}");
     }
 
     #[test]

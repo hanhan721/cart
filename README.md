@@ -130,7 +130,7 @@ cart exec -- .\mvnw.cmd clean
 
 命令可以是原生可执行文件，也可以是显式指定的 `.cmd` 或 `.bat`。`cart exec` 不修改项目配置或当前终端的环境。Maven Wrapper 等程序可以从子进程环境读取 `JAVA_HOME`。
 
-直接运行工具命中 Cart 启动器时，Cart 会从当前目录向上查找该工具的配置。没有配置时，启动器会提示如何列出版本、为项目选择版本或临时运行一次，例如 `cart list go`、`cart use go@1.24.2` 和 `cart exec go@1.24.2 -- go version`。
+直接运行工具命中 Cart 启动器时，Cart 会从当前目录向上查找该工具的配置。项目未配置此工具时，启动器会使用 `cart use -g` 保存的全局版本，即使当前终端的 `PATH` 仍指向启动器。项目和全局都未选择时，会提示如何列出版本、为项目选择版本或临时运行一次，例如 `cart list go`、`cart use go@1.24.2` 和 `cart exec go@1.24.2 -- go version`。
 
 ## 后台加速
 
