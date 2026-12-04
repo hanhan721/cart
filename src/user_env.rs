@@ -8,6 +8,7 @@ use std::ptr::{null, null_mut};
 
 type Hkey = *mut c_void;
 const HKEY_CURRENT_USER: Hkey = 0x8000_0001u32 as i32 as isize as Hkey;
+const HKEY_LOCAL_MACHINE: Hkey = 0x8000_0002u32 as i32 as isize as Hkey;
 const KEY_QUERY_VALUE: u32 = 1;
 const KEY_SET_VALUE: u32 = 2;
 const REG_SZ: u32 = 1;
@@ -21,6 +22,7 @@ const ERROR_NO_MORE_ITEMS: i32 = 259;
 const MAX_VALUE_NAME: usize = 16_383;
 const MAX_ENV_LENGTH: usize = 32_767;
 const GLOBAL_TOOLS: &str = r"Software\cart-cli\GlobalTools";
+const SYSTEM_ENVIRONMENT: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
 
 #[link(name = "advapi32")]
 unsafe extern "system" {
@@ -54,6 +56,14 @@ unsafe extern "system" {
         flags: u32,
         kind: *mut u32,
         data: *mut c_void,
+        length: *mut u32,
+    ) -> i32;
+    fn RegQueryValueExW(
+        key: Hkey,
+        name: *const u16,
+        reserved: *mut u32,
+        kind: *mut u32,
+        data: *mut u8,
         length: *mut u32,
     ) -> i32;
     fn RegSetValueExW(
@@ -108,7 +118,52 @@ pub fn set(tool: &str, installation: &Installation) -> Result<()> {
     }
     // Registry writes have committed. An unresponsive window cannot undo them.
     broadcast();
+    match Key::open_at(HKEY_LOCAL_MACHINE, SYSTEM_ENVIRONMENT)
+        .and_then(|key| system_environment_warnings(key.as_ref(), &installation.home_env))
+    {
+        Ok(warnings) => {
+            for warning in warnings {
+                eprintln!("{warning}");
+            }
+        }
+        Err(error) => eprintln!(
+            "{} {}",
+            choose(
+                "Warning: could not check system environment variables.",
+                "警告：无法检查系统级环境变量。",
+            ),
+            io_error(&error),
+        ),
+    }
     Ok(())
+}
+
+fn system_environment_warnings(key: Option<&Key>, home_env: &[String]) -> io::Result<Vec<String>> {
+    let Some(key) = key else {
+        return Ok(Vec::new());
+    };
+    let mut duplicates = Vec::new();
+    for name in home_env {
+        if key.defines_environment_variable(name)? {
+            duplicates.push(name.as_str());
+        }
+    }
+    let mut warnings = Vec::new();
+    if !duplicates.is_empty() {
+        let names = duplicates.join(", ");
+        warnings.push(if crate::chinese() {
+            format!("警告：系统级环境也定义了 {names}。新生成的用户环境会采用用户级值。")
+        } else {
+            format!("Warning: the system environment also defines {names}. A newly created user environment uses the user values.")
+        });
+    }
+    if key.defines_environment_variable("Path")? {
+        warnings.push(choose(
+            "Warning: system Path is also defined. Windows searches system Path first, so a program with the same name there can take precedence over the Cart selection.",
+            "警告：系统级 Path 也已定义。Windows 会先搜索系统级 Path，其中的同名程序可能优先于 Cart 选中的版本。",
+        ).to_owned());
+    }
+    Ok(warnings)
 }
 
 pub fn global_installation(tool: &str) -> Result<Option<Installation>> {
@@ -450,16 +505,41 @@ struct Key(Hkey);
 
 impl Key {
     fn open(path: &str) -> io::Result<Option<Self>> {
+        Self::open_at(HKEY_CURRENT_USER, path)
+    }
+
+    fn open_at(root: Hkey, path: &str) -> io::Result<Option<Self>> {
         let path = wide(path);
         let mut key = null_mut();
         let status = unsafe {
-            RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_QUERY_VALUE, &mut key)
+            RegOpenKeyExW(root, path.as_ptr(), 0, KEY_QUERY_VALUE, &mut key)
         };
         if status == ERROR_FILE_NOT_FOUND {
             return Ok(None);
         }
         checked(status)?;
         Ok(Some(Self(key)))
+    }
+
+    fn defines_environment_variable(&self, name: &str) -> io::Result<bool> {
+        let name = wide(name);
+        let mut kind = 0;
+        let mut length = 0;
+        let status = unsafe {
+            RegQueryValueExW(
+                self.0,
+                name.as_ptr(),
+                null_mut(),
+                &mut kind,
+                null_mut(),
+                &mut length,
+            )
+        };
+        if status == ERROR_FILE_NOT_FOUND {
+            return Ok(false);
+        }
+        checked(status)?;
+        Ok(matches!(kind, REG_SZ | REG_EXPAND_SZ))
     }
 
     fn create(path: &str, options: u32) -> io::Result<Self> {
@@ -598,6 +678,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn reports_system_environment_names_case_insensitively_and_explains_path_order() {
+        let system = TestKey::new("system-env");
+        let names = vec!["JAVA_HOME".into(), "JDK_HOME".into()];
+        assert!(
+            system_environment_warnings(Some(&system.1), &names)
+                .unwrap()
+                .is_empty()
+        );
+        for (name, value) in [
+            (
+                "java_home",
+                RegistryValue::new(r"C:\System JDK", REG_SZ).unwrap(),
+            ),
+            (
+                "PATH",
+                RegistryValue::new(r"%SystemRoot%\System32", REG_EXPAND_SZ).unwrap(),
+            ),
+        ] {
+            system.1.write(name, Some(&value)).unwrap();
+        }
+        let warnings = system_environment_warnings(Some(&system.1), &names).unwrap();
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings[0].contains("JAVA_HOME"));
+        assert!(warnings[1].contains("Path"));
+        assert_eq!(
+            system_environment_warnings(Some(&system.1), &[]).unwrap(),
+            warnings[1..],
+        );
+    }
+
+    #[test]
     fn list_global_selections_preserves_paths_and_normalizes_tool_names() {
         let selections = TestKey::new("list-selections");
         assert!(list_key_selections(&selections.1).unwrap().is_empty());

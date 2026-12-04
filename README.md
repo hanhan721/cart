@@ -114,7 +114,7 @@ cart use java@21 -g
 
 `cart unuse -g <tool>` 撤销当前用户对该工具的全局选择，移除它写入的 `home_env` 变量和用户 `Path` 项，并清除全局选择记录。工具的安装不被删除。操作后重新打开终端或 IDE 以加载更新后的环境。
 
-重新打开 Windows Terminal 或 IDE 以加载更新后的环境。已激活 Cart 的 PowerShell 仍会优先应用项目配置。Windows 将系统 `Path` 排在用户 `Path` 前面，系统路径中已有同名程序时可能优先命中它。
+重新打开 Windows Terminal 或 IDE 以加载更新后的环境。已激活 Cart 的 PowerShell 仍会优先应用项目配置。`cart use -g` 保存成功后会检查系统级是否也定义了工具的 `home_env` 变量或 `Path`。如果有同名变量，Cart 会提示新生成的用户环境采用用户值。如果系统级也定义了 `Path`，Cart 会提示系统段排在用户段之前，系统路径中的同名程序可能优先运行。警告不影响已保存的全局选择，系统配置由用户自行处理。
 
 ### 自定义工具
 
