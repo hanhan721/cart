@@ -2,6 +2,7 @@
 name = "cart"
 version = "0.1.0"
 edition = "2024"
+default-run = "cart"
 
 [dependencies]
 serde_json = "1"
@@ -14,5 +15,7 @@ url = "2"
 zip = { version = "6", default-features = false, features = ["deflate"] }
 
 [profile.release]
+# Keep desktop-only Win32 imports out of the console executable and shims.
+lto = "thin"
 strip = "symbols"
 panic = "abort"

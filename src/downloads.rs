@@ -1,4 +1,4 @@
-use self::archive::Destination;
+use self::archive::{Destination, Preparation};
 use self::cache::Catalog;
 use self::http::Client;
 use crate::{Result, choose, install_root, project_version, read_error, read_project, tools};
@@ -19,6 +19,83 @@ mod sources;
 
 const OFFICIAL_LIMIT: u64 = 32 * 1024 * 1024;
 const ARCHIVE_RECORD: &str = ".cart-archive-sha256";
+
+pub(crate) enum Event {
+    Stage(String),
+    Detail(String),
+    Warning(String),
+    Bytes { done: u64, total: Option<u64> },
+}
+
+pub(crate) enum Confirmation {
+    CachedRelease { version: String, minutes: u64 },
+    Replace(PathBuf),
+}
+
+pub(crate) trait Observer: Sync {
+    fn event(&self, event: Event);
+    fn confirm(&self, confirmation: Confirmation) -> Result<bool>;
+}
+
+#[derive(Clone, Copy)]
+struct Reporter<'a> {
+    observer: Option<&'a dyn Observer>,
+    quiet_stdout: bool,
+}
+
+impl<'a> Reporter<'a> {
+    fn cli(quiet_stdout: bool) -> Self {
+        Self {
+            observer: None,
+            quiet_stdout,
+        }
+    }
+
+    fn gui(observer: &'a dyn Observer) -> Self {
+        Self {
+            observer: Some(observer),
+            quiet_stdout: false,
+        }
+    }
+
+    fn stdout(self, text: impl Into<String>) {
+        let text = text.into();
+        if let Some(observer) = self.observer {
+            observer.event(Event::Detail(text));
+        } else if self.quiet_stdout {
+            eprintln!("{text}");
+        } else {
+            println!("{text}");
+        }
+    }
+
+    fn stderr(self, text: impl Into<String>) {
+        let text = text.into();
+        if let Some(observer) = self.observer {
+            observer.event(Event::Detail(text));
+        } else {
+            eprintln!("{text}");
+        }
+    }
+
+    fn stage(self, text: impl Into<String>) {
+        let text = text.into();
+        if let Some(observer) = self.observer {
+            observer.event(Event::Stage(text));
+        } else {
+            eprintln!("{text}");
+        }
+    }
+
+    fn warning(self, text: impl Into<String>) {
+        let text = text.into();
+        if let Some(observer) = self.observer {
+            observer.event(Event::Warning(text));
+        } else {
+            eprintln!("{text}");
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Official {
@@ -175,6 +252,7 @@ struct Releases<'a> {
     client: &'a Client,
     cache: Option<PathBuf>,
     tool: Official,
+    reporter: Reporter<'a>,
 }
 
 impl<'a> Releases<'a> {
@@ -183,7 +261,13 @@ impl<'a> Releases<'a> {
             client,
             cache: root.map(|root| root.join(".cart-downloads").join("releases")),
             tool,
+            reporter: Reporter::cli(false),
         }
+    }
+
+    fn with_reporter(mut self, reporter: Reporter<'a>) -> Self {
+        self.reporter = reporter;
+        self
     }
 
     fn load(&self, key: &str) -> Option<Catalog> {
@@ -255,21 +339,21 @@ impl<'a> Releases<'a> {
                             .iter()
                             .any(|asset| matches_series(asset, parts)) =>
                 {
-                    eprintln!(
+                    self.reporter.warning(format!(
                         "{} ({error})",
                         choose(
                             "Could not refresh the official release list",
                             "无法刷新官方发布列表"
                         )
-                    );
+                    ));
                     let origin = Origin::Fallback(catalog.age_minutes());
                     Ok((catalog, origin))
                 }
                 Some(catalog) if lookup == Lookup::RemoteList => {
-                    eprintln!(
+                    self.reporter.warning(format!(
                         "{} ({error})",
                         choose("Using cached release list", "正在使用缓存的发布列表")
-                    );
+                    ));
                     let origin = Origin::Fallback(catalog.age_minutes());
                     Ok((catalog, origin))
                 }
@@ -423,8 +507,66 @@ pub fn list(target: &str) -> Result<()> {
     let root = std::env::var_os("CART_INSTALL_ROOT")
         .map(|_| install_root())
         .transpose()?;
+    for version in remote_list(
+        root.as_deref(),
+        tool,
+        series,
+        &parts,
+        false,
+        Reporter::cli(false),
+    )? {
+        println!(
+            "{}@{}\t{}\t{}",
+            tool.name(),
+            version.version,
+            version.publisher,
+            version.release
+        );
+    }
+    Ok(())
+}
+
+pub(crate) struct RemoteRelease {
+    pub version: String,
+    pub publisher: &'static str,
+    pub release: String,
+}
+
+pub(crate) fn browse_versions(
+    root: Option<&Path>,
+    name: &str,
+    filter: Option<&str>,
+    exact: bool,
+    observer: &dyn Observer,
+) -> Result<Vec<RemoteRelease>> {
+    let tool = Official::of(name).ok_or_else(usage)?;
+    let filter = filter
+        .map(|version| target(&format!("{name}@{version}")).map(|(_, version)| version))
+        .transpose()?;
+    let parts = filter
+        .as_deref()
+        .and_then(tools::version_parts)
+        .unwrap_or_default();
+    remote_list(
+        root,
+        tool,
+        filter.as_deref(),
+        &parts,
+        exact,
+        Reporter::gui(observer),
+    )
+}
+
+fn remote_list(
+    root: Option<&Path>,
+    tool: Official,
+    filter: Option<&str>,
+    parts: &[u32],
+    exact: bool,
+    reporter: Reporter<'_>,
+) -> Result<Vec<RemoteRelease>> {
     let client = Client::new();
-    let releases = Releases::new(&client, root.as_deref(), tool);
+    let releases = Releases::new(&client, root, tool).with_reporter(reporter);
     let assets = if tool == Official::Java && parts.is_empty() {
         let mut assets = Vec::new();
         let majors = match sources::java_majors(&client) {
@@ -438,13 +580,10 @@ pub fn list(target: &str) -> Result<()> {
                 if majors.is_empty() {
                     return Err(error);
                 }
-                eprintln!(
-                    "{}",
-                    choose(
-                        "Using cached Java release series",
-                        "正在使用缓存的 Java 版本系列"
-                    )
-                );
+                reporter.warning(choose(
+                    "Using cached Java release series",
+                    "正在使用缓存的 Java 版本系列",
+                ));
                 majors
             }
         };
@@ -470,26 +609,28 @@ pub fn list(target: &str) -> Result<()> {
         }
         assets
     } else {
-        releases.catalog(&parts, "", Lookup::RemoteList)?.0.assets
+        releases.catalog(parts, "", Lookup::RemoteList)?.0.assets
     };
-    let mut matching = ordered(assets)
+    let matching: Vec<_> = ordered(assets)
         .into_iter()
         .rev()
-        .filter(|((version, _), _)| version.starts_with(&parts))
-        .peekable();
-    if matching.peek().is_none() {
-        return Err(no_package(tool, series.unwrap_or("")));
+        .filter(|((version, _), asset)| {
+            if exact && let Some(filter) = filter {
+                asset.version == filter
+            } else {
+                version.starts_with(parts)
+            }
+        })
+        .map(|(_, asset)| RemoteRelease {
+            version: asset.version,
+            publisher: tool.publisher(),
+            release: asset.release,
+        })
+        .collect();
+    if matching.is_empty() {
+        return Err(no_package(tool, filter.unwrap_or("")));
     }
-    for (_, asset) in matching {
-        println!(
-            "{}@{}\t{}\t{}",
-            tool.name(),
-            asset.version,
-            tool.publisher(),
-            asset.release
-        );
-    }
-    Ok(())
+    Ok(matching)
 }
 
 fn cached_java_majors(cache: &Path) -> Vec<u32> {
@@ -520,36 +661,62 @@ fn no_package(tool: Official, version: &str) -> Box<dyn std::error::Error> {
     .into()
 }
 
-fn offline_hint(target: &str) {
-    eprintln!(
+fn offline_hint(target: &str, reporter: Reporter<'_>) {
+    if reporter.observer.is_some() {
+        reporter.stderr(format!(
+            "{target} · {}",
+            choose(
+                "If you have a ZIP, enter its full version and choose Import ZIP.",
+                "如已有 ZIP，请输入完整版本号，再选择“导入 ZIP”。",
+            )
+        ));
+        return;
+    }
+    reporter.stderr(format!(
         "{} cart import {target} \"C:\\path\\package.zip\"",
         choose(
             "For a ZIP you already have, use the full tool version with",
             "已有 ZIP 时可离线导入，请将版本填写为完整版本号后运行"
         )
-    );
+    ));
 }
 
-fn print_download(tool: Official, asset: &Asset, reinstall: bool) {
+fn print_download(tool: Official, asset: &Asset, reinstall: bool, reporter: Reporter<'_>) {
     let target = format!("{}@{}", tool.name(), asset.version);
-    eprintln!("{} {} ({})", tool.publisher(), asset.version, asset.release);
-    eprintln!("{} {}", choose("Download URL", "下载链接"), asset.url);
-    eprintln!(
+    reporter.stderr(format!(
+        "{} {} ({})",
+        tool.publisher(),
+        asset.version,
+        asset.release
+    ));
+    reporter.stderr(format!(
+        "{} {}",
+        choose("Download URL", "下载链接"),
+        asset.url
+    ));
+    reporter.stderr(format!(
         "{} {}",
         choose("Official SHA-256", "官方 SHA-256"),
         asset.sha256()
-    );
-    eprintln!(
+    ));
+    if reporter.observer.is_some() {
+        reporter.stderr(choose(
+            "Choose Install again to resume. To use a manually downloaded ZIP, choose Import ZIP and supply the official SHA-256.",
+            "再次选择“安装”可续传。如手动下载 ZIP，请选择“导入 ZIP”并填入官方 SHA-256。",
+        ));
+        return;
+    }
+    reporter.stderr(format!(
         "{} {}",
         choose("To resume, run", "续传命令"),
         retry_command(tool, &asset.version, reinstall)
-    );
+    ));
     let reinstall = if reinstall { " --reinstall" } else { "" };
-    eprintln!(
+    reporter.stderr(format!(
         "{} cart import {target} \"C:\\path\\package.zip\" --sha256 {}{reinstall}",
         choose("For a manually downloaded ZIP, run", "手动下载后导入"),
         asset.sha256()
-    );
+    ));
 }
 
 fn retry_command(tool: Official, version: &str, reinstall: bool) -> String {
@@ -559,7 +726,23 @@ fn retry_command(tool: Official, version: &str, reinstall: bool) -> String {
 }
 
 pub fn install_project() -> Result<()> {
-    let path = env::current_dir()?.join("cart.toml");
+    install_project_at(&env::current_dir()?, install_root, Reporter::cli(false))
+}
+
+pub(crate) fn complete_project(
+    root: &Path,
+    directory: &Path,
+    observer: &dyn Observer,
+) -> Result<()> {
+    install_project_at(directory, || Ok(root.to_owned()), Reporter::gui(observer))
+}
+
+fn install_project_at(
+    directory: &Path,
+    root: impl FnOnce() -> Result<PathBuf>,
+    reporter: Reporter<'_>,
+) -> Result<()> {
+    let path = directory.join("cart.toml");
     let project = read_project(&path).map_err(|error| match error.downcast::<io::Error>() {
         Ok(error) if error.kind() == io::ErrorKind::NotFound => choose(
             "No cart.toml in the current directory. Run from the project directory or specify a tool and version.",
@@ -570,25 +753,28 @@ pub fn install_project() -> Result<()> {
         Err(error) => error,
     })?;
     if project.is_empty() {
-        println!(
-            "{}",
-            choose("No tools configured in cart.toml.", "cart.toml 中没有配置工具。")
-        );
+        reporter.stdout(choose(
+            "No tools configured in cart.toml.",
+            "cart.toml 中没有配置工具。",
+        ));
         return Ok(());
     }
 
-    let root = install_root()?;
+    let root = root()?;
     let installed = tools::discover(&root)?;
     let client = Client::new();
     for (tool, version) in project {
         let version = project_version(&tool, version.as_deref(), &path)?;
-        if let Some(local) = installed.get(&tool).and_then(|versions| versions.get(version)) {
+        if let Some(local) = installed
+            .get(&tool)
+            .and_then(|versions| versions.get(version))
+        {
             local.check_exe()?;
-            println!(
+            reporter.stdout(format!(
                 "{} {tool}@{version}\t{}",
                 choose("Using local installation", "使用本地已安装版本"),
                 local.home.display()
-            );
+            ));
             continue;
         }
 
@@ -599,13 +785,18 @@ pub fn install_project() -> Result<()> {
                 format!("{tool}@{version} is missing. Install this custom tool manually first.")
             }
         })?;
-        println!(
+        let progress = format!(
             "{} {tool}@{version}",
             choose("Installing missing version", "正在安装缺失版本")
         );
-        let releases = Releases::new(&client, Some(&root), official);
+        if reporter.observer.is_some() {
+            reporter.stage(progress);
+        } else {
+            reporter.stdout(progress);
+        }
+        let releases = Releases::new(&client, Some(&root), official).with_reporter(reporter);
         let selected = install_selection(&releases, version, Lookup::Exact)?;
-        install_selected(&root, &releases, selected.asset, false, false)?;
+        install_selected(&root, &releases, selected.asset, false)?;
     }
     Ok(())
 }
@@ -625,27 +816,80 @@ pub fn install(raw: &str, options: &[&str]) -> Result<()> {
         _ => return Err(usage().into()),
     }
     let root = install_root()?;
+    install_at(
+        &root,
+        tool,
+        &version,
+        exact,
+        reinstall,
+        Reporter::cli(false),
+    )
+    .map(|_| ())
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum InstallOutcome {
+    Installed,
+    Existing,
+    Cancelled,
+}
+
+pub(crate) fn install_version(
+    root: &Path,
+    request: &str,
+    exact: bool,
+    reinstall: bool,
+    observer: &dyn Observer,
+) -> Result<(String, InstallOutcome)> {
+    let (tool, version) = target(request)?;
+    install_at(
+        root,
+        tool,
+        &version,
+        exact || !is_series(&version),
+        reinstall,
+        Reporter::gui(observer),
+    )
+}
+
+fn install_at(
+    root: &Path,
+    tool: Official,
+    version: &str,
+    exact: bool,
+    reinstall: bool,
+    reporter: Reporter<'_>,
+) -> Result<(String, InstallOutcome)> {
     let client = Client::new();
-    let releases = Releases::new(&client, Some(&root), tool);
+    let releases = Releases::new(&client, Some(root), tool).with_reporter(reporter);
     let lookup = if exact { Lookup::Exact } else { Lookup::Latest };
-    let selected = install_selection(&releases, &version, lookup)?;
+    let selected = install_selection(&releases, version, lookup)?;
     if let Origin::Fallback(age) = selected.origin {
-        let cached = cached_version(tool.name(), &selected.asset, age);
-        if !interactive() {
-            return Err(format!("{} {cached}", choose(
+        if let Some(observer) = reporter.observer {
+            if !observer.confirm(Confirmation::CachedRelease {
+                version: format!("{}@{}", tool.name(), selected.asset.version),
+                minutes: age,
+            })? {
+                return Ok((selected.asset.version, InstallOutcome::Cancelled));
+            }
+        } else {
+            let cached = cached_version(tool.name(), &selected.asset, age);
+            if !interactive() {
+                return Err(format!("{} {cached}", choose(
                 "Using a cached release after an online lookup failure requires confirmation in an interactive terminal.",
                 "在线查询失败，使用缓存版本需要在交互终端确认。",
             )).into());
-        }
-        let prompt = format!(
-            "{cached} {}",
-            choose("Install this version?", "是否安装这个版本？")
-        );
-        if !confirm(&prompt)? {
-            return Err(choose("Installation cancelled.", "已取消安装。").into());
+            }
+            let prompt = format!(
+                "{cached} {}",
+                choose("Install this version?", "是否安装这个版本？")
+            );
+            if !confirm(&prompt)? {
+                return Err(choose("Installation cancelled.", "已取消安装。").into());
+            }
         }
     }
-    install_selected(&root, &releases, selected.asset, reinstall, false).map(|_| ())
+    install_selected(root, &releases, selected.asset, reinstall)
 }
 
 pub fn offer_install(root: &Path, tool: &str, version: &str) -> Result<String> {
@@ -655,7 +899,7 @@ pub fn offer_install(root: &Path, tool: &str, version: &str) -> Result<String> {
         return Err(missing().into());
     }
     let client = Client::new();
-    let releases = Releases::new(&client, Some(root), official);
+    let releases = Releases::new(&client, Some(root), official).with_reporter(Reporter::cli(true));
     let lookup = if is_series(version) {
         Lookup::CachedLatest
     } else {
@@ -673,7 +917,7 @@ pub fn offer_install(root: &Path, tool: &str, version: &str) -> Result<String> {
     if !confirm(&prompt)? {
         return Err(choose("Installation cancelled.", "已取消安装。").into());
     }
-    install_selected(root, &releases, selected.asset, false, true)
+    install_selected(root, &releases, selected.asset, false).map(|(version, _)| version)
 }
 
 fn cached_version(tool: &str, asset: &Asset, minutes: u64) -> String {
@@ -690,7 +934,7 @@ fn install_selection(releases: &Releases<'_>, version: &str, lookup: Lookup) -> 
     releases
         .select(version, lookup)
         .and_then(|selection| selection.ok_or_else(|| no_package(tool, version)))
-        .inspect_err(|_| offline_hint(&format!("{}@{version}", tool.name())))
+        .inspect_err(|_| offline_hint(&format!("{}@{version}", tool.name()), releases.reporter))
 }
 
 fn install_selected(
@@ -698,75 +942,83 @@ fn install_selected(
     releases: &Releases<'_>,
     mut asset: Asset,
     reinstall: bool,
-    quiet_stdout: bool,
-) -> Result<String> {
+) -> Result<(String, InstallOutcome)> {
     let tool = releases.tool;
-    let Some(destination) =
-        Destination::prepare(root, tool.name(), &asset.version, reinstall, quiet_stdout)?
-    else {
-        return Ok(asset.version);
-    };
+    let reporter = releases.reporter;
+    let destination =
+        match Destination::prepare(root, tool.name(), &asset.version, reinstall, reporter)? {
+            Preparation::Ready(destination) => destination,
+            Preparation::Existing => return Ok((asset.version, InstallOutcome::Existing)),
+            Preparation::Cancelled => return Ok((asset.version, InstallOutcome::Cancelled)),
+        };
     let download_dir = root.join(".cart-downloads");
     releases
         .resolve_checksum(&mut asset, false)
         .inspect_err(|_| {
-            offline_hint(&format!("{}@{}", tool.name(), asset.version));
+            offline_hint(&format!("{}@{}", tool.name(), asset.version), reporter);
         })?;
-    print_download(tool, &asset, reinstall);
-    let fetched = match download::fetch(releases.client, &download_dir, tool.name(), &asset) {
+    print_download(tool, &asset, reinstall, reporter);
+    let fetched = match download::fetch_with(
+        releases.client,
+        &download_dir,
+        tool.name(),
+        &asset,
+        reporter,
+    ) {
         Err(error) if download::stale_asset(error.as_ref()) => {
-            eprintln!(
-                "{}",
-                choose(
-                    "Refreshing official release information…",
-                    "正在重新获取官方发布信息…"
-                )
-            );
+            reporter.stage(choose(
+                "Refreshing official release information…",
+                "正在重新获取官方发布信息…",
+            ));
             asset = install_selection(releases, &asset.version, Lookup::Refresh)?.asset;
             releases.resolve_checksum(&mut asset, true)?;
-            print_download(tool, &asset, reinstall);
-            download::fetch(releases.client, &download_dir, tool.name(), &asset)
+            print_download(tool, &asset, reinstall, reporter);
+            download::fetch_with(
+                releases.client,
+                &download_dir,
+                tool.name(),
+                &asset,
+                reporter,
+            )
         }
         result => result,
     }?;
     destination
-        .finish(fetched.file, asset.sha256(), true)
+        .finish(fetched.file, asset.sha256(), true, reporter)
         .inspect_err(|_| {
-            eprintln!(
+            reporter.stderr(format!(
                 "{} {}",
                 choose("Verified ZIP retained at", "已保留通过校验的 ZIP"),
                 fetched.path.display()
-            );
-            eprintln!(
-                "{} {}",
-                choose("To retry, run", "重试命令"),
-                retry_command(tool, &asset.version, reinstall)
-            );
+            ));
+            if reporter.observer.is_some() {
+                reporter.stderr(choose(
+                    "Close programs using the existing version and choose Install again to retry.",
+                    "请关闭使用现有版本的程序，再选择“安装”重试。",
+                ));
+            } else {
+                reporter.stderr(format!(
+                    "{} {}",
+                    choose("To retry, run", "重试命令"),
+                    retry_command(tool, &asset.version, reinstall)
+                ));
+            }
         })?;
     if let Err(error) = fs::remove_file(&fetched.path) {
-        eprintln!(
+        reporter.warning(format!(
             "{} ({error})",
             choose("Could not remove the download cache", "无法清理下载缓存")
-        );
+        ));
     }
-    Ok(asset.version)
+    Ok((asset.version, InstallOutcome::Installed))
 }
 
 pub fn import(args: &[OsString]) -> Result<()> {
-    let usage = || {
-        choose(
-            "Usage: cart import <tool>@<full.version> <ZIP path> [--sha256 <digest>] [--reinstall], for example java@21.0.2",
-            "用法：cart import 工具@完整数字版本 ZIP路径 [--sha256 摘要] [--reinstall]，例如 java@21.0.2",
-        )
-    };
+    let usage = import_usage;
     let [request, archive, rest @ ..] = args else {
         return Err(usage().into());
     };
-    let (tool, version) = tools::request(request.to_str().ok_or_else(usage)?)?;
-    let parts = tools::version_parts(version).expect("validated version");
-    if Official::of(&tool).is_none() || parts.len() < 2 {
-        return Err(usage().into());
-    }
+    let (tool, version) = import_target(request.to_str().ok_or_else(usage)?)?;
     let mut expected = None;
     let mut reinstall = false;
     let mut options = rest;
@@ -782,35 +1034,132 @@ pub fn import(args: &[OsString]) -> Result<()> {
                     digest
                         .to_str()
                         .filter(|s| valid_sha256(s))
-                        .ok_or_else(usage)?
-                        .to_ascii_lowercase(),
+                        .ok_or_else(usage)?,
                 );
                 tail
             }
             _ => return Err(usage().into()),
         };
     }
-    let root = install_root()?;
-    let Some(destination) = Destination::prepare(&root, &tool, version, reinstall, false)? else {
-        return Ok(());
+    import_at(
+        &install_root()?,
+        &tool,
+        version,
+        Path::new(archive),
+        expected,
+        reinstall,
+        Reporter::cli(false),
+    )
+    .map(|_| ())
+}
+
+fn import_usage() -> &'static str {
+    choose(
+        "Usage: cart import <tool>@<full.version> <ZIP path> [--sha256 <digest>] [--reinstall], for example java@21.0.2",
+        "用法：cart import 工具@完整数字版本 ZIP路径 [--sha256 摘要] [--reinstall]，例如 java@21.0.2",
+    )
+}
+
+fn import_target(request: &str) -> Result<(String, &str)> {
+    let (tool, version) = tools::request(request)?;
+    let parts = tools::version_parts(version).expect("validated version");
+    if Official::of(&tool).is_none() || parts.len() < 2 {
+        return Err(import_usage().into());
+    }
+    Ok((tool, version))
+}
+
+pub(crate) fn import_zip(
+    root: &Path,
+    request: &str,
+    archive: &Path,
+    expected: Option<&str>,
+    reinstall: bool,
+    observer: &dyn Observer,
+) -> Result<InstallOutcome> {
+    let (tool, version) = import_target(request)?;
+    if expected.is_some_and(|digest| !valid_sha256(digest)) {
+        return Err(choose(
+            "Enter a 64-digit hexadecimal SHA-256 value or leave it blank.",
+            "请输入 64 位十六进制 SHA-256 值，或留空。",
+        )
+        .into());
+    }
+    import_at(
+        root,
+        &tool,
+        version,
+        archive,
+        expected,
+        reinstall,
+        Reporter::gui(observer),
+    )
+}
+
+fn import_at(
+    root: &Path,
+    tool: &str,
+    version: &str,
+    archive: &Path,
+    expected: Option<&str>,
+    reinstall: bool,
+    reporter: Reporter<'_>,
+) -> Result<InstallOutcome> {
+    let destination = match Destination::prepare(root, tool, version, reinstall, reporter)? {
+        Preparation::Ready(destination) => destination,
+        Preparation::Existing => return Ok(InstallOutcome::Existing),
+        Preparation::Cancelled => return Ok(InstallOutcome::Cancelled),
     };
-    let (_, digest, file) = download::open_and_hash(Path::new(archive))?;
-    if expected.is_some_and(|expected| expected != digest) {
+    if reporter.observer.is_some() {
+        reporter.stage(choose(
+            "Reading ZIP and calculating SHA-256…",
+            "正在读取 ZIP 并计算 SHA-256…",
+        ));
+    }
+    let (_, digest, file) = download::open_and_hash(archive)?;
+    if expected.is_some_and(|expected| !expected.eq_ignore_ascii_case(&digest)) {
         return Err(choose(
             "Imported ZIP does not match the supplied SHA-256",
             "导入的 ZIP 与指定的 SHA-256 不匹配",
         )
         .into());
     }
-    destination.finish(file, &digest, false)?;
-    eprintln!(
-        "{} cart doctor {tool}@{version}",
-        choose("To inspect the imported tool, run", "导入后可运行")
-    );
-    Ok(())
+    destination.finish(file, &digest, false, reporter)?;
+    if reporter.observer.is_some() {
+        reporter.stderr(choose(
+            "Select the installed version and choose Diagnose to check it.",
+            "请选择已安装版本并点击“诊断”进行检查。",
+        ));
+    } else {
+        reporter.stderr(format!(
+            "{} cart doctor {tool}@{version}",
+            choose("To inspect the imported tool, run", "导入后可运行")
+        ));
+    }
+    Ok(InstallOutcome::Installed)
 }
 
 pub fn report_archive(root: &Path, tool: &str, version: &str, home: &Path) {
+    report_archive_with(root, tool, version, home, Reporter::cli(false));
+}
+
+pub(crate) fn diagnose_archive(
+    root: &Path,
+    tool: &str,
+    version: &str,
+    home: &Path,
+    observer: &dyn Observer,
+) {
+    report_archive_with(root, tool, version, home, Reporter::gui(observer));
+}
+
+fn report_archive_with(
+    root: &Path,
+    tool: &str,
+    version: &str,
+    home: &Path,
+    reporter: Reporter<'_>,
+) {
     let Some(official) = Official::of(tool) else {
         return;
     };
@@ -824,60 +1173,54 @@ pub fn report_archive(root: &Path, tool: &str, version: &str, home: &Path) {
             digest.trim_end_matches('\n').to_ascii_lowercase()
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            eprintln!(
-                "{}",
-                choose(
-                    "Archive SHA-256 not verified: no original ZIP record",
-                    "原包 SHA-256 未核验：没有原包记录"
-                )
-            );
+            reporter.stderr(choose(
+                "Archive SHA-256 not verified: no original ZIP record",
+                "原包 SHA-256 未核验：没有原包记录",
+            ));
             return;
         }
         _ => {
-            eprintln!(
-                "{}",
-                choose(
-                    "Warning: archive SHA-256 not verified: invalid original ZIP record",
-                    "警告：原包 SHA-256 未核验，原包记录无效"
-                )
-            );
+            reporter.warning(choose(
+                "Warning: archive SHA-256 not verified: invalid original ZIP record",
+                "警告：原包 SHA-256 未核验，原包记录无效",
+            ));
             return;
         }
     };
     let client = Client::new();
-    match Releases::new(&client, Some(root), official).archive_matches(version, &digest) {
-        Ok(Some(true)) => println!(
+    match Releases::new(&client, Some(root), official).with_reporter(reporter).archive_matches(version, &digest) {
+        Ok(Some(true)) => reporter.stdout(format!(
             "{} ({})",
             choose(
                 "Original ZIP matches the official SHA-256",
                 "原包匹配官方 SHA-256"
             ),
             official.publisher()
-        ),
-        Ok(Some(false)) => eprintln!(
+        )),
+        Ok(Some(false)) => reporter.warning(format!(
             "{} {} (Windows x64)",
             choose(
                 "Warning: original ZIP SHA-256 did not match the official release from",
                 "警告：原包 SHA-256 未匹配该版本的官方发行包"
             ),
             official.publisher()
-        ),
-        Ok(None) => eprintln!(
+        )),
+        Ok(None) => reporter.warning(format!(
             "{} {} (Windows x64)",
             choose(
                 "Warning: archive SHA-256 not verified: no official ZIP checksum for this version from",
                 "警告：原包 SHA-256 未核验，未找到该版本的官方 ZIP 校验值"
             ),
             official.publisher()
-        ),
-        Err(error) => eprintln!(
+        )),
+        Err(error) => reporter.warning(format!(
             "{} {} ({error})",
             choose(
                 "Warning: archive SHA-256 not verified: could not query",
                 "警告：原包 SHA-256 未核验，无法查询"
             ),
             official.publisher()
-        ),
+        )),
     }
 }
 

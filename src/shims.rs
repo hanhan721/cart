@@ -69,11 +69,15 @@ pub fn tool_for(executable: &Path) -> Result<Option<String>> {
 
 pub fn refresh() -> Result<()> {
     let executable = env::current_exe()?;
-    let application = executable.parent().expect("executable has a parent");
     let root = install_root()?;
-    tools::check_root(&root)?;
+    refresh_at(&executable, &root)
+}
+
+pub(crate) fn refresh_at(executable: &Path, root: &Path) -> Result<()> {
+    let application = executable.parent().expect("executable has a parent");
+    tools::check_root(root)?;
     let mut desired = BTreeMap::<String, String>::new();
-    for (tool, rule) in tools::rules(&root)? {
+    for (tool, rule) in tools::rules(root)? {
         if BUILT_INS.iter().any(|(_, name)| *name == tool) {
             continue;
         }
@@ -82,6 +86,7 @@ pub fn refresh() -> Result<()> {
             .file_name()
             .and_then(OsStr::to_str)
             .filter(|name| valid_name(name))
+            .filter(|name| !same_name(name, "cart-gui.exe"))
             .filter(|name| !same_name(name, &executable.file_name().unwrap().to_string_lossy()))
             .ok_or_else(|| invalid_name(&tool, &rule.exe))?;
         if let Some((_, other)) = desired.iter().find(|(file, _)| same_name(file, name)) {
@@ -115,7 +120,7 @@ pub fn refresh() -> Result<()> {
     }
 
     if !pending.is_empty() {
-        let image = fs::read(&executable)?;
+        let image = fs::read(executable)?;
         let hash = sha256(&image)?;
         for (name, tool, previous) in &pending {
             publish(&path, &mut manifest, name, tool, *previous, &image, hash)?;

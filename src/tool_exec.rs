@@ -168,7 +168,7 @@ fn hint_argument(arg: &str) -> String {
     }
 }
 
-fn configured_installation<'a>(
+pub(crate) fn configured_installation<'a>(
     installed: &'a tools::Inventory,
     tool: &str,
     version: &str,
@@ -197,52 +197,58 @@ fn run_child(
         .map_or(program, |install| install.exe.as_os_str());
     let mut command = Command::new(program);
     command.args(args);
-    if !active.is_empty() {
-        let mut paths: Vec<&Path> = Vec::new();
-        let mut variables = BTreeMap::new();
-        for install in active {
-            let bin = install
-                .exe
-                .parent()
-                .expect("absolute executable path has a parent");
-            if !paths
-                .iter()
-                .any(|path| path.as_os_str().eq_ignore_ascii_case(bin.as_os_str()))
-            {
-                paths.push(bin);
-            }
-            for name in &install.home_env {
-                variables
-                    .entry(name.to_uppercase())
-                    .or_insert((&name[..], &install.home));
-            }
-        }
-        let inherited_path = env::var_os("PATH");
-        let entries = paths
-            .into_iter()
-            .map(Path::to_path_buf)
-            .chain(inherited_path.iter().flat_map(env::split_paths));
-        command.envs(variables.into_values()).env(
-            "PATH",
-            env::join_paths(entries).map_err(|error| {
-                if chinese() {
-                    "无法构造子进程的 PATH。请检查工具路径和当前 PATH。".to_owned()
-                } else {
-                    error.to_string()
-                }
-            })?,
-        );
-    }
+    let inherited_path = env::var_os("PATH");
+    command.envs(environment(active, inherited_path.as_deref())?.into_values());
     if let Some(chain) = shim_chain {
         command.env(SHIM_CHAIN, chain);
     }
-    let status = command.status().map_err(|error| {
-        let program = Path::new(program).display();
+    let status = command.status().map_err(|error| launch_error(program, &error))?;
+    Ok(status.code().unwrap_or(1))
+}
+
+pub(crate) fn environment(
+    active: &[&Installation],
+    inherited_path: Option<&OsStr>,
+) -> Result<BTreeMap<String, (String, OsString)>> {
+    let mut variables = BTreeMap::new();
+    if active.is_empty() {
+        return Ok(variables);
+    }
+    let mut paths: Vec<&Path> = Vec::new();
+    for install in active {
+        let bin = install.exe.parent().expect("absolute executable path has a parent");
+        if !paths
+            .iter()
+            .any(|path| path.as_os_str().eq_ignore_ascii_case(bin.as_os_str()))
+        {
+            paths.push(bin);
+        }
+        for name in &install.home_env {
+            variables.entry(name.to_uppercase()).or_insert_with(|| {
+                (name.clone(), install.home.as_os_str().to_owned())
+            });
+        }
+    }
+    let entries = paths
+        .into_iter()
+        .map(Path::to_path_buf)
+        .chain(inherited_path.into_iter().flat_map(env::split_paths));
+    let path = env::join_paths(entries).map_err(|error| {
         if chinese() {
-            format!("无法启动“{program}”。{}。", io_error(&error))
+            "无法构造子进程的 PATH。请检查工具路径和当前 PATH。".to_owned()
         } else {
-            format!("Could not start {program}: {error}")
+            error.to_string()
         }
     })?;
-    Ok(status.code().unwrap_or(1))
+    variables.insert("PATH".into(), ("PATH".into(), path));
+    Ok(variables)
+}
+
+pub(crate) fn launch_error(program: &OsStr, error: &std::io::Error) -> String {
+    let program = Path::new(program).display();
+    if chinese() {
+        format!("无法启动“{program}”。{}。", io_error(error))
+    } else {
+        format!("Could not start {program}: {error}")
+    }
 }

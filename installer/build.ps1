@@ -33,8 +33,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not locate the Rust toolchain pinned in rust-toolchain.toml.' }
     $linker = Join-Path $sysroot "lib/rustlib/$target/bin/self-contained/x86_64-w64-mingw32-gcc.exe"
     $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = $linker
-    & cargo build --locked --release --target $target --target-dir $build
-    if ($LASTEXITCODE -ne 0) { throw 'Building cart.exe failed.' }
+    & cargo build --locked --release --bins --target $target --target-dir $build
+    if ($LASTEXITCODE -ne 0) { throw 'Building Cart executables failed.' }
 
     & rustc --edition=2024 --target $target -C "linker=$linker" -C opt-level=s -C strip=symbols `
         (Join-Path $PSScriptRoot 'helper.rs') -o $helper
@@ -44,7 +44,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Reading the cart version failed.' }
     $version = ($metadata | ConvertFrom-Json).packages.Where({ $_.name -eq 'cart' })[0].version
     $cart = Join-Path $build "$target/release/cart.exe"
-    & $Iscc "/DCartVersion=$version" "/DCartExe=$cart" "/DSetupHelper=$helper" "/O$output" (Join-Path $PSScriptRoot 'cart.iss')
+    $gui = Join-Path $build "$target/release/cart-gui.exe"
+    & $Iscc "/DCartVersion=$version" "/DCartExe=$cart" "/DCartGuiExe=$gui" "/DSetupHelper=$helper" "/O$output" (Join-Path $PSScriptRoot 'cart.iss')
     if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed to build the installer.' }
     Get-Item -LiteralPath (Join-Path $output "cart-$version-windows-x64-setup.exe")
 } finally {

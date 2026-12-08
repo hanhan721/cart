@@ -4,7 +4,7 @@ cart 在 Windows 的 PowerShell 7.2+ 会话内，按当前项目的配置切换�
 
 ## 安装
 
-运行 `cart-<版本>-windows-x64-setup.exe`，选择程序目录和工具目录。两者默认分别为 `%LOCALAPPDATA%\Programs\cart` 和 `%LOCALAPPDATA%\cart\data`。安装器会将程序目录加入当前用户的 `Path`，并把工具目录设为 `CART_INSTALL_ROOT`。安装后关闭并重新打开 Windows Terminal 或 IDE，再运行 `cart list`。
+运行 `cart-<版本>-windows-x64-setup.exe`，选择程序目录和工具目录。两者默认分别为 `%LOCALAPPDATA%\Programs\cart` 和 `%LOCALAPPDATA%\cart\data`。安装器会将程序目录加入当前用户的 `Path`，并把工具目录设为 `CART_INSTALL_ROOT`。从开始菜单打开 **Cart**，或双击程序目录中的 `cart-gui.exe`。继续使用 CLI 时，请重新打开终端或 IDE，使它获得新的用户环境。
 
 首次交互安装默认选中「将工具目录加入 Windows Defender 排除项」。这可以加快该目录中工具的首次启动和文件访问，应用时需要管理员授权。静默安装跳过此操作。
 
@@ -19,6 +19,16 @@ cart 在 Windows 的 PowerShell 7.2+ 会话内，按当前项目的配置切换�
 在安装向导中选择简体中文后，Cart 命令、工具启动器和 PowerShell 集成会使用中文提示。选择 English 后使用英文。安装器会在覆盖文件前自动停止当前登录会话中属于该安装的旧后台，包括早期版本手动启动的后台。
 
 从 Windows 的「已安装的应用」或程序目录中的 `unins000.exe` 启动卸载。卸载时可以分别选择移除安装器添加的用户 `PATH` 项、恢复安装前的 `CART_INSTALL_ROOT`，以及删除安装时用 `/LOG` 生成并记录的临时日志。可用选项默认勾选，静默卸载采用相同默认值。用 `/LOG=路径` 保存的诊断日志、JDK 和项目配置会保留。cart 守护进程的缓存存放在内存中。
+
+## 桌面程序
+
+**本机工具**是默认首页，显示本机安装、账户全局版本和可用状态。单击选中工具，点击行尾「详情」、双击或按 Enter 打开详情。详情页可查询或安装官方版本、用 ZIP 离线导入、重新安装、诊断或更改全局选择。重新打开终端和 IDE 后加载新的全局选择。脚本输出和后台项目引用明细可通过 CLI 的 `cart list --plain` 和 `cart list -g` 查看。
+
+**项目**页打开一个目录，显示各工具的生效版本和来源。保存和撤销只修改当前目录的 `cart.toml`。「补齐当前目录」只安装该文件列出的精确版本。继承自父目录的缺失版本可从工具详情安装。
+
+**设置**页管理 PowerShell 自动切换和后台加速，并提供工具规则、安装信息和操作日志。自动切换在新开的 PowerShell 终端中生效。关闭后台加速会立即停止当前登录会话中此安装的后台。设置会供重装沿用。编辑 `tools.toml` 后可刷新工具启动器。安装升级和卸载前请关闭 Cart 桌面窗口。
+
+桌面程序使用系统 Win32 控件和文件对话框，支持 Windows 10 1703 及更新版本与 Windows 11 的 x64 环境，无需额外的桌面运行时。PowerShell 自动切换需要 PowerShell 7.2 或更新版本。
 
 ## 使用
 

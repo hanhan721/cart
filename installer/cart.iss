@@ -15,7 +15,7 @@ ShowLanguageDialog=yes
 LanguageDetectionMethod=none
 UsePreviousLanguage=no
 OutputBaseFilename=cart-{#CartVersion}-windows-x64-setup
-UninstallDisplayIcon={app}\cart.exe
+UninstallDisplayIcon={app}\cart-gui.exe
 
 [Languages]
 Name: chinesesimplified; MessagesFile: "ChineseSimplified.isl"
@@ -96,8 +96,8 @@ chinesesimplified.UnsupportedToolDirectory=CART_INSTALL_ROOT 使用了不受支�
 english.UnsupportedToolDirectory=CART_INSTALL_ROOT has an unsupported registry type.
 chinesesimplified.CannotSetToolDirectory=无法为当前用户设置 CART_INSTALL_ROOT。
 english.CannotSetToolDirectory=Cannot set CART_INSTALL_ROOT for the current user.
-chinesesimplified.FinishNote=工具目录：%1%n重新打开终端，运行 cart list 查看可用版本。
-english.FinishNote=Tool directory: %1%nReopen your terminal and run cart list to see available versions.
+chinesesimplified.FinishNote=工具目录：%1%n从开始菜单打开 Cart，即可管理项目和工具版本。
+english.FinishNote=Tool directory: %1%nOpen Cart from Start to manage projects and tool versions.
 chinesesimplified.FinishPowerShellMissing=安装或升级 PowerShell 后，重新运行安装程序以启用自动切换。
 english.FinishPowerShellMissing=After installing or upgrading PowerShell, run Setup again to enable automatic switching.
 chinesesimplified.FinishPowerShellShortcut=从开始菜单打开 Cart PowerShell，即可使用自动切换。
@@ -130,6 +130,10 @@ chinesesimplified.DaemonStopTimeout=等待此安装的 Cart 后台进程退出�
 english.DaemonStopTimeout=Timed out waiting for this installation's Cart background process. Close it, then try again.
 chinesesimplified.CartExecutableInUse=Cart 正在运行，无法更新以下文件：%n%1%n%n请在任务管理器中手动结束占用该文件的 cart.exe 进程。若进程由 Codex 或 OpenCode 启动，也可以先关闭对应的 MCP 服务或客户端。
 english.CartExecutableInUse=Cart is running and Setup cannot update this file:%n%1%n%nManually end the cart.exe process using this file in Task Manager. If Codex or OpenCode launched it, you can also close the corresponding MCP server or client.
+chinesesimplified.CartGuiInUse=Cart 桌面窗口仍在运行，无法更新或删除以下文件：%n%1%n%n请关闭此安装的 Cart 窗口后重试。
+english.CartGuiInUse=The Cart desktop application is running and Setup cannot update or remove this file:%n%1%n%nClose the Cart window for this installation and try again.
+chinesesimplified.CartGuiConflict=程序目录中已有其他来源的文件：%n%1%n%n请先移走此文件。如果它是自定义工具启动器，请在旧版 Cart 中调整 tools.toml 并刷新启动器。
+english.CartGuiConflict=The program directory already contains an unrelated file:%n%1%n%nMove it before continuing. If it is a custom tool shim, adjust tools.toml and refresh the shims with the previous Cart version.
 chinesesimplified.RetryInstallation=处理完成后，点击“重试”继续安装。
 english.RetryInstallation=When ready, click Retry to continue.
 chinesesimplified.PowerShellProbeLog=PowerShell 检测结果：%1 %2 %3
@@ -143,6 +147,7 @@ english.TempLogRecordFailed=Could not record the temporary setup log for uninsta
 Source: "{#SetupHelper}"; Flags: dontcopy
 Source: "{#CartExe}"; DestName: "cart-daemon-stop.exe"; Flags: dontcopy
 Source: "{#CartExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#CartGuiExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#CartExe}"; DestDir: "{app}"; DestName: "java.exe"; Flags: ignoreversion
 Source: "{#CartExe}"; DestDir: "{app}"; DestName: "go.exe"; Flags: ignoreversion
 Source: "{#CartExe}"; DestDir: "{app}"; DestName: "python.exe"; Flags: ignoreversion
@@ -151,6 +156,7 @@ Source: "{#SetupHelper}"; DestDir: "{app}\setup"; Flags: ignoreversion
 Source: "cart-cmd-notice.cmd"; DestDir: "{app}\setup"; Flags: ignoreversion
 
 [Icons]
+Name: "{userprograms}\cart\Cart"; Filename: "{app}\cart-gui.exe"; WorkingDir: "{%USERPROFILE}"
 Name: "{userprograms}\cart\Cart PowerShell"; Filename: "{code:PowerShellExecutable}"; Parameters: "-NoLogo -NoProfile -NoExit -Command ""{code:ActivationCode}"""; WorkingDir: "{%USERPROFILE}"; Check: WantShortcut
 
 [Registry]
@@ -185,6 +191,8 @@ const
   OpenExisting = 3;
   ErrorSharingViolation = 32;
   ErrorUserMappedFile = 1224;
+  FileAttributeReparsePoint = $0400;
+  InvalidFileAttributes = $FFFFFFFF;
 
 var
   DataPage: TInputDirWizardPage;
@@ -259,6 +267,9 @@ function CreateFileW(Filename: String; Access, ShareMode: LongWord; Security: TH
 
 function CloseHandle(Handle: THandle): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
+
+function GetFileAttributesW(Filename: String): LongWord;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
 
 function UserStringType(const SubKey, Name: String): LongWord;
 var
@@ -1004,15 +1015,14 @@ begin
   end;
 end;
 
-function CanInstallShim(const Filename, Tool: String): Boolean;
+function CanInstallOwnedFile(const Filename, HashValue: String): Boolean;
 var
   InstalledHash: String;
 begin
   Result := not FileExists(Filename) and not DirExists(Filename);
   if Result then
     exit;
-  { The registry key comparison is case-insensitive, including the legacy JavaShimHash. }
-  InstalledHash := StateText(Tool + 'ShimHash');
+  InstalledHash := StateText(HashValue);
   if (PreviousApp = '') or (InstalledHash = '') then
     exit;
   try
@@ -1020,6 +1030,21 @@ begin
   except
     Result := False;
   end;
+end;
+
+function CanInstallShim(const Filename, Tool: String): Boolean;
+begin
+  { The registry key comparison is case-insensitive, including the legacy JavaShimHash. }
+  Result := CanInstallOwnedFile(Filename, Tool + 'ShimHash');
+end;
+
+function CanInstallCartGui(const Filename: String): Boolean;
+var
+  Attributes: LongWord;
+begin
+  Attributes := GetFileAttributesW(Filename);
+  Result := ((Attributes = InvalidFileAttributes) or ((Attributes and FileAttributeReparsePoint) = 0)) and
+    CanInstallOwnedFile(Filename, 'CartGuiHash');
 end;
 
 function BuiltInShimConflict(const Directory: String): String;
@@ -1076,17 +1101,22 @@ end;
 
 function CheckInstallation: String;
 var
-  Directory, TestFile, CartExe: String;
+  Directory, TestFile, CartExe, CartGuiExe: String;
 begin
   Result := '';
   Directory := WizardDirValue;
   CartExe := AddBackslash(Directory) + 'cart.exe';
+  CartGuiExe := AddBackslash(Directory) + 'cart-gui.exe';
   if not IsAbsoluteDirectory(Directory) then
     Result := CustomMessage('InvalidProgramDirectory')
   else if (PreviousApp <> '') and (CompareText(Directory, PreviousApp) <> 0) then
     Result := FmtMessage(CustomMessage('ReinstallProgramDirectory'), [PreviousApp]);
   if Result = '' then
     Result := BuiltInShimConflict(Directory);
+  if (Result = '') and not CanInstallCartGui(CartGuiExe) then
+    Result := FmtMessage(CustomMessage('CartGuiConflict'), [CartGuiExe]);
+  if (Result = '') and CartExecutableInUse(CartGuiExe) then
+    Result := FmtMessage(CustomMessage('CartGuiInUse'), [CartGuiExe]);
   if Result <> '' then
     exit;
   if not IsAbsoluteDirectory(DataRoot) then
@@ -1160,8 +1190,10 @@ begin
     Tool := BuiltInShim(Index);
     SaveText(Tool + 'ShimHash', GetSHA256OfFile(ExpandConstant('{app}') + '\' + Tool + '.exe'));
   end;
+  SaveText('CartGuiHash', GetSHA256OfFile(ExpandConstant('{app}') + '\cart-gui.exe'));
   SaveText('DataDir', DataRoot);
   SaveNumber('IntegrationRequested', Ord(EnableProfile.Checked));
+  SaveNumber('StartupNoticeRequested', Ord(StartupNoticeEnabled));
   SaveLanguage;
   if not MaintainCustomShims('--upgrade-shims') then
     SuppressibleMsgBox(CustomMessage('CannotMaintainShims'), mbError, MB_OK, IDOK);
@@ -1209,7 +1241,16 @@ var
   ContinueButton, CancelButton: TNewButton;
   Files: TArrayOfString;
   ButtonWidth: Integer;
+  CartGuiExe: String;
 begin
+  CartGuiExe := ExpandConstant('{app}\cart-gui.exe');
+  if CartExecutableInUse(CartGuiExe) then begin
+    Log(FmtMessage(CustomMessage('CartGuiInUse'), [CartGuiExe]));
+    if not UninstallSilent then
+      MsgBox(FmtMessage(CustomMessage('CartGuiInUse'), [CartGuiExe]), mbError, MB_OK);
+    Result := False;
+    exit;
+  end;
   CleanPath := StateText('PathEntry') <> '';
   CleanRoot := StateText('OwnedRoot') <> '';
   CleanLogs := RegGetValueNames(HKCU, TemporaryLogsKey, Files) and (GetArrayLength(Files) > 0);

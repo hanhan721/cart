@@ -108,8 +108,8 @@ pub fn version_parts(version: &str) -> Option<Vec<u32>> {
     Some(parts)
 }
 
-pub(crate) fn rules(root: &Path) -> Result<BTreeMap<String, Rule>> {
-    let mut rules = BTreeMap::from([
+pub(crate) fn builtin_rules() -> BTreeMap<String, Rule> {
+    BTreeMap::from([
         (
             "java".into(),
             Rule::new("bin/java.exe", &["--version"], &["JAVA_HOME", "JDK_HOME"]),
@@ -120,14 +120,22 @@ pub(crate) fn rules(root: &Path) -> Result<BTreeMap<String, Rule>> {
             "python".into(),
             Rule::new("python.exe", &["--version"], &[]),
         ),
-    ]);
+    ])
+}
+
+pub(crate) fn rules(root: &Path) -> Result<BTreeMap<String, Rule>> {
     let path = root.join("tools.toml");
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(rules),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(builtin_rules()),
         Err(error) => return Err(read_error(&path, error).into()),
     };
-    let doc = parse_project(&path, &text)?;
+    rules_text(&path, &text)
+}
+
+pub(crate) fn rules_text(path: &Path, text: &str) -> Result<BTreeMap<String, Rule>> {
+    let mut rules = builtin_rules();
+    let doc = parse_project(path, text)?;
     let Some(tools) = doc.get("tools") else {
         return Ok(rules);
     };

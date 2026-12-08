@@ -1,5 +1,5 @@
-use super::Asset;
 use super::http::{Client, Response, StatusError};
+use super::{Asset, Event, Reporter};
 use crate::{Result, choose};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
@@ -46,24 +46,41 @@ pub(super) fn stale_asset(error: &(dyn std::error::Error + 'static)) -> bool {
     ) || error.is::<StaleArchive>()
 }
 
+#[cfg(test)]
 pub(super) fn fetch(
     client: &Client,
     cache: &Path,
     tool: &str,
     asset: &Asset,
 ) -> Result<Downloaded> {
+    fetch_with(client, cache, tool, asset, Reporter::cli(false))
+}
+
+pub(super) fn fetch_with(
+    client: &Client,
+    cache: &Path,
+    tool: &str,
+    asset: &Asset,
+    reporter: Reporter<'_>,
+) -> Result<Downloaded> {
     let key = format!("{tool}-{}-{}", asset.version, asset.sha256());
     let verified_dir = cache.join("verified");
     let archive = verified_dir.join(format!("{key}.zip"));
     if archive.try_exists()? {
         if partial_size(&archive)? <= MAX_SIZE {
+            if reporter.observer.is_some() {
+                reporter.stage(choose(
+                    "Checking the local ZIP cache…",
+                    "正在检查本地 ZIP 缓存…",
+                ));
+            }
             let (size, sha256, file) = open_and_hash(&archive)?;
             if matches_archive(asset, size, &sha256) {
-                eprintln!(
+                reporter.stderr(format!(
                     "{} {}",
                     choose("Using verified local ZIP", "正在使用本地已校验的 ZIP"),
                     archive.display()
-                );
+                ));
                 return Ok(Downloaded {
                     path: archive,
                     file,
@@ -102,16 +119,16 @@ pub(super) fn fetch(
         let result = if Some(offset) == asset.size && offset != 0 {
             Ok(())
         } else {
-            eprintln!(
+            reporter.stage(format!(
                 "{} {tool}@{}",
                 choose("Downloading", "正在下载"),
                 asset.version
-            );
-            transfer(client, &part, asset, offset)
+            ));
+            transfer(client, &part, asset, offset, reporter)
         };
         match result {
             Ok(()) => {
-                eprintln!("{}", choose("Verifying SHA-256…", "正在校验 SHA-256…"));
+                reporter.stage(choose("Verifying SHA-256…", "正在校验 SHA-256…"));
                 if let Some(file) = verify_partial(&part, asset)? {
                     return promote(&part, archive, file);
                 }
@@ -123,10 +140,10 @@ pub(super) fn fetch(
                 .into());
             }
             Err(error) if attempt < ATTEMPTS && retryable(error.as_ref()) => {
-                eprintln!(
+                reporter.warning(format!(
                     "{} ({attempt}/{ATTEMPTS}): {error}",
                     choose("Retrying download", "正在重试下载")
-                );
+                ));
                 thread::sleep(Duration::from_millis(500 * attempt as u64));
             }
             Err(error) => return Err(error),
@@ -178,7 +195,13 @@ fn partial_size(part: &Path) -> io::Result<u64> {
     }
 }
 
-fn transfer(client: &Client, part: &Path, asset: &Asset, offset: u64) -> Result<()> {
+fn transfer(
+    client: &Client,
+    part: &Path,
+    asset: &Asset,
+    offset: u64,
+    reporter: Reporter<'_>,
+) -> Result<()> {
     let mut headers = String::from("Accept-Encoding: identity\r\n");
     let etag_path = part.with_extension("etag");
     let etag = fs::read_to_string(&etag_path)
@@ -271,23 +294,20 @@ fn transfer(client: &Client, part: &Path, asset: &Asset, offset: u64) -> Result<
     }
     if offset > 0 {
         if start == 0 {
-            eprintln!(
-                "{}",
-                choose(
-                    "Server returned a full download. Restarting from byte 0.",
-                    "服务器返回了完整文件，从第 0 字节重新下载。"
-                )
-            );
+            reporter.stderr(choose(
+                "Server returned a full download. Restarting from byte 0.",
+                "服务器返回了完整文件，从第 0 字节重新下载。",
+            ));
         } else {
-            eprintln!(
+            reporter.stderr(format!(
                 "{} {start}",
                 choose("Resuming at byte", "继续下载，起始字节")
-            );
+            ));
         }
     } else {
-        eprintln!("{}", choose("Downloading…", "正在下载…"));
+        reporter.stderr(choose("Downloading…", "正在下载…"));
     }
-    let result = copy_response(&mut response, &mut file, start, total);
+    let result = copy_response(&mut response, &mut file, start, total, reporter);
     file.flush()?;
     result
 }
@@ -327,11 +347,15 @@ fn copy_response(
     file: &mut File,
     start: u64,
     total: Option<u64>,
+    reporter: Reporter<'_>,
 ) -> Result<()> {
     let progress = io::stderr().is_terminal();
     let began = Instant::now();
     let mut last_update = began;
     let mut done = start;
+    if let Some(observer) = reporter.observer {
+        observer.event(Event::Bytes { done, total });
+    }
     let mut buffer = [0; 64 * 1024];
     let result = (|| -> Result<()> {
         loop {
@@ -353,12 +377,14 @@ fn copy_response(
             }
             file.write_all(&buffer[..count])?;
             done += count as u64;
-            if progress
+            if (progress || reporter.observer.is_some())
                 && (last_update.elapsed() >= Duration::from_millis(250) || Some(done) == total)
             {
                 const MIB: f64 = 1024.0 * 1024.0;
                 let speed = (done - start) as f64 / MIB / began.elapsed().as_secs_f64().max(0.001);
-                if let Some(total) = total {
+                if let Some(observer) = reporter.observer {
+                    observer.event(Event::Bytes { done, total });
+                } else if let Some(total) = total {
                     eprint!(
                         "\r{:.1}/{:.1} MiB  {speed:.1} MiB/s    ",
                         done as f64 / MIB,
@@ -376,7 +402,9 @@ fn copy_response(
         Ok(())
     })();
     if progress && last_update != began {
-        eprintln!();
+        if reporter.observer.is_none() {
+            eprintln!();
+        }
     }
     result
 }

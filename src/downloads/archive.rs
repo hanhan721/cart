@@ -1,4 +1,4 @@
-use super::{ARCHIVE_RECORD, confirm, interactive};
+use super::{ARCHIVE_RECORD, Confirmation, Reporter, confirm, interactive};
 use crate::{Result, choose, doctor, tools};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -12,8 +12,13 @@ pub(super) struct Destination<'a> {
     stage: PathBuf,
     backup: PathBuf,
     existing: bool,
-    quiet_stdout: bool,
     _lock: File,
+}
+
+pub(super) enum Preparation<'a> {
+    Ready(Destination<'a>),
+    Existing,
+    Cancelled,
 }
 
 impl<'a> Destination<'a> {
@@ -22,8 +27,8 @@ impl<'a> Destination<'a> {
         tool: &'a str,
         version: &str,
         reinstall: bool,
-        quiet_stdout: bool,
-    ) -> Result<Option<Self>> {
+        reporter: Reporter<'_>,
+    ) -> Result<Preparation<'a>> {
         let cache = root.join(".cart-downloads");
         let tool_dir = root.join(tool);
         fs::create_dir_all(&cache)?;
@@ -34,59 +39,79 @@ impl<'a> Destination<'a> {
         recover(&path, &backup)?;
         let existing = installation_exists(&path)?;
         if existing && !reinstall {
-            if !quiet_stdout {
-                println!(
-                    "{tool}@{version} {}",
+            if !reporter.quiet_stdout {
+                let instruction = if reporter.observer.is_some() {
+                    choose(
+                        "already exists. Select Reinstall to replace it.",
+                        "已存在。勾选“重新安装”可以替换它。",
+                    )
+                } else {
                     choose(
                         "already exists. Use --reinstall to replace it.",
-                        "已存在。可使用 --reinstall 重新安装。"
+                        "已存在。可使用 --reinstall 重新安装。",
                     )
-                );
+                };
+                reporter.stdout(format!("{tool}@{version} {instruction}"));
             }
-            return Ok(None);
+            return Ok(Preparation::Existing);
         }
         if existing {
-            if !interactive() {
-                return Err(choose(
-                    "Reinstall requires an interactive terminal",
-                    "重新安装需要交互式终端确认",
-                )
-                .into());
-            }
-            if !confirm(&format!(
-                "{} {}",
-                choose("Replace", "是否替换"),
-                path.display()
-            ))? {
-                println!("{}", choose("Reinstall cancelled.", "已取消重新安装。"));
-                return Ok(None);
+            let approved = if let Some(observer) = reporter.observer {
+                observer.confirm(Confirmation::Replace(path.clone()))?
+            } else {
+                if !interactive() {
+                    return Err(choose(
+                        "Reinstall requires an interactive terminal",
+                        "重新安装需要交互式终端确认",
+                    )
+                    .into());
+                }
+                confirm(&format!(
+                    "{} {}",
+                    choose("Replace", "是否替换"),
+                    path.display()
+                ))?
+            };
+            if !approved {
+                reporter.stdout(choose("Reinstall cancelled.", "已取消重新安装。"));
+                return Ok(Preparation::Cancelled);
             }
         }
-        Ok(Some(Self {
+        Ok(Preparation::Ready(Self {
             root,
             tool,
             version: version.to_owned(),
             path,
             backup,
             existing,
-            quiet_stdout,
             _lock: lock,
             stage: tool_dir.join(format!(".cart-stage-{version}")),
         }))
     }
 
-    pub(super) fn finish(&self, archive: File, sha256: &str, probe: bool) -> Result<()> {
+    pub(super) fn finish(
+        &self,
+        archive: File,
+        sha256: &str,
+        probe: bool,
+        reporter: Reporter<'_>,
+    ) -> Result<()> {
         let rules = tools::rules(self.root)?;
         let rule = &rules[self.tool];
         remove_directory(&self.stage)?;
         fs::create_dir(&self.stage)?;
         let result = (|| -> Result<()> {
-            eprintln!("{}", choose("Extracting ZIP…", "正在解压 ZIP…"));
+            reporter.stage(choose("Extracting ZIP…", "正在解压 ZIP…"));
             extract(archive, &self.stage)?;
             let home = find_home(&self.stage, &rule.exe)?;
             if probe {
-                eprintln!("{}", choose("Checking tool version…", "正在检查工具版本…"));
-                doctor::verify(self.tool, &self.version, &rule.installation(home.clone()))?;
+                reporter.stage(choose("Checking tool version…", "正在检查工具版本…"));
+                doctor::verify(
+                    self.tool,
+                    &self.version,
+                    &rule.installation(home.clone()),
+                    reporter.observer.is_some(),
+                )?;
             }
             let mut record = File::create_new(home.join(ARCHIVE_RECORD))?;
             writeln!(record, "{sha256}")?;
@@ -105,17 +130,17 @@ impl<'a> Destination<'a> {
         }
         for path in [&self.stage, &self.backup] {
             if let Err(error) = remove_directory(path) {
-                eprintln!(
+                reporter.warning(format!(
                     "{} ({error})",
                     choose("Installation cleanup failed", "安装后的临时文件清理失败")
-                );
+                ));
             }
         }
         if let Err(error) = crate::daemon::refresh_inventory(self.root) {
-            eprintln!(
+            reporter.warning(format!(
                 "{} ({error})",
                 choose("Could not notify Cart daemon", "无法通知 Cart 后台")
-            );
+            ));
         }
         let message = format!(
             "{} {}@{}\t{}",
@@ -124,11 +149,7 @@ impl<'a> Destination<'a> {
             self.version,
             self.path.display()
         );
-        if self.quiet_stdout {
-            eprintln!("{message}");
-        } else {
-            println!("{message}");
-        }
+        reporter.stdout(message);
         Ok(())
     }
 }

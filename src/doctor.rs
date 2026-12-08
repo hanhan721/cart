@@ -3,6 +3,8 @@ use crate::tools::{self, Installation};
 use crate::{Result, discover, install_root, project_selection, project_version};
 use std::env;
 use std::io::{self, Read};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -61,8 +63,7 @@ pub fn run(target: Option<&str>) -> Result<()> {
 
 fn report(tool: &str, version: &str, install: &Installation) -> Result<bool> {
     println!("{tool}@{version}\t{}", install.exe.display());
-    let actual = detect_version(tool, version, install)?;
-    let matches = versions_match(tool, version, &actual);
+    let (actual, matches) = diagnose(tool, version, install, false)?;
     if chinese() {
         println!(
             "目录版本 {version}，程序版本 {actual}{}",
@@ -81,10 +82,26 @@ fn report(tool: &str, version: &str, install: &Installation) -> Result<bool> {
     Ok(matches)
 }
 
+pub(crate) fn diagnose(
+    tool: &str,
+    version: &str,
+    install: &Installation,
+    hidden: bool,
+) -> Result<(String, bool)> {
+    let actual = detect_version(tool, version, install, hidden)?;
+    let matches = versions_match(tool, version, &actual);
+    Ok((actual, matches))
+}
+
 #[cfg(windows)]
-pub(crate) fn verify(tool: &str, version: &str, install: &Installation) -> Result<()> {
-    let actual = detect_version(tool, version, install)?;
-    if versions_match(tool, version, &actual) {
+pub(crate) fn verify(
+    tool: &str,
+    version: &str,
+    install: &Installation,
+    hidden: bool,
+) -> Result<()> {
+    let (actual, matches) = diagnose(tool, version, install, hidden)?;
+    if matches {
         return Ok(());
     }
     Err(if chinese() {
@@ -109,10 +126,15 @@ fn versions_match(tool: &str, expected: &str, actual: &str) -> bool {
             && actual != "0")
 }
 
-fn detect_version(tool: &str, expected: &str, install: &Installation) -> Result<String> {
+fn detect_version(
+    tool: &str,
+    expected: &str,
+    install: &Installation,
+    hidden: bool,
+) -> Result<String> {
     let legacy_args =
         tool == "java" && expected.starts_with("8.") && install.version_args == ["--version"];
-    let (stdout, stderr) = probe(tool, install, legacy_args)?;
+    let (stdout, stderr) = probe(tool, install, legacy_args, hidden)?;
     let read_version = |output: &str| {
         (tool == "java")
             .then(|| legacy_java_version(output))
@@ -181,7 +203,12 @@ fn clean_version(word: &str) -> Option<&str> {
     tools::version_parts(word).map(|_| word)
 }
 
-fn probe(tool: &str, install: &Installation, legacy_args: bool) -> Result<(String, String)> {
+fn probe(
+    tool: &str,
+    install: &Installation,
+    legacy_args: bool,
+    _hidden: bool,
+) -> Result<(String, String)> {
     install.check_exe()?;
     let mut command = Command::new(&install.exe);
     if legacy_args {
@@ -194,6 +221,10 @@ fn probe(tool: &str, install: &Installation, legacy_args: bool) -> Result<(Strin
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(windows)]
+    if _hidden {
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
     for name in &install.home_env {
         command.env(name, &install.home);
     }
