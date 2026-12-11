@@ -222,6 +222,7 @@ unsafe extern "system" {
     ) -> i32;
     pub fn SetFocus(window: Handle) -> Handle;
     pub fn SetActiveWindow(window: Handle) -> Handle;
+    fn SetWindowRgn(window: Handle, region: Handle, redraw: i32) -> i32;
     fn LoadCursorW(instance: Handle, name: *const u16) -> Handle;
     fn LoadIconW(instance: Handle, name: *const u16) -> Handle;
     pub fn FillRect(dc: Handle, rect: *const Rect, brush: Handle) -> i32;
@@ -264,6 +265,7 @@ unsafe extern "system" {
     fn GetStockObject(index: i32) -> Handle;
     fn CreatePen(style: i32, width: i32, color: u32) -> Handle;
     fn RoundRect(dc: Handle, left: i32, top: i32, right: i32, bottom: i32, w: i32, h: i32) -> i32;
+    fn CreateRoundRectRgn(left: i32, top: i32, right: i32, bottom: i32, w: i32, h: i32) -> Handle;
 }
 
 #[link(name = "kernel32")]
@@ -436,8 +438,8 @@ pub fn set_font(window: Handle, font: Handle) {
     unsafe { SendMessageW(window, WM_SETFONT, font as usize, 1) };
 }
 
-pub fn color(red: u8, green: u8, blue: u8) -> u32 {
-    u32::from(red) | u32::from(green) << 8 | u32::from(blue) << 16
+pub const fn color(red: u8, green: u8, blue: u8) -> u32 {
+    red as u32 | (green as u32) << 8 | (blue as u32) << 16
 }
 
 pub fn high_contrast() -> bool {
@@ -582,9 +584,21 @@ pub fn rounded_fill(dc: Handle, area: Rect, fill: u32, radius: i32) {
     }
 }
 
+pub fn round_window(window: Handle, width: i32, height: i32, radius: i32) {
+    if high_contrast() {
+        return;
+    }
+    unsafe {
+        let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius, radius);
+        if !region.is_null() && SetWindowRgn(window, region, 1) == 0 {
+            DeleteObject(region);
+        }
+    }
+}
+
 pub fn focus_outline(dc: Handle, area: Rect, dpi: u32, system_ink: Option<u32>) {
     unsafe {
-        let foreground = system_ink.unwrap_or(color(39, 83, 186));
+        let foreground = system_ink.unwrap_or(color(101, 100, 94));
         let pen = CreatePen(0, scale(dpi, 2), foreground);
         let old_pen = SelectObject(dc, pen);
         let old_brush = SelectObject(dc, GetStockObject(5)); // NULL_BRUSH
@@ -606,12 +620,21 @@ pub fn focus_outline(dc: Handle, area: Rect, dpi: u32, system_ink: Option<u32>) 
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NavIcon {
+    Tools,
+    Folder,
+    Settings,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ButtonStyle {
     Primary,
     Secondary,
-    Navigation(bool),
+    Navigation(bool, NavIcon),
     Tab(bool),
     RowAction,
+    Ghost,
+    Switch(bool),
 }
 
 pub fn draw_button(
@@ -631,16 +654,74 @@ pub fn draw_button(
     let primary = style == ButtonStyle::Primary;
     let active = matches!(
         style,
-        ButtonStyle::Navigation(true) | ButtonStyle::Tab(true)
+        ButtonStyle::Navigation(true, _) | ButtonStyle::Tab(true)
     );
-    let navigation = matches!(style, ButtonStyle::Navigation(_));
-    let surface = if style == ButtonStyle::RowAction {
-        color(230, 237, 255)
-    } else if navigation {
-        color(242, 245, 249)
+    let navigation = matches!(style, ButtonStyle::Navigation(..));
+    let tab = matches!(style, ButtonStyle::Tab(_));
+    let surface = if navigation {
+        color(242, 240, 235)
     } else {
-        color(255, 255, 255)
+        color(252, 251, 248)
     };
+    if let ButtonStyle::Switch(on) = style {
+        let (canvas, track, thumb) = if contrast {
+            unsafe {
+                (
+                    GetSysColor(5),
+                    GetSysColor(if on && !disabled { 13 } else { 17 }),
+                    GetSysColor(if on && !disabled { 14 } else { 5 }),
+                )
+            }
+        } else {
+            (
+                color(255, 255, 255),
+                if disabled {
+                    color(202, 198, 189)
+                } else if on {
+                    color(182, 55, 30)
+                } else {
+                    color(147, 143, 132)
+                },
+                color(255, 255, 255),
+            )
+        };
+        unsafe {
+            let brush = CreateSolidBrush(canvas);
+            FillRect(item.dc, &item.area, brush);
+            DeleteObject(brush);
+        }
+        let center_x = (item.area.left + item.area.right) / 2;
+        let center_y = (item.area.top + item.area.bottom) / 2;
+        let track_rect = Rect {
+            left: center_x - scale(dpi, 22),
+            right: center_x + scale(dpi, 22),
+            top: center_y - scale(dpi, 13),
+            bottom: center_y + scale(dpi, 13),
+        };
+        rounded_fill(item.dc, track_rect, track, scale(dpi, 26));
+        let x = center_x + scale(dpi, if on { 9 } else { -9 });
+        let radius = scale(dpi, if pressed { 8 } else { 9 });
+        rounded_fill(
+            item.dc,
+            Rect {
+                left: x - radius,
+                right: x + radius,
+                top: center_y - radius,
+                bottom: center_y + radius,
+            },
+            thumb,
+            radius * 2,
+        );
+        if item.state & ODS_FOCUS != 0 && input.keyboard() {
+            focus_outline(
+                item.dc,
+                item.area,
+                dpi,
+                contrast.then_some(unsafe { GetSysColor(8) }),
+            );
+        }
+        return;
+    }
     let (background, foreground, border, surface) = if contrast {
         let highlight = !disabled
             && (primary || active || pressed || hovered || style == ButtonStyle::RowAction);
@@ -660,41 +741,63 @@ pub fn draw_button(
         }
     } else if disabled {
         (
-            color(245, 247, 250),
-            color(104, 117, 137),
-            color(224, 230, 239),
+            color(238, 237, 233),
+            color(117, 115, 108),
+            color(238, 237, 233),
             surface,
         )
     } else if primary {
-        let blue = if pressed {
-            color(27, 58, 159)
+        let orange = if pressed {
+            color(126, 40, 25)
         } else if hovered {
-            color(32, 72, 191)
+            color(148, 45, 27)
         } else {
-            color(40, 83, 209)
+            color(182, 55, 30)
         };
-        (blue, color(255, 255, 255), blue, surface)
-    } else if active || pressed || style == ButtonStyle::RowAction {
-        let fill = if pressed {
-            color(200, 216, 252)
-        } else if hovered {
-            color(216, 227, 253)
-        } else {
-            color(230, 237, 255)
-        };
-        (fill, color(30, 65, 164), fill, surface)
-    } else {
+        (orange, color(255, 255, 255), orange, surface)
+    } else if tab && !pressed {
         (
             if hovered {
-                color(233, 240, 252)
+                color(244, 241, 236)
             } else {
                 surface
             },
-            color(46, 59, 79),
-            if navigation {
+            color(40, 40, 35),
+            surface,
+            surface,
+        )
+    } else if matches!(style, ButtonStyle::Navigation(true, _)) {
+        (
+            color(255, 255, 255),
+            color(40, 40, 35),
+            color(228, 224, 216),
+            surface,
+        )
+    } else if active || pressed || style == ButtonStyle::RowAction {
+        let fill = if pressed {
+            color(240, 219, 207)
+        } else if hovered {
+            color(248, 228, 217)
+        } else {
+            color(251, 235, 227)
+        };
+        (fill, color(148, 45, 27), fill, surface)
+    } else {
+        (
+            if hovered {
+                color(236, 232, 225)
+            } else {
+                if navigation || style == ButtonStyle::Ghost {
+                    surface
+                } else {
+                    color(255, 255, 255)
+                }
+            },
+            color(70, 69, 63),
+            if navigation || style == ButtonStyle::Ghost {
                 surface
             } else {
-                color(211, 220, 233)
+                color(209, 207, 199)
             },
             surface,
         )
@@ -708,7 +811,14 @@ pub fn draw_button(
             FillRect(item.dc, &item.area, fill);
             FrameRect(item.dc, &item.area, stroke);
         } else {
-            let corner = scale(dpi, 10);
+            let corner = scale(
+                dpi,
+                if primary || navigation || style == ButtonStyle::RowAction {
+                    22
+                } else {
+                    12
+                },
+            );
             rounded_fill(item.dc, item.area, border, corner);
             rounded_fill(item.dc, item.area.inset(1), background, corner);
         }
@@ -722,12 +832,32 @@ pub fn draw_button(
         let padding = scale(dpi, 6);
         area.left += padding;
         area.right -= padding;
+        if let ButtonStyle::Navigation(current, symbol) = style {
+            let start = item.area.left + scale(dpi, 14);
+            let center = (item.area.top + item.area.bottom) / 2;
+            let ink = if current && !contrast {
+                color(182, 55, 30)
+            } else {
+                foreground
+            };
+            draw_nav_icon(item.dc, start, center, dpi, ink, symbol);
+            area.left = start + scale(dpi, 24);
+        }
+        if style == ButtonStyle::Tab(true) && !contrast {
+            let underline = Rect {
+                left: item.area.left + scale(dpi, 5),
+                right: item.area.right - scale(dpi, 5),
+                bottom: item.area.bottom,
+                top: item.area.bottom - scale(dpi, 3),
+            };
+            rounded_fill(item.dc, underline, color(182, 55, 30), scale(dpi, 3));
+        }
         DrawTextW(
             item.dc,
             wide(text(item.window)).as_ptr(),
             -1,
             &mut area,
-            0x8825, // Centered, single line, with ellipsis when space runs out.
+            if navigation { 0x8824 } else { 0x8825 },
         );
         SelectObject(item.dc, old);
         if item.state & ODS_FOCUS != 0 && !disabled && input.keyboard() {
@@ -737,6 +867,41 @@ pub fn draw_button(
                 dpi,
                 (contrast || primary).then_some(foreground),
             );
+        }
+    }
+}
+
+fn draw_nav_icon(dc: Handle, x: i32, y: i32, dpi: u32, ink: u32, icon: NavIcon) {
+    let fill = |left, top, right, bottom, radius| {
+        rounded_fill(
+            dc,
+            Rect {
+                left: x + scale(dpi, left),
+                right: x + scale(dpi, right),
+                top: y + scale(dpi, top),
+                bottom: y + scale(dpi, bottom),
+            },
+            ink,
+            scale(dpi, radius),
+        );
+    };
+    match icon {
+        NavIcon::Tools => {
+            for dx in [0, 8] {
+                for dy in [-7, 1] {
+                    fill(dx, dy, dx + 6, dy + 6, 3);
+                }
+            }
+        }
+        NavIcon::Folder => {
+            fill(1, -6, 7, -1, 2);
+            fill(0, -4, 15, 6, 4);
+        }
+        NavIcon::Settings => {
+            fill(0, -5, 15, -3, 2);
+            fill(0, 3, 15, 5, 2);
+            fill(3, -7, 8, -1, 4);
+            fill(8, 1, 13, 7, 4);
         }
     }
 }

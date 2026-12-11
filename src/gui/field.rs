@@ -137,9 +137,9 @@ unsafe extern "system" fn combo_proc(
 
 fn field_border(window: Handle) -> u32 {
     if unsafe { GetFocus() } == window {
-        color(72, 110, 211)
+        color(135, 132, 123)
     } else {
-        color(198, 209, 226)
+        color(209, 207, 199)
     }
 }
 
@@ -152,7 +152,9 @@ fn draw_combo(window: Handle, dc: Handle) {
         let mut area = Rect::default();
         GetClientRect(window, &mut area);
         let enabled = IsWindowEnabled(window) != 0;
-        FillRect(dc, &area, GetSysColorBrush(5));
+        let base = CreateSolidBrush(color(252, 251, 248));
+        FillRect(dc, &area, base);
+        DeleteObject(base);
         let radius = scale(dpi, 8);
         rounded_fill(dc, area, field_border(window), radius);
         rounded_fill(
@@ -161,7 +163,7 @@ fn draw_combo(window: Handle, dc: Handle) {
             if enabled {
                 color(255, 255, 255)
             } else {
-                color(245, 247, 250)
+                color(238, 237, 233)
             },
             radius,
         );
@@ -175,9 +177,9 @@ fn draw_combo(window: Handle, dc: Handle) {
         SetTextColor(
             dc,
             if enabled {
-                color(29, 43, 64)
+                color(40, 40, 35)
             } else {
-                color(104, 117, 137)
+                color(104, 102, 95)
             },
         );
         let mut value = area.inset(scale(dpi, 7));

@@ -1,29 +1,25 @@
 use super::native::*;
 use super::settings_core::{Action, Snapshot};
-use super::text_panel;
 use super::window::{button, enabled, label};
-use crate::Result;
 use crate::messages::choose;
 use std::cell::{Cell, RefCell};
 use std::io;
 
-const AUTO_ON: u16 = 301;
-const AUTO_OFF: u16 = 302;
-const CACHE_ON: u16 = 303;
-const CACHE_OFF: u16 = 304;
-const REFRESH: u16 = 305;
-const PROFILE_DETAILS: u16 = 306;
-const CACHE_DETAILS: u16 = 307;
-const INSTALL_DETAILS: u16 = 308;
+pub const AUTO: u16 = 301;
+pub const CACHE: u16 = 303;
+pub const REFRESH: u16 = 305;
+const REPAIR_AUTO: u16 = 306;
+const REPAIR_CACHE: u16 = 307;
 pub const RULES: u16 = 309;
 pub const SHIMS: u16 = 310;
 
 pub struct Settings {
-    owner: Handle,
-    headings: [Handle; 3],
-    status: [Handle; 3],
-    details: [Handle; 3],
-    buttons: [Handle; 5],
+    sections: [Handle; 2],
+    headings: [Handle; 4],
+    status: [Handle; 4],
+    switches: [Handle; 2],
+    repair: [Handle; 2],
+    refresh: Handle,
     rules: Handle,
     shims: Handle,
     state: RefCell<Option<Snapshot>>,
@@ -32,34 +28,39 @@ pub struct Settings {
 }
 
 impl Settings {
-    pub fn new(owner: Handle, parent: Handle) -> io::Result<Self> {
+    pub fn new(parent: Handle) -> io::Result<Self> {
         let caption = |text| label(parent, text);
         let action = |id, text| button(parent, id, text);
         let loading = choose("Checking status…", "正在检查状态…");
-        let details = choose("Details", "详情");
         Ok(Self {
-            owner,
+            sections: [
+                caption(choose("Terminal integration", "终端集成"))?,
+                caption(choose("Installation & tool rules", "安装与工具规则"))?,
+            ],
             headings: [
                 caption(choose(
                     "PowerShell automatic switching",
                     "PowerShell 自动切换",
                 ))?,
                 caption(choose("Background acceleration", "后台加速"))?,
-                caption(choose("Installation & tool rules", "安装与工具规则"))?,
+                caption(choose("Installation location", "安装位置"))?,
+                caption(choose("Tool rules", "工具规则"))?,
             ],
-            status: [caption(loading)?, caption(loading)?, caption(loading)?],
-            details: [
-                action(PROFILE_DETAILS, details)?,
-                action(CACHE_DETAILS, details)?,
-                action(INSTALL_DETAILS, details)?,
+            status: [
+                caption(loading)?,
+                caption(loading)?,
+                caption(loading)?,
+                caption(choose(
+                    "Manage tools.toml and Cart shims.",
+                    "管理 tools.toml 和工具启动器。",
+                ))?,
             ],
-            buttons: [
-                action(AUTO_ON, choose("Enable", "启用"))?,
-                action(AUTO_OFF, choose("Disable", "关闭"))?,
-                action(CACHE_ON, choose("Enable", "启用"))?,
-                action(CACHE_OFF, choose("Disable", "关闭"))?,
-                action(REFRESH, choose("Refresh status", "刷新状态"))?,
+            switches: [action(AUTO, "")?, action(CACHE, "")?],
+            repair: [
+                action(REPAIR_AUTO, choose("Repair", "修复"))?,
+                action(REPAIR_CACHE, choose("Repair", "修复"))?,
             ],
+            refresh: action(REFRESH, choose("Refresh status", "刷新状态"))?,
             rules: action(RULES, choose("Edit tools.toml…", "编辑 tools.toml…"))?,
             shims: action(SHIMS, choose("Refresh shims", "刷新工具启动器"))?,
             state: RefCell::new(None),
@@ -69,29 +70,42 @@ impl Settings {
     }
 
     pub fn controls(&self) -> impl Iterator<Item = Handle> {
-        self.headings
+        self.sections
             .into_iter()
+            .chain(self.headings)
             .chain(self.status)
-            .chain(self.details)
-            .chain(self.buttons)
-            .chain([self.rules, self.shims])
+            .chain(self.switches)
+            .chain([self.refresh, self.rules, self.shims])
+            .chain(self.repair)
+    }
+
+    pub fn show(&self, visible: bool) {
+        for control in self.controls() {
+            let show = visible && !self.repair.contains(&control);
+            unsafe { ShowWindow(control, if show { 5 } else { 0 }) };
+        }
+        if visible {
+            self.update_buttons();
+        }
     }
 
     pub fn layout(&self, width: i32, dpi: u32, offset: i32) {
         let put = |window, x, y, w, h| place(window, dpi, x, y - offset, w, h);
-        put(self.buttons[4], width - 156, 24, 132, 34);
-        for index in 0..3 {
-            let y = 82 + index as i32 * 105;
-            put(self.headings[index], 24, y, width - 166, 24);
-            put(self.status[index], 24, y + 34, width - 238, 42);
-            put(self.details[index], width - 104, y - 3, 80, 31);
-            if index < 2 {
-                put(self.buttons[index * 2], width - 208, y + 37, 88, 33);
-                put(self.buttons[index * 2 + 1], width - 112, y + 37, 88, 33);
-            }
+        put(self.refresh, width - 152, 18, 130, 36);
+        for (index, y) in [99, 173, 282, 353].into_iter().enumerate() {
+            put(self.headings[index], 40, y, width - 220, 23);
+            let status_width = if index < 2 { width - 188 } else { width - 78 };
+            put(self.status[index], 40, y + 25, status_width, 42);
         }
-        put(self.rules, 24, 359, 152, 33);
-        put(self.shims, 184, 359, 144, 33);
+        put(self.sections[0], 40, 72, width - 80, 21);
+        put(self.sections[1], 40, 256, width - 80, 21);
+        for index in 0..2 {
+            let y = 113 + index as i32 * 74;
+            put(self.switches[index], width - 89, y, 54, 34);
+            put(self.repair[index], width - 164, y, 69, 32);
+        }
+        put(self.rules, width - 326, 399, 144, 34);
+        put(self.shims, width - 174, 399, 140, 34);
     }
 
     pub fn set_fonts(&self, heading: Handle) {
@@ -105,18 +119,29 @@ impl Settings {
     }
 
     pub fn render(&self, snapshot: Snapshot) {
-        set_text(self.status[0], &snapshot.profile_summary);
-        set_text(self.status[1], &snapshot.daemon_summary);
-        set_text(
-            self.status[2],
-            if snapshot.writable {
-                choose("View program and tool directories.", "查看程序和工具目录。")
-            } else {
-                choose("Installation status unavailable.", "无法读取此安装的状态。")
-            },
-        );
+        for (index, (summary, details)) in [
+            (&snapshot.profile_summary, &snapshot.profile),
+            (&snapshot.daemon_summary, &snapshot.daemon),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let explanation = details.lines().nth(1).unwrap_or("");
+            set_text(self.status[index], format!("{summary}\r\n{explanation}"));
+        }
+        set_text(self.status[2], &snapshot.installation);
         self.state.replace(Some(snapshot));
         self.update_buttons();
+    }
+
+    pub fn switch_on(&self, id: u16) -> bool {
+        self.state.borrow().as_ref().is_some_and(|value| {
+            if id == AUTO {
+                value.auto_requested
+            } else {
+                value.daemon_requested
+            }
+        })
     }
 
     pub fn set_tool_root(&self, available: bool) {
@@ -130,65 +155,73 @@ impl Settings {
     }
 
     fn update_buttons(&self) {
-        let snapshot = self.state.borrow();
+        let state = self.state.borrow();
         let idle = !self.busy.get();
-        let actions = snapshot
-            .as_ref()
-            .filter(|snapshot| snapshot.writable && idle);
-        let states = actions.map_or([false; 4], |snapshot| {
-            [
-                snapshot.can_enable_auto,
-                snapshot.can_disable_auto,
-                snapshot.can_enable_daemon,
-                snapshot.can_disable_daemon,
-            ]
-        });
-        for (window, state) in self
-            .buttons
-            .into_iter()
-            .zip(states.into_iter().chain([idle]))
+        for (index, title) in [
+            choose("PowerShell automatic switching", "PowerShell 自动切换"),
+            choose("Background acceleration", "后台加速"),
+        ]
+        .into_iter()
+        .enumerate()
         {
-            enabled(window, state);
+            let (on, can_enable, can_disable, writable) =
+                state.as_ref().map_or((false, false, false, false), |s| {
+                    if index == 0 {
+                        (
+                            s.auto_requested,
+                            s.can_enable_auto,
+                            s.can_disable_auto,
+                            s.writable,
+                        )
+                    } else {
+                        (
+                            s.daemon_requested,
+                            s.can_enable_daemon,
+                            s.can_disable_daemon,
+                            s.writable,
+                        )
+                    }
+                });
+            let description = if on {
+                choose("Disable", "关闭")
+            } else {
+                choose("Enable", "启用")
+            };
+            set_text(self.switches[index], format!("{description} {title}"));
+            enabled(
+                self.switches[index],
+                writable && idle && if on { can_disable } else { can_enable },
+            );
+            enabled(self.repair[index], idle && writable);
+            let visible = unsafe { IsWindowVisible(self.switches[index]) } != 0;
+            unsafe {
+                ShowWindow(
+                    self.repair[index],
+                    if visible && on && can_enable && writable {
+                        5
+                    } else {
+                        0
+                    },
+                )
+            };
         }
-        for window in self.details {
-            enabled(window, snapshot.is_some());
-        }
-        for window in [self.rules, self.shims] {
-            enabled(window, idle && self.tools_writable.get());
+        enabled(self.refresh, idle);
+        for control in [self.rules, self.shims] {
+            enabled(control, idle && self.tools_writable.get());
         }
     }
 
-    pub fn command(&self, id: u16) -> Result<Option<Action>> {
-        if matches!(id, PROFILE_DETAILS | CACHE_DETAILS | INSTALL_DETAILS) {
-            let details = self.state.borrow().as_ref().map(|snapshot| match id {
-                PROFILE_DETAILS => (
-                    choose("PowerShell automatic switching", "PowerShell 自动切换"),
-                    snapshot.profile.clone(),
-                ),
-                CACHE_DETAILS => (
-                    choose("Background acceleration", "后台加速"),
-                    snapshot.daemon.clone(),
-                ),
-                _ => (
-                    choose("Current installation", "当前安装"),
-                    snapshot.installation.clone(),
-                ),
-            });
-            if let Some((title, contents)) = details {
-                text_panel::show(self.owner, title, &contents, false)?;
-            }
-            return Ok(None);
-        }
+    pub fn command(&self, id: u16) -> Option<Action> {
         if self.busy.get() {
-            return Ok(None);
+            return None;
         }
-        Ok(match id {
-            REFRESH => Some(Action::Read),
-            AUTO_ON => Some(Action::Automatic(true)),
-            AUTO_OFF => Some(Action::Automatic(false)),
-            CACHE_ON => Some(Action::Background(true)),
-            CACHE_OFF => Some(Action::Background(false)),
-            _ => None,
+        Some(match id {
+            REFRESH => Action::Read,
+            AUTO => Action::Automatic(!self.switch_on(AUTO)),
+            CACHE => Action::Background(!self.switch_on(CACHE)),
+            REPAIR_AUTO => Action::Automatic(true),
+            REPAIR_CACHE => Action::Background(true),
+            _ => return None,
         })
     }
 }

@@ -32,6 +32,8 @@ pub(super) struct Snapshot {
     pub profile_summary: String,
     pub daemon_summary: String,
     pub writable: bool,
+    pub auto_requested: bool,
+    pub daemon_requested: bool,
     pub can_enable_auto: bool,
     pub can_disable_auto: bool,
     pub can_enable_daemon: bool,
@@ -53,6 +55,8 @@ impl Snapshot {
                 profile_summary: choose("Status unavailable", "状态不可用").into(),
                 daemon_summary: choose("Status unavailable", "状态不可用").into(),
                 writable: false,
+                auto_requested: false,
+                daemon_requested: false,
                 can_enable_auto: false,
                 can_disable_auto: false,
                 can_enable_daemon: false,
@@ -242,6 +246,8 @@ impl Snapshot {
                 }
             ),
             writable: true,
+            auto_requested,
+            daemon_requested,
             can_enable_auto: shell_compatible
                 && (!auto_requested
                     || !shortcut_ready

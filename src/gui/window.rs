@@ -19,6 +19,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 const CLASS: &str = "CartDesktop";
+const CONTENT_FRAME: &str = "CartContentFrame";
 const VIEWPORT: &str = "CartContent";
 const FADE: &str = "CartPageFade";
 const NAV_HOME: u16 = 101;
@@ -27,7 +28,7 @@ const NAV_SETTINGS: u16 = 103;
 const LOG: u16 = 104;
 const WORK_TIMER: usize = 1;
 const FADE_TIMER: usize = 2;
-const FADE_DURATION: Duration = Duration::from_millis(120);
+const FADE_DURATION: Duration = Duration::from_millis(210);
 
 pub(super) const LB_ADDSTRING: u32 = 0x0180;
 pub(super) const LB_RESETCONTENT: u32 = 0x0184;
@@ -67,7 +68,7 @@ impl Fonts {
             regular: font(dpi, 15, 400),
             heading: font(dpi, 16, 600),
             title: font(dpi, 29, 600),
-            brand: font(dpi, 27, 700),
+            brand: font(dpi, 22, 700),
         }
     }
 }
@@ -83,14 +84,16 @@ impl Drop for Fonts {
 struct Surfaces {
     shell: Handle,
     content: Handle,
+    panel: Handle,
 }
 
 impl Surfaces {
     fn new() -> Self {
         unsafe {
             Self {
-                shell: CreateSolidBrush(color(242, 245, 249)),
-                content: CreateSolidBrush(color(255, 255, 255)),
+                shell: CreateSolidBrush(color(242, 240, 235)),
+                content: CreateSolidBrush(color(252, 251, 248)),
+                panel: CreateSolidBrush(color(255, 255, 255)),
             }
         }
     }
@@ -101,12 +104,14 @@ impl Drop for Surfaces {
         unsafe {
             DeleteObject(self.shell);
             DeleteObject(self.content);
+            DeleteObject(self.panel);
         }
     }
 }
 
 struct App {
     window: Handle,
+    content_frame: Handle,
     viewport: Handle,
     brand: Handle,
     navigation: [Handle; 3],
@@ -131,6 +136,7 @@ struct App {
     input: Interaction,
     fade: Handle,
     fade_started: Cell<Option<Instant>>,
+    slide: Cell<i32>,
 }
 
 impl App {
@@ -142,8 +148,9 @@ impl App {
             button(window, NAV_SETTINGS, choose("Settings", "设置"))?,
         ];
         // The viewport keeps scrolled controls out of the navigation and footer.
+        let content_frame = control(window, 0, CONTENT_FRAME, "", WS_CLIPCHILDREN, 0x10000)?;
         let viewport = control(
-            window,
+            content_frame,
             0,
             VIEWPORT,
             "",
@@ -153,6 +160,7 @@ impl App {
         let dpi = unsafe { GetDpiForWindow(window) }.max(96);
         Ok(Self {
             window,
+            content_frame,
             viewport,
             brand,
             navigation,
@@ -162,7 +170,7 @@ impl App {
             home: Home::new(viewport)?,
             project: ProjectPage::new(viewport)?,
             versions: Versions::new(window, viewport)?,
-            settings: Settings::new(window, viewport)?,
+            settings: Settings::new(viewport)?,
             page: Cell::new(Page::Home),
             versions_parent: Cell::new(Page::Home),
             worker: RefCell::new(None),
@@ -177,6 +185,7 @@ impl App {
             input: Interaction::default(),
             fade: fade_window(FADE, window),
             fade_started: Cell::new(None),
+            slide: Cell::new(0),
         })
     }
 
@@ -197,7 +206,6 @@ impl App {
         set_font(self.brand, fonts.brand);
         set_font(self.title, fonts.title);
         self.settings.set_fonts(fonts.heading);
-        self.home.table.set_fonts(dpi, fonts.regular, fonts.heading);
         self.project
             .table
             .set_fonts(dpi, fonts.regular, fonts.heading);
@@ -207,28 +215,23 @@ impl App {
     fn layout(&self) {
         let dpi = self.dpi.get();
         let (width, height) = client(self.window, dpi);
-        let wide_layout = width >= 840;
-        let (x, y) = if wide_layout { (174, 16) } else { (12, 65) };
+        let wide_layout = width >= 790;
+        let (x, y) = if wide_layout { (160, 45) } else { (0, 86) };
         let put = |window, x, y, w, h| place(window, dpi, x, y, w, h);
-        put(self.brand, if wide_layout { 24 } else { 16 }, 18, 80, 36);
+        put(self.brand, 48, 11, 100, 28);
         for (index, window) in self.navigation.into_iter().enumerate() {
             let index = index as i32;
             if wide_layout {
-                put(window, 14, 75 + index * 44, 145, 37);
+                put(window, 10, 62 + index * 52, 140, 46);
             } else {
-                put(window, 98 + index * 116, 17, 108, 37);
+                put(window, 10 + index * 116, 48, 109, 34);
             }
         }
         let log = action_width(self.log, dpi, 123);
-        put(self.log, width - log - 14, height - 40, log, 31);
-        put(
-            self.status_text,
-            x + 12,
-            height - 34,
-            width - x - log - 34,
-            24,
-        );
-        put(self.viewport, x, y, width - x - 14, height - y - 50);
+        put(self.log, width - log - 8, height - 27, log, 25);
+        put(self.status_text, 22, height - 24, width - log - 36, 24);
+        put(self.content_frame, x, y, width - x, height - y - 30);
+        put(self.viewport, 0, 0, width - x, height - y - 30);
         let (available_width, available_height) = client(self.viewport, dpi);
         let content_height = self.content_height(available_height);
         let limit = (content_height - available_height).max(0);
@@ -257,11 +260,11 @@ impl App {
 
     fn content_height(&self, available_height: i32) -> i32 {
         available_height.max(match self.page.get() {
-            Page::Home => 342,
+            Page::Home => self.home.height(available_height),
             Page::Project if self.project.directory().is_none() => 215,
             Page::Project => 455,
             Page::Versions => 483,
-            Page::Settings => 423,
+            Page::Settings => 453,
         })
     }
 
@@ -272,7 +275,7 @@ impl App {
             self.title,
             dpi,
             24,
-            23 - offset,
+            18 - offset,
             width
                 - if self.page.get() == Page::Home {
                     260
@@ -367,7 +370,6 @@ impl App {
             self.page_offsets.set(offsets);
             self.scroll.set(offsets[page as usize]);
             self.input.clear_hover();
-            self.home.table.hover(None);
             self.project.table.hover(None);
         }
         set_text(
@@ -375,35 +377,33 @@ impl App {
             match page {
                 Page::Home => choose("Local tools", "本机工具"),
                 Page::Project => choose("Project", "项目"),
-                Page::Versions => choose("Tool versions", "工具版本"),
+                Page::Versions => "",
                 Page::Settings => choose("Settings", "设置"),
             },
         );
-        for (page_controls, visible) in [
-            (self.home.controls().collect::<Vec<_>>(), page == Page::Home),
-            (self.settings.controls().collect(), page == Page::Settings),
-        ] {
-            for window in page_controls {
-                unsafe { ShowWindow(window, if visible { 5 } else { 0 }) };
-            }
-        }
+        unsafe { ShowWindow(self.title, if page == Page::Versions { 0 } else { 5 }) };
+        self.home.show(page == Page::Home);
+        self.settings.show(page == Page::Settings);
         self.project.show(page == Page::Project);
         self.versions.show(page == Page::Versions);
-        self.home.table.sync_action();
         self.layout();
         for nav in self.navigation {
             unsafe { InvalidateRect(nav, null(), 1) };
         }
         unsafe { InvalidateRect(self.viewport, null(), 1) };
         if previous != page {
-            self.start_fade();
+            self.start_fade(match (previous, page) {
+                (_, Page::Versions) => 28,
+                (Page::Versions, _) => -20,
+                _ => 0,
+            });
         }
         if page == Page::Settings {
             self.load_settings();
         }
     }
 
-    fn start_fade(&self) {
+    fn start_fade(&self, slide: i32) {
         self.stop_fade();
         if self.fade.is_null()
             || self.contrast.get()
@@ -427,6 +427,8 @@ impl App {
                 return;
             }
             self.fade_started.set(Some(Instant::now()));
+            self.slide.set(slide);
+            self.move_content(slide);
             if SetWindowPos(
                 self.fade,
                 null_mut(),
@@ -448,6 +450,23 @@ impl App {
                 KillTimer(self.window, FADE_TIMER);
                 ShowWindow(self.fade, 0);
             }
+            if self.slide.replace(0) != 0 {
+                self.move_content(0);
+            }
+        }
+    }
+
+    fn move_content(&self, offset: i32) {
+        unsafe {
+            SetWindowPos(
+                self.viewport,
+                null_mut(),
+                scale(self.dpi.get(), offset),
+                0,
+                0,
+                0,
+                0x0015, // SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+            );
         }
     }
 
@@ -457,19 +476,30 @@ impl App {
             let alpha = (90 * remaining.as_millis() / FADE_DURATION.as_millis()) as u8;
             if alpha == 0 || unsafe { SetLayeredWindowAttributes(self.fade, 0, alpha, 2) } == 0 {
                 self.stop_fade();
+            } else if self.slide.get() != 0 {
+                let progress = remaining.as_secs_f64() / FADE_DURATION.as_secs_f64();
+                self.move_content((f64::from(self.slide.get()) * progress.powi(3)).round() as i32);
             }
         }
     }
 
     fn open_versions(&self, tool: Option<&str>, version: Option<&str>) {
+        self.open_versions_tab(tool, version, false);
+    }
+
+    fn open_versions_tab(&self, tool: Option<&str>, version: Option<&str>, official: bool) {
         self.versions_parent.set(self.page.get());
         self.versions
             .set_back_to_project(self.page.get() == Page::Project);
         self.versions.open(tool, version);
+        if official {
+            self.versions.select_official();
+        }
         let mut offsets = self.page_offsets.get();
         offsets[Page::Versions as usize] = 0;
         self.page_offsets.set(offsets);
         self.show(Page::Versions);
+        unsafe { PostMessageW(self.window, WM_COMMAND, versions::AUTO_QUERY.into(), 0) };
         if self.input.keyboard() {
             self.versions.focus_entry();
         } else {
@@ -477,19 +507,9 @@ impl App {
         }
     }
 
-    fn open_home_tool(&self, row: Option<usize>) {
-        if let Some(tool) = self.home.tool(row) {
-            self.open_versions(Some(&tool), None);
-        }
-    }
-
     fn activate_control(&self, message: &Message) -> bool {
         let window = message.window;
-        if window == self.home.table.window {
-            if message.lparam & 0x4000_0000 == 0 {
-                self.open_home_tool(self.home.table.selected());
-            }
-        } else if window == self.project.table.window {
+        if window == self.project.table.window {
             if message.lparam & 0x4000_0000 == 0
                 && let Err(error) = self.project.show_details(self.window)
             {
@@ -524,6 +544,7 @@ impl App {
             .set_tool_root(catalog.root.as_deref().is_some_and(|path| path.is_dir()));
         self.home.render(&catalog);
         self.versions.update_catalog(catalog);
+        self.layout();
         if let Some(error) = error {
             if show_status {
                 self.report(&io::Error::other(error));
@@ -646,12 +667,17 @@ impl App {
                             }
                         }
                     };
-                    let approved = super::native::message(
+                    let approved = super::text_panel::confirm(
                         self.window,
                         choose("Confirm installation", "确认安装"),
                         &prompt,
-                        0x0124,
-                    ) == 6;
+                        choose("Continue", "继续"),
+                        false,
+                    )
+                    .unwrap_or_else(|error| {
+                        self.report(&error);
+                        false
+                    });
                     let _ = answer.send(approved);
                 }
                 Ok(Update::Done {
@@ -717,7 +743,18 @@ impl App {
             }
             return Ok(());
         }
+        if id == project_page::VERSION && notification == 1 && self.page.get() == Page::Project {
+            self.project.update_actions();
+            return Ok(());
+        }
         if notification != 0 {
+            return Ok(());
+        }
+        if self.page.get() == Page::Home
+            && let Some(tool) = self.home.tool_for_command(id)
+        {
+            self.home.select_card(id);
+            self.open_versions(Some(&tool), None);
             return Ok(());
         }
         match id {
@@ -725,23 +762,24 @@ impl App {
             NAV_PROJECT => self.show(Page::Project),
             NAV_SETTINGS => self.show(Page::Settings),
             LOG => self.versions.show_log()?,
-            home::INSTALL => self.open_versions(None, None),
-            home::REFRESH => self.reload_catalog(true),
-            home::DETAILS if self.page.get() == Page::Home => {
-                self.open_home_tool(self.home.table.selected())
+            home::INSTALL => {
+                if let Some(tool) = self.home.choose_install(self.window)? {
+                    self.open_versions_tab(Some(&tool), None, true);
+                }
             }
+            home::REFRESH => self.reload_catalog(true),
             versions::BACK => {
                 let page = self.versions_parent.get();
                 self.show(page);
                 let table = if page == Page::Project {
                     self.project.table.window
                 } else {
-                    self.home.table.window
+                    self.home.last_card()
                 };
-                let target = if unsafe { IsWindowVisible(table) } != 0 {
+                let target = if !table.is_null() && unsafe { IsWindowVisible(table) } != 0 {
                     table
                 } else {
-                    self.navigation[1]
+                    self.navigation[usize::from(page == Page::Project)]
                 };
                 unsafe {
                     SetFocus(if self.input.keyboard() {
@@ -751,12 +789,14 @@ impl App {
                     })
                 };
             }
-            project_page::OPEN => {
-                if let Some(folder) = choose_file(
-                    self.window,
-                    choose("Choose a project folder", "选择项目目录"),
-                    None,
-                )? && self.load_project(folder)
+            project_page::OPEN | project_page::RECENT => {
+                let folder = if id == project_page::OPEN {
+                    self.project.choose_directory(self.window)?
+                } else {
+                    self.project.choose_recent(self.window)?
+                };
+                if let Some(folder) = folder
+                    && self.load_project(folder)
                 {
                     self.status(choose("Project loaded.", "项目已加载。"), false);
                 }
@@ -817,7 +857,7 @@ impl App {
             }
             settings_page::SHIMS => self.start_work(Operation::RefreshShims)?,
             _ if self.page.get() == Page::Settings => {
-                if let Some(action) = self.settings.command(id)? {
+                if let Some(action) = self.settings.command(id) {
                     self.start_work(Operation::Settings(action))?;
                 }
             }
@@ -828,18 +868,92 @@ impl App {
 
     fn button_style(&self, id: u16) -> ButtonStyle {
         let page = self.page.get();
+        if let Some(style) = self.versions.button_style(id) {
+            return style;
+        }
         match id {
-            NAV_HOME => ButtonStyle::Navigation(matches!(page, Page::Home | Page::Versions)),
-            NAV_PROJECT => ButtonStyle::Navigation(page == Page::Project),
-            NAV_SETTINGS => ButtonStyle::Navigation(page == Page::Settings),
+            NAV_HOME => {
+                ButtonStyle::Navigation(matches!(page, Page::Home | Page::Versions), NavIcon::Tools)
+            }
+            NAV_PROJECT => ButtonStyle::Navigation(page == Page::Project, NavIcon::Folder),
+            NAV_SETTINGS => ButtonStyle::Navigation(page == Page::Settings, NavIcon::Settings),
             versions::INSTALLED => ButtonStyle::Tab(!self.versions.official_tab()),
             versions::OFFICIAL => ButtonStyle::Tab(self.versions.official_tab()),
-            home::DETAILS | project_page::DETAILS => ButtonStyle::RowAction,
+            project_page::DETAILS => ButtonStyle::RowAction,
+            settings_page::AUTO | settings_page::CACHE => {
+                ButtonStyle::Switch(self.settings.switch_on(id))
+            }
+            LOG | home::REFRESH | versions::BACK | settings_page::REFRESH => ButtonStyle::Ghost,
             home::INSTALL | project_page::OPEN | project_page::SAVE | versions::INSTALL => {
                 ButtonStyle::Primary
             }
             _ => ButtonStyle::Secondary,
         }
+    }
+
+    fn paint_settings(&self, dc: Handle) {
+        let dpi = self.dpi.get();
+        let offset = self.scroll.get();
+        let (width, _) = client(self.viewport, dpi);
+        for (start, end) in [(61, 242), (250, 445)] {
+            let area = Rect {
+                left: scale(dpi, 22),
+                top: scale(dpi, start - offset),
+                right: scale(dpi, width - 22),
+                bottom: scale(dpi, end - offset),
+            };
+            rounded_fill(dc, area, color(229, 226, 220), scale(dpi, 17));
+            rounded_fill(dc, area.inset(1), color(255, 255, 255), scale(dpi, 16));
+        }
+    }
+
+    fn paint_shell(&self, dc: Handle) {
+        paint_background(self.window, dc, self.brush(false));
+        if self.contrast.get() {
+            return;
+        }
+        let dpi = self.dpi.get();
+        let (width, height) = client(self.window, dpi);
+        let s = |value| scale(dpi, value);
+        let line = unsafe { CreateSolidBrush(color(229, 226, 220)) };
+        for (top, bottom) in [(0, 44), (height - 30, height)] {
+            let area = Rect {
+                left: 0,
+                top: s(top),
+                right: s(width),
+                bottom: s(bottom),
+            };
+            unsafe {
+                FillRect(dc, &area, self.surfaces.content);
+            }
+            let rule = Rect {
+                top: s(if top == 0 { bottom } else { top }),
+                bottom: s(if top == 0 { bottom } else { top }) + 1,
+                ..area
+            };
+            unsafe {
+                FillRect(dc, &rule, line);
+            }
+        }
+        unsafe {
+            DeleteObject(line);
+        }
+        let brand = Rect {
+            left: s(14),
+            top: s(10),
+            right: s(40),
+            bottom: s(35),
+        };
+        rounded_fill(dc, brand, color(194, 65, 36), s(9));
+        rounded_fill(dc, brand.inset(s(6)), color(255, 255, 255), s(4));
+        rounded_fill(dc, brand.inset(s(8)), color(194, 65, 36), s(3));
+        let dot = Rect {
+            left: s(11),
+            top: s(height - 17),
+            right: s(17),
+            bottom: s(height - 11),
+        };
+        rounded_fill(dc, dot, color(67, 132, 102), s(6));
     }
 
     fn brush(&self, content: bool) -> Handle {
@@ -883,6 +997,24 @@ pub(super) fn enabled(window: Handle, enabled: bool) {
     unsafe { EnableWindow(window, i32::from(enabled)) };
 }
 
+unsafe extern "system" fn frame_dispatch(
+    window: Handle,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    if msg == WM_ERASEBKGND {
+        let owner = unsafe { GetParent(window) };
+        if let Some(app) =
+            unsafe { (GetWindowLongPtrW(owner, GWLP_USERDATA) as *const App).as_ref() }
+        {
+            paint_background(window, wparam as Handle, app.brush(true));
+            return 1;
+        }
+    }
+    unsafe { DefWindowProcW(window, msg, wparam, lparam) }
+}
+
 unsafe extern "system" fn viewport_dispatch(
     window: Handle,
     msg: u32,
@@ -890,7 +1022,7 @@ unsafe extern "system" fn viewport_dispatch(
     lparam: isize,
 ) -> isize {
     unsafe {
-        let parent = GetParent(window);
+        let parent = GetParent(GetParent(window));
         match msg {
             WM_COMMAND | WM_NOTIFY | WM_DRAWITEM | WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC
             | WM_VSCROLL | WM_MOUSEWHEEL => SendMessageW(parent, msg, wparam, lparam),
@@ -898,6 +1030,9 @@ unsafe extern "system" fn viewport_dispatch(
                 let app = (GetWindowLongPtrW(parent, GWLP_USERDATA) as *const App).as_ref();
                 if let Some(app) = app {
                     paint_background(window, wparam as Handle, app.brush(true));
+                    if app.page.get() == Page::Settings && !app.contrast.get() {
+                        app.paint_settings(wparam as Handle);
+                    }
                     return 1;
                 }
                 DefWindowProcW(window, msg, wparam, lparam)
@@ -954,7 +1089,7 @@ unsafe extern "system" fn dispatch(
                 app.layout();
             }
             WM_ERASEBKGND => {
-                paint_background(window, wparam as Handle, app.brush(false));
+                app.paint_shell(wparam as Handle);
                 return 1;
             }
             WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
@@ -970,7 +1105,7 @@ unsafe extern "system" fn dispatch(
                 ]
                 .into_iter()
                 .chain(app.navigation)
-                .chain([app.home.table.action, app.project.table.action])
+                .chain([app.project.table.action])
                 .chain(app.home.controls())
                 .chain(app.project.controls())
                 .chain(app.versions.controls())
@@ -986,7 +1121,7 @@ unsafe extern "system" fn dispatch(
                     if app.contrast.get() {
                         GetSysColor(8)
                     } else {
-                        color(29, 43, 64)
+                        color(40, 40, 35)
                     },
                 );
                 SetBkColor(
@@ -1006,24 +1141,45 @@ unsafe extern "system" fn dispatch(
                 } else if control == app.status_text && app.failed.get() {
                     color(157, 45, 31)
                 } else if control == app.status_text {
-                    color(80, 95, 116)
+                    color(104, 102, 95)
                 } else {
-                    color(29, 43, 64)
+                    color(40, 40, 35)
                 };
                 unsafe {
                     SetTextColor(wparam as Handle, foreground);
                     SetBkMode(wparam as Handle, 1);
-                    return app.brush(GetParent(control) == app.viewport) as isize;
+                    return if control == app.brand || control == app.status_text {
+                        app.brush(true)
+                    } else if app.page.get() == Page::Settings
+                        && app.settings.controls().any(|item| item == control)
+                        && !app.contrast.get()
+                    {
+                        app.surfaces.panel
+                    } else {
+                        app.brush(GetParent(control) == app.viewport)
+                    } as isize;
                 }
             }
             WM_DRAWITEM => {
                 let item = unsafe { &*(lparam as *const DrawItem) };
-                let table = match item.control_id as u16 {
-                    home::TABLE => Some(&app.home.table),
-                    project_page::TABLE => Some(&app.project.table),
-                    _ => None,
-                };
-                if let Some(table) = table {
+                if app
+                    .home
+                    .draw(item, app.contrast.get(), app.dpi.get(), &app.input)
+                    || app
+                        .project
+                        .draw(item, app.dpi.get(), app.contrast.get(), &app.input)
+                    || app.versions.draw(
+                        item,
+                        app.fonts.borrow().regular,
+                        app.contrast.get(),
+                        app.dpi.get(),
+                        &app.input,
+                    )
+                {
+                    return 1;
+                }
+                if item.control_id == project_page::TABLE as u32 {
+                    let table = &app.project.table;
                     table.draw(
                         item,
                         app.fonts.borrow().regular,
@@ -1046,23 +1202,15 @@ unsafe extern "system" fn dispatch(
             WM_NOTIFY => {
                 let notice = unsafe { &*(lparam as *const Notification) };
                 match (notice.id as u16, notice.code) {
-                    (id @ (home::TABLE | project_page::TABLE), table::DOUBLE_CLICK) => {
-                        let item = unsafe { &*(lparam as *const ItemNotice) };
-                        let detail = match (id, app.page.get()) {
-                            (home::TABLE, Page::Home) => Some(home::DETAILS),
-                            (project_page::TABLE, Page::Project) => Some(project_page::DETAILS),
-                            _ => None,
-                        };
-                        if item.item >= 0
-                            && let Some(detail) = detail
-                        {
-                            unsafe { PostMessageW(window, WM_COMMAND, detail as usize, 0) };
-                        }
-                    }
-                    (home::TABLE, table::ITEM_CHANGED | table::END_SCROLL)
-                        if !app.home.table.updating.get() =>
+                    (project_page::TABLE, table::DOUBLE_CLICK)
+                        if app.page.get() == Page::Project =>
                     {
-                        app.home.table.sync_action();
+                        let item = unsafe { &*(lparam as *const ItemNotice) };
+                        if item.item >= 0 {
+                            unsafe {
+                                PostMessageW(window, WM_COMMAND, project_page::DETAILS as usize, 0)
+                            };
+                        }
                     }
                     (project_page::TABLE, table::END_SCROLL) => app.project.table.sync_action(),
                     (project_page::TABLE, table::ITEM_CHANGED)
@@ -1135,8 +1283,11 @@ fn run_window() -> Result<()> {
     prepare();
     let _com = Com::initialize()?;
     table::initialize()?;
+    home::register_picker()?;
+    project_page::register_picker()?;
     // COLOR_WINDOW + 1 lets Windows supply a brush during initial creation.
     register(CLASS, 6usize as Handle, dispatch)?;
+    register(CONTENT_FRAME, 6usize as Handle, frame_dispatch)?;
     register(VIEWPORT, 6usize as Handle, viewport_dispatch)?;
     register(FADE, 6usize as Handle, DefWindowProcW)?;
     super::text_panel::register_panel()?;
@@ -1145,8 +1296,8 @@ fn run_window() -> Result<()> {
         "Cart",
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
         null_mut(),
-        1040,
-        680,
+        900,
+        590,
     )?;
     let mut app = match App::new(window) {
         Ok(app) => Box::new(app),
@@ -1188,7 +1339,8 @@ fn run_window() -> Result<()> {
                 if ours {
                     app.input.input(window, &event);
                     if matches!(event.message, WM_MOUSEMOVE | WM_MOUSELEAVE) {
-                        for table in [&app.home.table, &app.project.table] {
+                        {
+                            let table = &app.project.table;
                             if event.message == WM_MOUSEMOVE {
                                 if event.window == table.window {
                                     table.hover(table.hit(event.lparam));
@@ -1202,7 +1354,7 @@ fn run_window() -> Result<()> {
                     }
                 }
                 let keyboard = ours && event.message == WM_KEYDOWN;
-                let table = [&app.home.table, &app.project.table]
+                let table = [&app.project.table]
                     .into_iter()
                     .find(|table| table.window == event.window);
                 let wheel = table

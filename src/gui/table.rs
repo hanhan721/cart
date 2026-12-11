@@ -104,6 +104,7 @@ pub struct Table {
     column_widths: Cell<[i32; 4]>,
     action_width: Cell<i32>,
     hovered: Cell<Option<usize>>,
+    project_list: bool,
     pub updating: Cell<bool>,
 }
 
@@ -137,6 +138,7 @@ impl Table {
             column_widths: Cell::new([0; 4]),
             action_width: Cell::new(0),
             hovered: Cell::new(None),
+            project_list: false,
             updating: Cell::new(false),
         };
         table.send(54, 0, 0x0001_0020); // Full row selection and double buffering.
@@ -153,13 +155,22 @@ impl Table {
         Ok(table)
     }
 
+    pub fn project_list(mut self) -> Self {
+        self.project_list = true;
+        for heading in self.headings {
+            unsafe { ShowWindow(heading, 0) };
+        }
+        self
+    }
+
     fn send(&self, offset: u32, wparam: usize, lparam: isize) -> isize {
         unsafe { SendMessageW(self.window, LVM + offset, wparam, lparam) }
     }
 
-    pub fn controls(&self) -> [Handle; 5] {
-        let [first, second, third, fourth] = self.headings;
-        [first, second, third, fourth, self.window]
+    pub fn controls(&self) -> impl Iterator<Item = Handle> {
+        [self.window]
+            .into_iter()
+            .chain(self.headings.into_iter().filter(|_| !self.project_list))
     }
 
     pub fn set_fonts(&self, dpi: u32, font: Handle, heading: Handle) {
@@ -168,7 +179,8 @@ impl Table {
         for label in self.headings {
             set_font(label, heading);
         }
-        let spacing = unsafe { ImageList_Create(1, scale(dpi, 33), 0x20, 0, 1) };
+        let row_height = if self.project_list { 54 } else { 33 };
+        let spacing = unsafe { ImageList_Create(1, scale(dpi, row_height), 0x20, 0, 1) };
         if !spacing.is_null() {
             self.send(3, 1, spacing as isize); // LVSIL_SMALL supplies the row height.
             let previous = self.row_height.replace(spacing);
@@ -180,6 +192,14 @@ impl Table {
 
     pub fn layout(&self, dpi: u32, area: (i32, i32, i32, i32), weights: [i32; 4]) {
         let (x, y, width, height) = area;
+        if self.project_list {
+            place(self.window, dpi, x, y, width, height);
+            self.send(30, 0, scale(dpi, width.saturating_sub(18)) as isize);
+            for index in 1..5 {
+                self.send(30, index, 0);
+            }
+            return;
+        }
         place(self.window, dpi, x, y + 29, width, height - 29);
         let actions = action_width(self.action, dpi, 74);
         self.action_width.set(scale(dpi, actions));
@@ -288,6 +308,10 @@ impl Table {
         }
     }
 
+    pub fn row_hovered(&self, index: usize) -> bool {
+        self.hovered.get() == Some(index)
+    }
+
     fn row_bounds(&self, index: usize) -> Option<Rect> {
         let mut bounds = Rect::default(); // LVIR_BOUNDS
         (self.send(14, index, &mut bounds as *mut Rect as isize) != 0).then_some(bounds)
@@ -301,7 +325,8 @@ impl Table {
     }
 
     pub fn sync_action(&self) {
-        if unsafe { GetWindowLongPtrW(self.window, -16) } & WS_VISIBLE as isize != 0
+        if !self.project_list
+            && unsafe { GetWindowLongPtrW(self.window, -16) } & WS_VISIBLE as isize != 0
             && let Some(row) = self.selected().and_then(|index| self.visible_row(index))
             && self.action_width.get() > 0
         {
