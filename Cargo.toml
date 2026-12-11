@@ -15,7 +15,6 @@ url = "2"
 zip = { version = "6", default-features = false, features = ["deflate"] }
 
 [profile.release]
-# Keep desktop-only Win32 imports out of the console executable and shims.
 lto = "thin"
 strip = "symbols"
 panic = "abort"

@@ -26,10 +26,6 @@ mod shims;
 mod tool_exec;
 #[cfg(windows)]
 mod user_env;
-#[cfg(windows)]
-pub mod gui;
-#[cfg(windows)]
-mod setup_shell;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 use tools::{Inventory, discover, inventory_data};

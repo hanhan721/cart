@@ -1,5 +1,5 @@
 use super::http::{Client, Response, StatusError};
-use super::{Asset, Event, Reporter};
+use super::{Asset, Reporter};
 use crate::{Result, choose};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
@@ -61,19 +61,13 @@ pub(super) fn fetch_with(
     cache: &Path,
     tool: &str,
     asset: &Asset,
-    reporter: Reporter<'_>,
+    reporter: Reporter,
 ) -> Result<Downloaded> {
     let key = format!("{tool}-{}-{}", asset.version, asset.sha256());
     let verified_dir = cache.join("verified");
     let archive = verified_dir.join(format!("{key}.zip"));
     if archive.try_exists()? {
         if partial_size(&archive)? <= MAX_SIZE {
-            if reporter.observer.is_some() {
-                reporter.stage(choose(
-                    "Checking the local ZIP cache…",
-                    "正在检查本地 ZIP 缓存…",
-                ));
-            }
             let (size, sha256, file) = open_and_hash(&archive)?;
             if matches_archive(asset, size, &sha256) {
                 reporter.stderr(format!(
@@ -200,7 +194,7 @@ fn transfer(
     part: &Path,
     asset: &Asset,
     offset: u64,
-    reporter: Reporter<'_>,
+    reporter: Reporter,
 ) -> Result<()> {
     let mut headers = String::from("Accept-Encoding: identity\r\n");
     let etag_path = part.with_extension("etag");
@@ -307,7 +301,7 @@ fn transfer(
     } else {
         reporter.stderr(choose("Downloading…", "正在下载…"));
     }
-    let result = copy_response(&mut response, &mut file, start, total, reporter);
+    let result = copy_response(&mut response, &mut file, start, total);
     file.flush()?;
     result
 }
@@ -347,15 +341,11 @@ fn copy_response(
     file: &mut File,
     start: u64,
     total: Option<u64>,
-    reporter: Reporter<'_>,
 ) -> Result<()> {
     let progress = io::stderr().is_terminal();
     let began = Instant::now();
     let mut last_update = began;
     let mut done = start;
-    if let Some(observer) = reporter.observer {
-        observer.event(Event::Bytes { done, total });
-    }
     let mut buffer = [0; 64 * 1024];
     let result = (|| -> Result<()> {
         loop {
@@ -377,14 +367,12 @@ fn copy_response(
             }
             file.write_all(&buffer[..count])?;
             done += count as u64;
-            if (progress || reporter.observer.is_some())
+            if progress
                 && (last_update.elapsed() >= Duration::from_millis(250) || Some(done) == total)
             {
                 const MIB: f64 = 1024.0 * 1024.0;
                 let speed = (done - start) as f64 / MIB / began.elapsed().as_secs_f64().max(0.001);
-                if let Some(observer) = reporter.observer {
-                    observer.event(Event::Bytes { done, total });
-                } else if let Some(total) = total {
+                if let Some(total) = total {
                     eprint!(
                         "\r{:.1}/{:.1} MiB  {speed:.1} MiB/s    ",
                         done as f64 / MIB,
@@ -402,9 +390,7 @@ fn copy_response(
         Ok(())
     })();
     if progress && last_update != began {
-        if reporter.observer.is_none() {
-            eprintln!();
-        }
+        eprintln!();
     }
     result
 }

@@ -28,14 +28,6 @@ impl PowerShell {
         let mut version = self.version.split('.').map(str::parse::<u32>);
         matches!((version.next(), version.next()), (Some(Ok(major)), Some(Ok(minor))) if (major, minor) >= (7, 2))
     }
-
-    pub(crate) fn permits_activation(&self) -> bool {
-        self.supported() && self.language == "FullLanguage"
-    }
-
-    pub(crate) fn permits_profile(&self) -> bool {
-        self.permits_activation() && !matches!(self.policy.as_str(), "Restricted" | "AllSigned")
-    }
 }
 
 fn candidates() -> Vec<PathBuf> {
@@ -138,11 +130,6 @@ pub(crate) fn installed_shells() -> (Option<PowerShell>, Option<PowerShell>) {
     (supported, legacy)
 }
 
-pub(crate) fn installed_shell() -> Option<PowerShell> {
-    let (supported, legacy) = installed_shells();
-    supported.or(legacy)
-}
-
 #[derive(Clone, Copy)]
 enum Encoding {
     Utf8,
@@ -233,31 +220,6 @@ fn matching_block(text: &str, command: &str) -> Option<String> {
 
 fn has_markers(text: &str) -> bool {
     text.lines().any(|line| line == START || line == END)
-}
-
-pub(crate) enum ProfileBlock {
-    Present,
-    Changed,
-    Missing,
-}
-
-pub(crate) fn inspect_profile(path: &Path, command: &str) -> io::Result<ProfileBlock> {
-    let original = read_profile(path)?;
-    let (_, text) = Encoding::decode(original.as_deref().unwrap_or_default())?;
-    if has_markers(&text)
-        && text
-            .lines()
-            .any(|line| line.starts_with("# SIG # Begin signature block"))
-    {
-        return Ok(ProfileBlock::Changed);
-    }
-    Ok(if matching_block(&text, command).is_some() {
-        ProfileBlock::Present
-    } else if has_markers(&text) {
-        ProfileBlock::Changed
-    } else {
-        ProfileBlock::Missing
-    })
 }
 
 pub(crate) fn update_profile(
@@ -357,7 +319,7 @@ pub(crate) fn write_daemon_loader(executable: &Path, path: &Path) -> io::Result<
     write_replace(path, &daemon_loader(executable)?)
 }
 
-pub(crate) fn daemon_loader(executable: &Path) -> io::Result<Vec<u8>> {
+fn daemon_loader(executable: &Path) -> io::Result<Vec<u8>> {
     let output = Command::new(executable)
         .args(["init", "pwsh", "--daemon"])
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW

@@ -1,10 +1,8 @@
 use crate::Result;
 use crate::messages::{choose, io_error};
 use crate::tools::{self, Installation};
-use std::collections::BTreeMap;
-use std::ffi::{OsString, c_void};
+use std::ffi::c_void;
 use std::io;
-use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
 use std::ptr::{null, null_mut};
 
@@ -24,7 +22,6 @@ const ERROR_NO_MORE_ITEMS: i32 = 259;
 const MAX_VALUE_NAME: usize = 16_383;
 const MAX_ENV_LENGTH: usize = 32_767;
 const GLOBAL_TOOLS: &str = r"Software\cart-cli\GlobalTools";
-const SETUP: &str = r"Software\cart-cli\Setup";
 const SYSTEM_ENVIRONMENT: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
 
 #[link(name = "advapi32")]
@@ -78,7 +75,6 @@ unsafe extern "system" {
         length: u32,
     ) -> i32;
     fn RegDeleteValueW(key: Hkey, name: *const u16) -> i32;
-    fn OpenProcessToken(process: *mut c_void, access: u32, token: *mut *mut c_void) -> i32;
 }
 
 #[link(name = "kernel32")]
@@ -90,14 +86,6 @@ unsafe extern "system" {
         right_length: i32,
         ignore_case: i32,
     ) -> i32;
-    fn GetCurrentProcess() -> *mut c_void;
-    fn CloseHandle(handle: *mut c_void) -> i32;
-}
-
-#[link(name = "userenv")]
-unsafe extern "system" {
-    fn CreateEnvironmentBlock(block: *mut *mut u16, token: *mut c_void, inherit: i32) -> i32;
-    fn DestroyEnvironmentBlock(block: *mut u16) -> i32;
 }
 
 #[link(name = "user32")]
@@ -114,13 +102,6 @@ unsafe extern "system" {
 }
 
 pub fn set(tool: &str, installation: &Installation) -> Result<()> {
-    for warning in set_reported(tool, installation)? {
-        eprintln!("{warning}");
-    }
-    Ok(())
-}
-
-pub(crate) fn set_reported(tool: &str, installation: &Installation) -> Result<Vec<String>> {
     let (sid, _) = crate::daemon::identity()?;
     {
         let _lock = crate::project_lock::acquire_named(
@@ -137,19 +118,24 @@ pub(crate) fn set_reported(tool: &str, installation: &Installation) -> Result<Ve
     }
     // Registry writes have committed. An unresponsive window cannot undo them.
     broadcast();
-    Ok(match Key::open_at(HKEY_LOCAL_MACHINE, SYSTEM_ENVIRONMENT)
+    match Key::open_at(HKEY_LOCAL_MACHINE, SYSTEM_ENVIRONMENT)
         .and_then(|key| system_environment_warnings(key.as_ref(), &installation.home_env))
     {
-        Ok(warnings) => warnings,
-        Err(error) => vec![format!(
+        Ok(warnings) => {
+            for warning in warnings {
+                eprintln!("{warning}");
+            }
+        }
+        Err(error) => eprintln!(
             "{} {}",
             choose(
                 "Warning: could not check system environment variables.",
                 "警告：无法检查系统级环境变量。",
             ),
             io_error(&error),
-        )],
-    })
+        ),
+    }
+    Ok(())
 }
 
 fn system_environment_warnings(key: Option<&Key>, home_env: &[String]) -> io::Result<Vec<String>> {
@@ -242,113 +228,6 @@ pub fn list_home_values(names: &[String]) -> Result<Vec<(String, Option<String>)
             Ok((name.clone(), value))
         })
         .collect()
-}
-
-pub(crate) fn fresh_environment() -> io::Result<BTreeMap<String, (String, OsString)>> {
-    let mut token = null_mut();
-    // CreateEnvironmentBlock requires TOKEN_QUERY and TOKEN_DUPLICATE on a primary token.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), 0x0008 | 0x0002, &mut token) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let mut block = null_mut();
-    let created = if unsafe { CreateEnvironmentBlock(&mut block, token, 0) } == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    };
-    unsafe { CloseHandle(token) };
-    created?;
-
-    let mut variables = BTreeMap::new();
-    let mut start = block;
-    // Win32 returns a double-NUL-terminated block of NUL-terminated name=value strings.
-    unsafe {
-        while *start != 0 {
-            let mut end = start;
-            while *end != 0 {
-                end = end.add(1);
-            }
-            let entry = std::slice::from_raw_parts(start, end.offset_from(start) as usize);
-            if let Some(split) = entry.iter().position(|&unit| unit == u16::from(b'='))
-                && split > 0
-                && let Ok(name) = String::from_utf16(&entry[..split])
-            {
-                variables.insert(name.to_uppercase(), (name, OsString::from_wide(&entry[split + 1..])));
-            }
-            start = end.add(1);
-        }
-        DestroyEnvironmentBlock(block);
-    }
-    Ok(variables)
-}
-
-pub(crate) fn setup_text(name: &str) -> io::Result<Option<String>> {
-    Ok(match SetupState::open(false)? {
-        Some(key) => key.text(name)?,
-        None => None,
-    })
-}
-
-pub(crate) enum SetupValue {
-    Text(Option<String>),
-    Number(Option<u32>),
-}
-
-pub(crate) struct SetupState(Key);
-
-impl SetupState {
-    pub fn open(write: bool) -> io::Result<Option<Self>> {
-        let access = KEY_QUERY_VALUE | if write { KEY_SET_VALUE } else { 0 };
-        Ok(Key::open_access(HKEY_CURRENT_USER, SETUP, access)?.map(Self))
-    }
-
-    pub fn text(&self, name: &str) -> io::Result<Option<String>> {
-        Ok(self.0.get(name)?.map(|value| value.text))
-    }
-
-    pub fn number(&self, name: &str) -> io::Result<Option<u32>> {
-        let name = wide(name);
-        let mut number = 0u32;
-        let mut size = size_of::<u32>() as u32;
-        let result = unsafe { RegGetValueW(self.0.0, null(), name.as_ptr(), 0x10, null_mut(), (&mut number as *mut u32).cast(), &mut size) };
-        if result == ERROR_FILE_NOT_FOUND { return Ok(None); }
-        checked(result)?;
-        Ok(Some(number))
-    }
-
-    pub fn apply(&self, changes: &[(&str, SetupValue)]) -> io::Result<()> {
-        let before = changes.iter().map(|(name, value)| match value {
-            SetupValue::Text(_) => self.text(name).map(SetupValue::Text),
-            SetupValue::Number(_) => self.number(name).map(SetupValue::Number),
-        }).collect::<io::Result<Vec<_>>>()?;
-        for (index, (name, value)) in changes.iter().enumerate() {
-            if let Err(error) = self.write(name, value) {
-                for ((name, _), value) in changes[..index].iter().zip(&before).rev() {
-                    if let Err(rollback) = self.write(name, value) {
-                        return Err(io::Error::other(format!("{} ({error}; {rollback})", choose(
-                            "Could not save or fully restore Cart's settings. Re-run Setup to repair the installation.",
-                            "无法保存或完整恢复 Cart 设置。请重新运行安装程序修复。",
-                        ))));
-                    }
-                }
-                return Err(error);
-            }
-        }
-        Ok(())
-    }
-
-    fn write(&self, name: &str, value: &SetupValue) -> io::Result<()> {
-        match value {
-            SetupValue::Text(Some(text)) => self.0.write(name, Some(&RegistryValue::new(text, REG_SZ)
-                .map_err(|error| io::Error::other(error.to_string()))?)),
-            SetupValue::Number(Some(number)) => {
-                let name = wide(name);
-                let raw = number.to_le_bytes();
-                checked(unsafe { RegSetValueExW(self.0.0, name.as_ptr(), 0, 4, raw.as_ptr(), raw.len() as u32) })
-            }
-            SetupValue::Text(None) | SetupValue::Number(None) => self.0.write(name, None),
-        }
-    }
 }
 
 pub fn selection_homes<'a>(
@@ -630,14 +509,10 @@ impl Key {
     }
 
     fn open_at(root: Hkey, path: &str) -> io::Result<Option<Self>> {
-        Self::open_access(root, path, KEY_QUERY_VALUE)
-    }
-
-    fn open_access(root: Hkey, path: &str, access: u32) -> io::Result<Option<Self>> {
         let path = wide(path);
         let mut key = null_mut();
         let status = unsafe {
-            RegOpenKeyExW(root, path.as_ptr(), 0, access, &mut key)
+            RegOpenKeyExW(root, path.as_ptr(), 0, KEY_QUERY_VALUE, &mut key)
         };
         if status == ERROR_FILE_NOT_FOUND {
             return Ok(None);

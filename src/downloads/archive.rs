@@ -1,4 +1,4 @@
-use super::{ARCHIVE_RECORD, Confirmation, Reporter, confirm, interactive};
+use super::{ARCHIVE_RECORD, Reporter, confirm, interactive};
 use crate::{Result, choose, doctor, tools};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -27,7 +27,7 @@ impl<'a> Destination<'a> {
         tool: &'a str,
         version: &str,
         reinstall: bool,
-        reporter: Reporter<'_>,
+        reporter: Reporter,
     ) -> Result<Preparation<'a>> {
         let cache = root.join(".cart-downloads");
         let tool_dir = root.join(tool);
@@ -40,38 +40,28 @@ impl<'a> Destination<'a> {
         let existing = installation_exists(&path)?;
         if existing && !reinstall {
             if !reporter.quiet_stdout {
-                let instruction = if reporter.observer.is_some() {
-                    choose(
-                        "already exists. Select Reinstall to replace it.",
-                        "已存在。勾选“重新安装”可以替换它。",
-                    )
-                } else {
-                    choose(
-                        "already exists. Use --reinstall to replace it.",
-                        "已存在。可使用 --reinstall 重新安装。",
-                    )
-                };
+                let instruction = choose(
+                    "already exists. Use --reinstall to replace it.",
+                    "已存在。可使用 --reinstall 重新安装。",
+                );
                 reporter.stdout(format!("{tool}@{version} {instruction}"));
             }
             return Ok(Preparation::Existing);
         }
         if existing {
-            let approved = if let Some(observer) = reporter.observer {
-                observer.confirm(Confirmation::Replace(path.clone()))?
-            } else {
-                if !interactive() {
-                    return Err(choose(
-                        "Reinstall requires an interactive terminal",
-                        "重新安装需要交互式终端确认",
-                    )
-                    .into());
-                }
-                confirm(&format!(
-                    "{} {}",
-                    choose("Replace", "是否替换"),
-                    path.display()
-                ))?
-            };
+            if !interactive() {
+                return Err(choose(
+                    "Reinstall requires an interactive terminal",
+                    "重新安装需要交互式终端确认",
+                )
+                .into());
+            }
+            let approved = confirm(&format!(
+                "{} {}",
+                choose("Replace", "是否替换"),
+                path.display()
+            ))?;
+
             if !approved {
                 reporter.stdout(choose("Reinstall cancelled.", "已取消重新安装。"));
                 return Ok(Preparation::Cancelled);
@@ -94,7 +84,7 @@ impl<'a> Destination<'a> {
         archive: File,
         sha256: &str,
         probe: bool,
-        reporter: Reporter<'_>,
+        reporter: Reporter,
     ) -> Result<()> {
         let rules = tools::rules(self.root)?;
         let rule = &rules[self.tool];
@@ -106,12 +96,7 @@ impl<'a> Destination<'a> {
             let home = find_home(&self.stage, &rule.exe)?;
             if probe {
                 reporter.stage(choose("Checking tool version…", "正在检查工具版本…"));
-                doctor::verify(
-                    self.tool,
-                    &self.version,
-                    &rule.installation(home.clone()),
-                    reporter.observer.is_some(),
-                )?;
+                doctor::verify(self.tool, &self.version, &rule.installation(home.clone()))?;
             }
             let mut record = File::create_new(home.join(ARCHIVE_RECORD))?;
             writeln!(record, "{sha256}")?;

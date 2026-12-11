@@ -347,58 +347,20 @@ impl Drop for PipeAddress {
 }
 
 pub fn stop_installed(executable: &Path) -> Result<()> {
-    stop_installed_reported(executable, |event| match event {
-        StopEvent::Stopping => println!("cart-daemon-stopping"),
-        StopEvent::TimedOut => println!("cart-daemon-stop-timeout"),
-    })
-}
-
-pub(crate) enum StopEvent {
-    Stopping,
-    TimedOut,
-}
-
-pub(crate) fn stop_installed_reported(executable: &Path, notify: impl Fn(StopEvent)) -> Result<()> {
     for version in [2, 1] {
-        if let Server::Owned { pid, query } = installed_server(executable, version)? {
-            stop_server(pid, query, &notify)?;
-        }
+        stop_installed_version(executable, version)?;
     }
     Ok(())
 }
 
-#[derive(Default)]
-pub(crate) struct InstalledStatus {
-    pub own: bool,
-    pub other: bool,
-}
-
-pub(crate) fn installed_status(executable: &Path) -> Result<InstalledStatus> {
-    let mut result = InstalledStatus::default();
-    for version in [2, 1] {
-        match installed_server(executable, version)? {
-            Server::Absent => {}
-            Server::Other => result.other = true,
-            Server::Owned { .. } => result.own = true,
-        }
-    }
-    Ok(result)
-}
-
-enum Server {
-    Absent,
-    Other,
-    Owned { pid: u32, query: OwnedHandle },
-}
-
-fn installed_server(executable: &Path, version: u32) -> Result<Server> {
+fn stop_installed_version(executable: &Path, version: u32) -> Result<()> {
     let address = PipeAddress::new(version)?;
     let name = OsString::from_wide(&address.name[..address.name.len() - 1]);
     let deadline = Instant::now() + REQUEST_TIMEOUT;
     let pipe = loop {
         match fs::OpenOptions::new().read(true).write(true).open(&name) {
             Ok(pipe) => break pipe,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Server::Absent),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) if error.raw_os_error() == Some(231) && Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(20)); // ERROR_PIPE_BUSY
             }
@@ -416,7 +378,7 @@ fn installed_server(executable: &Path, version: u32) -> Result<Server> {
     if query.is_null() {
         let error = io::Error::last_os_error();
         return if error.raw_os_error() == Some(87) {
-            Ok(Server::Absent)
+            Ok(())
         } else {
             Err(error.into())
         };
@@ -426,7 +388,7 @@ fn installed_server(executable: &Path, version: u32) -> Result<Server> {
     let mut size = image.len() as u32;
     unsafe {
         if WaitForSingleObject(query.as_raw_handle(), 0) == 0 {
-            return Ok(Server::Absent);
+            return Ok(());
         }
         checked(QueryFullProcessImageNameW(
             query.as_raw_handle(),
@@ -437,14 +399,11 @@ fn installed_server(executable: &Path, version: u32) -> Result<Server> {
     }
     let image = PathBuf::from(OsString::from_wide(&image[..size as usize]));
     if fs::canonicalize(image)? != fs::canonicalize(executable)? {
-        return Ok(Server::Other);
+        return Ok(());
     }
-    Ok(Server::Owned { pid, query })
-}
 
-fn stop_server(pid: u32, query: OwnedHandle, notify: &impl Fn(StopEvent)) -> Result<()> {
     // The daemon holds only in-memory caches. Wait for its image to unlock before copying files.
-    notify(StopEvent::Stopping);
+    println!("cart-daemon-stopping");
     unsafe {
         let process = OpenProcess(1, 0, pid); // PROCESS_TERMINATE
         if process.is_null() {
@@ -462,7 +421,7 @@ fn stop_server(pid: u32, query: OwnedHandle, notify: &impl Fn(StopEvent)) -> Res
             return Err(error.into());
         }
         if WaitForSingleObject(query.as_raw_handle(), 2000) != 0 {
-            notify(StopEvent::TimedOut);
+            println!("cart-daemon-stop-timeout");
             return Err(choose(
                 "Timed out waiting for the installed Cart background process to stop",
                 "等待此安装的 Cart 后台进程退出超时。",
