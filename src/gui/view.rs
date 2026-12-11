@@ -1,0 +1,1674 @@
+use super::{model::*, paint::*};
+use Action::*;
+pub struct Ui<'a, 'b> {
+    pub a: &'a mut App,
+    pub d: &'a Draw<'b>,
+    pub w: f32,
+    pub h: f32,
+    pub clip: R,
+}
+impl Ui<'_, '_> {
+    fn hit(&mut self, id: Action, b: R) {
+        let b = b.intersect(self.clip);
+        if b.w > 0. && b.h > 0. {
+            self.a.hits.push((id, b));
+        }
+    }
+    fn hover(&self, id: Action) -> f32 {
+        *self.a.hover_anim.get(&id).unwrap_or(&0.)
+    }
+    fn press(&self, id: Action) -> f32 {
+        *self.a.press_anim.get(&id).unwrap_or(&0.)
+    }
+    fn ring(&self, id: Action, b: R, rad: f32) {
+        if self.a.keyboard && self.a.focus == Some(id) {
+            self.d.box_(b.inset(2.), rad, 0, 0xff787065);
+        }
+    }
+    fn shadow(&self, b: R, rad: f32, level: f32) {
+        for i in (1..=4).rev() {
+            let v = i as f32 * level;
+            self.d.box_(
+                b.inset(-v * 0.6).shift(0., v * 0.75),
+                rad + v * 0.6,
+                0x04392e21,
+                0,
+            );
+        }
+    }
+    fn button(&mut self, id: Action, b: R, s: &str, icon: &str, kind: u8) {
+        self.hit(id, b);
+        let h = self.hover(id);
+        let p = self.press(id);
+        let b = b.inset(p * 1.4).shift(0., if kind == 1 { -h } else { 0. });
+        let (bg, ink, border) = match kind {
+            1 => (mix(RED, 0xff942d1b, h), PAPER, 0xffa4361e),
+            2 => (mix(PAPER, SOFT, h), INK, 0xffd1cfc7),
+            3 => (mix(PEACH, 0xfff5d9c9, h), RED, 0),
+            4 => (mix(SOFT, LINE, h), MUTED, 0),
+            _ => (mix(0x00f4f1ec, 0xfff4f1ec, h), MUTED, 0),
+        };
+        if kind == 1 || kind == 2 {
+            self.shadow(b, b.h / 2., 0.4 + h * 0.4);
+        }
+        self.d.box_(b, b.h / 2., bg, border);
+        if icon.is_empty() {
+            self.d.label(b, s, 13, true, ink, 1)
+        } else {
+            let size = 16.;
+            let x = if s.is_empty() {
+                b.x + (b.w - size) / 2.
+            } else {
+                b.x + 10.
+            };
+            let y = b.y + (b.h - size) / 2.;
+            let saved = self.d.g.save();
+            self.d.g.translate(x + 8., y + 8.);
+            self.d.g.rotate(match icon {
+                "refresh" => 35. * h,
+                "plus" => 90. * h,
+                "down"
+                    if matches!(
+                        (id, self.a.modal),
+                        (Draft, Some(Modal::Draft)) | (Projects, Some(Modal::Projects))
+                    ) =>
+                {
+                    180. * (self.a.start.elapsed().as_secs_f32() / 0.225).min(1.)
+                }
+                _ => 0.,
+            });
+            self.d.icon(
+                icon,
+                r(
+                    -8. + if icon == "back" { -2. * h } else { 0. },
+                    -8. + if icon == "download" { 2. * h } else { 0. },
+                    size,
+                    size,
+                ),
+                ink,
+            );
+            self.d.g.restore(saved);
+            self.d.label(
+                r(x + 20., b.y, b.w - (x - b.x) - 24., b.h),
+                s,
+                13,
+                true,
+                ink,
+                0,
+            );
+        }
+        self.ring(id, b, b.h / 2.);
+    }
+    fn field(&mut self, id: Action, b: R, placeholder: &str) {
+        self.hit(id, b);
+        self.d.box_(
+            b,
+            10.,
+            PAPER,
+            if self.a.active_edit == Some(id) {
+                0xff87847b
+            } else {
+                0xffd1cfc7
+            },
+        );
+        let left = if id == Search {
+            self.d
+                .icon("search", r(b.x + 10., b.y + 8., 17., 17.), MUTED);
+            33.
+        } else {
+            9.
+        };
+        let inner = r(b.x + left, b.y + 3., b.w - left - 7., b.h - 6.);
+        if self.a.active_edit == Some(id) {
+            self.a.edit = Some((id, inner));
+        } else {
+            let text = self.a.value(id);
+            self.d.label(
+                inner,
+                if text.is_empty() { placeholder } else { text },
+                14,
+                false,
+                if text.is_empty() { MUTED } else { INK },
+                0,
+            );
+        }
+        self.ring(id, b, 10.);
+    }
+    pub fn shell(&mut self) {
+        let (w, h) = (self.w, self.h);
+        let title = if w < 790. { 44. } else { 51. };
+        self.a.title_h = title;
+        self.d.box_(r(0., 0., w, h), 0., BG, 0);
+        self.d.line(0., title, w, title, LINE, 1.);
+        let saved = self.d.g.save();
+        self.d.g.translate(29., title / 2.);
+        self.d.g.rotate(-5.);
+        self.d.box_(r(-14., -14., 28., 28.), 8., 0xffc24124, 0);
+        self.d.icon("package", r(-10., -10., 20., 20.), PAPER);
+        self.d.g.restore(saved);
+        self.d
+            .label(r(51., 0., 100., title), "Cart", 22, true, INK, 0);
+        for (i, (id, icon)) in [(Min, "min"), (Max, "max"), (Close, "close")]
+            .into_iter()
+            .enumerate()
+        {
+            let b = r(w - 132. + i as f32 * 44., 0., 44., title);
+            self.hit(id, b);
+            self.d.box_(
+                b,
+                0.,
+                mix(
+                    BG,
+                    if id == Close { 0xffc63529 } else { LINE },
+                    self.hover(id),
+                ),
+                0,
+            );
+            self.d.icon(
+                icon,
+                r(b.x + 15., b.y + (title - 14.) / 2., 14., 14.),
+                MUTED,
+            );
+        }
+        let side = w >= 790.;
+        let nav = if side {
+            r(0., title, 160., h - title - 31.)
+        } else {
+            r(0., title, w, 42.)
+        };
+        self.d.box_(nav, 0., SIDE, 0);
+        if side {
+            self.d.line(160., title, 160., h - 31., LINE, 1.)
+        } else {
+            self.d.line(0., title + 42., w, title + 42., LINE, 1.)
+        }
+        for (i, (id, s, ic)) in [
+            (Home, "本机工具", "tools"),
+            (Project, "项目", "folder"),
+            (Settings, "设置", "settings"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let b = if side {
+                r(10., title + 19. + 52. * i as f32, 140., 46.)
+            } else {
+                r(10. + i as f32 * 125., title + 4., 120., 34.)
+            };
+            let active = matches!(
+                (id, self.a.page),
+                (Home, Page::Home | Page::Detail)
+                    | (Project, Page::Project)
+                    | (Settings, Page::Settings)
+            );
+            self.hit(id, b);
+            let hov = self.hover(id);
+            let b = b
+                .shift(
+                    if side { 2. * hov } else { 0. },
+                    if side { 0. } else { -hov },
+                )
+                .inset(self.press(id));
+            if active {
+                self.shadow(b, 15., 0.8);
+            }
+            self.d.box_(
+                b,
+                15.,
+                if active {
+                    PAPER
+                } else {
+                    mix(SIDE, 0xffe9e6e0, hov)
+                },
+                if active { 0x14393123 } else { 0 },
+            );
+            self.d.icon(
+                ic,
+                r(b.x + 13., b.y + (b.h - 18.) / 2., 18., 18.),
+                if active { RED } else { MUTED },
+            );
+            self.d
+                .label(r(b.x + 42., b.y, b.w - 43., b.h), s, 15, active, INK, 0);
+            self.ring(id, b, 14.);
+        }
+        let by = h - 31.;
+        self.d.box_(r(0., by, w, 31.), 0., 0xfff7f6f2, 0);
+        self.d.line(0., by, w, by, LINE, 1.);
+        self.d.box_(r(13., by + 13., 6., 6.), 3., GREEN, 0);
+        self.d.label(
+            r(25., by + (1. - self.a.status_t) * 6., w - 312., 30.),
+            &self.a.status,
+            12,
+            false,
+            MUTED,
+            0,
+        );
+        if self.a.page == Page::Home {
+            self.d.label(
+                r(w - 315., by, 135., 30.),
+                "支持 4 种语言工具",
+                11,
+                false,
+                MUTED,
+                2,
+            );
+        }
+        self.d
+            .label(r(w - 176., by, 86., 30.), "示例数据", 11, false, MUTED, 1);
+        self.d.line(w - 108., by + 8., w - 108., by + 23., LINE, 1.);
+        self.button(Log, r(w - 105., by + 3., 102., 25.), "操作日志", "log", 0);
+    }
+    pub fn content(&self) -> R {
+        if self.w >= 790. {
+            r(161., 51., self.w - 161., self.h - 82.)
+        } else {
+            r(0., 86., self.w, self.h - 117.)
+        }
+    }
+    pub fn page(&mut self) {
+        let b = self.content();
+        self.clip = b;
+        let saved = self.d.g.save();
+        self.d.g.clip(b);
+        self.d.box_(b, 0., BG, 0);
+        let pad = if self.w <= 660. { 12. } else { 22. };
+        let area = r(b.x + pad, b.y + 10., b.w - 2. * pad, b.h - 20.);
+        match self.a.page {
+            Page::Home => self.home(area),
+            Page::Detail => self.detail(area),
+            Page::Project => self.project(area),
+            Page::Settings => self.settings(area),
+        }
+        self.d.g.restore(saved);
+    }
+    fn home(&mut self, b: R) {
+        let compact = b.h < 385.;
+        let head = if compact { 51. } else { 75. };
+        self.d.label(
+            r(b.x, b.y, b.w - 170., if compact { 39. } else { 42. }),
+            "本机工具",
+            if compact { 22 } else { 28 },
+            true,
+            INK,
+            0,
+        );
+        let installed = self.a.local.iter().filter(|v| !v.is_empty()).count();
+        if !compact {
+            self.d.label(
+                r(b.x, b.y + 39., 200., 24.),
+                &format!("{installed} 个已安装 · {} 个未安装", 4 - installed),
+                13,
+                false,
+                MUTED,
+                0,
+            );
+        }
+        self.button(
+            Refresh,
+            r(b.x + b.w - 153., b.y + 7., 35., 35.),
+            "",
+            "refresh",
+            4,
+        );
+        self.button(
+            Pick,
+            r(b.x + b.w - 110., b.y + 6., 110., 37.),
+            "安装版本",
+            "download",
+            1,
+        );
+        let gap = if compact { 9. } else { 14. };
+        let cw = (b.w - gap) / 2.;
+        let ch = ((b.h - head - gap - 4.) / 2.).min(176.);
+        for i in 0..4 {
+            let id = Tool(i);
+            let origin = r(
+                b.x + (i % 2) as f32 * (cw + gap),
+                b.y + head + (i / 2) as f32 * (ch + gap),
+                cw,
+                ch,
+            );
+            self.hit(id, origin);
+            let hover = self.hover(id);
+            let a = origin.shift(0., -2. * hover).inset(self.press(id) * 1.5);
+            let rad = if compact { 13. } else { 19. };
+            self.shadow(a, rad, 0.65 + hover);
+            self.d
+                .box_(a, rad, WASH[i], mix(0x30393123, 0x90746b59, hover));
+            let foot = if compact { 29. } else { 38. };
+            let top = r(a.x, a.y, a.w, a.h - foot);
+            let art = (top.h - 4.).min(a.w * 0.35).min(128.);
+            self.d.art(
+                i,
+                r(
+                    a.x + a.w - art - 7.,
+                    top.y + (top.h - art) / 2. - 2. * hover,
+                    art,
+                    art,
+                ),
+                3. * hover,
+            );
+            let tx = a.x + 15.;
+            let tw = a.w - art - 22.;
+            let ty = top.y + (top.h - if compact { 61. } else { 99. }) / 2.;
+            self.d.label(
+                r(tx, ty, tw, 34.),
+                self.a.tools[i].name,
+                if compact { 22 } else { 26 },
+                true,
+                TONE[i],
+                0,
+            );
+            if !compact {
+                self.d.label(
+                    r(tx, ty + 34., tw, 19.),
+                    self.a.tools[i].source,
+                    12,
+                    false,
+                    TONE[i],
+                    0,
+                );
+            }
+            let gy = ty + if compact { 33. } else { 67. };
+            let global = &self.a.global[i];
+            if global.is_empty() {
+                self.d.label(
+                    r(tx, gy, tw, 28.),
+                    if self.a.local[i].is_empty() {
+                        "尚未安装"
+                    } else {
+                        "未设全局版本"
+                    },
+                    15,
+                    false,
+                    TONE[i],
+                    0,
+                );
+            } else {
+                let gw = global.len() as f32 * 11. + 6.;
+                self.d
+                    .label(r(tx, gy, gw, 28.), global, 20, true, TONE[i], 0);
+                self.d.label(
+                    r(tx + gw, gy + 3., tw - gw, 25.),
+                    "全局版本",
+                    12,
+                    false,
+                    TONE[i],
+                    0,
+                );
+            }
+            let s = self.d.g.save();
+            self.d.g.clip(r(a.x, a.y + a.h - foot, a.w, foot));
+            self.d.box_(a.inset(1.), rad, 0xccffffff, 0);
+            self.d.g.restore(s);
+            self.d.label(
+                r(tx, a.y + a.h - foot, a.w - 66., foot),
+                &if self.a.local[i].is_empty() {
+                    "查看可安装版本".into()
+                } else {
+                    format!("已安装 {} 个版本", self.a.local[i].len())
+                },
+                13,
+                false,
+                INK,
+                0,
+            );
+            let dot = foot - 12.;
+            let circle = r(a.x + a.w - dot - 11., a.y + a.h - foot + 6., dot, dot);
+            self.d
+                .box_(circle, dot / 2., mix(WASH[i], TONE[i], hover), 0);
+            self.d
+                .icon("next", circle.inset(dot * 0.25), mix(TONE[i], PAPER, hover));
+            self.ring(id, a, rad);
+        }
+    }
+    fn detail(&mut self, b: R) {
+        let i = self.a.tool;
+        let compact = b.h < 390.;
+        let bar = if compact { 28. } else { 31. };
+        self.button(Back, r(b.x - 4., b.y, 109., bar), "本机工具", "back", 0);
+        self.button(
+            Import,
+            r(b.x + b.w - 103., b.y, 103., bar),
+            "导入 ZIP",
+            "plus",
+            0,
+        );
+        let hh = if compact { 61. } else { 99. };
+        let hero = r(b.x, b.y + bar + 6., b.w, hh);
+        self.d
+            .gradient(hero, 17., WASH[i], mix(WASH[i], PAPER, 0.55), 0x22393123);
+        let decoration = self.d.g.save();
+        self.d.g.clip(hero.inset(3.));
+        self.d.box_(
+            r(hero.x - 39., hero.y - 50., 148., 148.),
+            74.,
+            0x28ffffff,
+            0x80ffffff,
+        );
+        self.d.g.restore(decoration);
+        let sz = hh * 0.85;
+        self.d
+            .art(i, r(hero.x + 10., hero.y + (hh - sz) / 2., sz, sz), 0.);
+        self.d.label(
+            r(
+                hero.x + sz + 23.,
+                hero.y + hh * 0.12,
+                b.w - sz - 210.,
+                hh * 0.46,
+            ),
+            self.a.tools[i].name,
+            if compact { 23 } else { 31 },
+            true,
+            TONE[i],
+            0,
+        );
+        self.d.label(
+            r(
+                hero.x + sz + 23.,
+                hero.y + hh * 0.54,
+                b.w - sz - 205.,
+                hh * 0.33,
+            ),
+            self.a.tools[i].source,
+            13,
+            false,
+            TONE[i],
+            0,
+        );
+        let gx = hero.x + hero.w - 153.;
+        self.d
+            .line(gx, hero.y + hh * 0.2, gx, hero.y + hh * 0.8, 0x30393123, 1.);
+        self.d.label(
+            r(gx + 16., hero.y + hh * 0.12, 133., hh * 0.33),
+            "账户全局版本",
+            12,
+            false,
+            TONE[i],
+            0,
+        );
+        let gv = &self.a.global[i];
+        self.d.label(
+            r(gx + 16., hero.y + hh * 0.4, 133., hh * 0.5),
+            if gv.is_empty() { "未设置" } else { gv },
+            if gv.is_empty() { 17 } else { 24 },
+            true,
+            TONE[i],
+            0,
+        );
+        let tabs = hero.y + hh + 5.;
+        let th = if compact { 32. } else { 39. };
+        self.d.line(b.x, tabs + th, b.x + b.w, tabs + th, LINE, 1.);
+        for (id, x, s) in [(Local, b.x, "已安装"), (Official, b.x + 110., "官方版本")] {
+            let t = r(x, tabs, 101., th);
+            self.hit(id, t);
+            let selected = self.a.official == (id == Official);
+            self.d
+                .box_(t.inset(2.), 8., mix(BG, SOFT, self.hover(id)), 0);
+            self.d.label(
+                if id == Local { r(x, tabs, 66., th) } else { t },
+                s,
+                15,
+                selected,
+                if selected { INK } else { MUTED },
+                1,
+            );
+            if id == Local {
+                let badge = r(x + 68., tabs + (th - 20.) / 2., 25., 20.);
+                self.d
+                    .box_(badge, 7., if selected { PEACH } else { SOFT }, 0);
+                self.d.label(
+                    badge,
+                    &self.a.local[i].len().to_string(),
+                    12,
+                    true,
+                    if selected { RED } else { MUTED },
+                    1,
+                );
+            }
+            let strength = if selected {
+                self.a.tab_t
+            } else {
+                1. - self.a.tab_t
+            };
+            self.d.box_(
+                r(x + 50. - 45. * strength, tabs + th - 2., 90. * strength, 3.),
+                1.5,
+                RED,
+                0,
+            );
+            self.ring(id, t, 8.);
+        }
+        let mut y = tabs + th + 9. + 8. * (1. - self.a.tab_t);
+        let v = self.a.versions();
+        if self.a.official {
+            self.d.label(
+                r(b.x + b.w - 150., tabs, 150., th),
+                "Windows x64 · ZIP",
+                12,
+                false,
+                MUTED,
+                2,
+            );
+            self.field(Search, r(b.x, y, b.w - 188., 32.), "搜索版本号或系列");
+            self.check(
+                Exact,
+                r(b.x + b.w - 176., y, 100., 32.),
+                "精确匹配",
+                self.a.exact,
+            );
+            self.d.label(
+                r(b.x + b.w - 75., y, 75., 32.),
+                &format!("{} 个版本", v.len()),
+                12,
+                false,
+                MUTED,
+                2,
+            );
+            y += 41.;
+        }
+        let rh = if compact {
+            42.
+        } else if self.a.official {
+            51.
+        } else {
+            56.
+        };
+        let area = r(b.x, y, b.w, b.y + b.h - y);
+        let vis = ((area.h - 2.) / rh).floor().max(1.) as usize;
+        let rows = v.len().min(vis);
+        let panel = r(
+            b.x,
+            y,
+            b.w,
+            if rows == 0 {
+                82.
+            } else {
+                rows as f32 * rh + 2.
+            },
+        );
+        self.d.box_(panel, 15., PAPER, LINE);
+        self.a.list_area = area;
+        self.a.max_scroll = v.len().saturating_sub(vis);
+        self.a.scroll = self.a.scroll.min(self.a.max_scroll);
+        let s = self.d.g.save();
+        self.d.g.clip(area);
+        if v.is_empty() {
+            self.d.label(
+                r(b.x, y + 3., b.w, 32.),
+                if self.a.official {
+                    "没有找到匹配的版本"
+                } else {
+                    "本机尚未安装此工具"
+                },
+                15,
+                true,
+                INK,
+                1,
+            );
+            self.button(
+                if self.a.official { Clear } else { Official },
+                r(b.x + b.w / 2. - 54., y + 40., 108., 31.),
+                if self.a.official {
+                    "清除筛选"
+                } else {
+                    "浏览官方版本"
+                },
+                "",
+                2,
+            );
+        }
+        for (k, ver) in v.iter().enumerate().skip(self.a.scroll).take(rows) {
+            let yy = y + 1. + (k - self.a.scroll) as f32 * rh;
+            let row = r(b.x + 2., yy, b.w - 4., rh);
+            let current = !self.a.official && self.a.global[i] == *ver;
+            let id = if self.a.official { Install(k) } else { Info(k) };
+            self.hit(id, row);
+            if current || self.hover(id) > 0. {
+                self.d.box_(
+                    row.inset(1.),
+                    10.,
+                    if current { 0xfff3f7f2 } else { 0xfffaf9f6 },
+                    0,
+                );
+            }
+            if k > self.a.scroll {
+                self.d.line(b.x + 1., yy, b.x + b.w - 1., yy, LINE, 1.);
+            }
+            let sym = r(b.x + 13., yy + (rh - 30.) / 2., 30., 30.);
+            self.d
+                .box_(sym, 10., if current { 0xffddebdc } else { SOFT }, 0);
+            self.d.icon(
+                if current { "check" } else { "package" },
+                sym.inset(6.),
+                if current { GREEN } else { MUTED },
+            );
+            self.d
+                .label(r(b.x + 54., yy, 105., rh), ver, 18, true, INK, 0);
+            let installed = self.a.local[i].contains(ver);
+            let right = b.x + b.w - if self.a.max_scroll > 0 { 32. } else { 12. };
+            if self.a.official {
+                if installed {
+                    self.d
+                        .label(r(b.x + 157., yy, 75., rh), "● 已安装", 12, false, GREEN, 0);
+                }
+                self.button(
+                    id,
+                    r(right - 96., yy + (rh - 31.) / 2., 96., 31.),
+                    if installed { "重新安装" } else { "安装" },
+                    if installed { "" } else { "download" },
+                    if installed { 0 } else { 3 },
+                );
+            } else {
+                if current {
+                    self.d.label(
+                        r(right - 145., yy, 100., rh),
+                        "全局使用中",
+                        13,
+                        false,
+                        GREEN,
+                        2,
+                    );
+                } else {
+                    self.button(
+                        Global(k),
+                        r(right - 138., yy + (rh - 30.) / 2., 89., 30.),
+                        "设为全局",
+                        "",
+                        2,
+                    );
+                }
+                self.button(
+                    id,
+                    r(right - 32., yy + (rh - 30.) / 2., 30., 30.),
+                    "",
+                    "next",
+                    4,
+                );
+            }
+            self.ring(id, row, 10.);
+        }
+        self.d.g.restore(s);
+        if self.a.max_scroll > 0 {
+            self.scrollbar(panel);
+        }
+        if self.a.tab_t < 1. {
+            self.d.box_(
+                r(b.x, tabs + th + 3., b.w, b.y + b.h - tabs - th - 3.),
+                0.,
+                (((1. - self.a.tab_t) * 210.) as u32) << 24 | 0xfcfbf8,
+                0,
+            );
+        }
+    }
+    fn scrollbar(&mut self, b: R) {
+        let x = b.x + b.w - 20.;
+        self.button(ScrollUp, r(x, b.y + 4., 17., 20.), "⌃", "", 4);
+        self.button(ScrollDown, r(x, b.y + b.h - 24., 17., 20.), "⌄", "", 4);
+    }
+    fn check(&mut self, id: Action, b: R, s: &str, on: bool) {
+        self.hit(id, b);
+        let box_ = r(b.x, b.y + (b.h - 16.) / 2., 16., 16.);
+        self.d.box_(
+            box_,
+            4.,
+            if on { RED } else { PAPER },
+            if on { RED } else { 0xffaaa397 },
+        );
+        if on {
+            self.d.icon("check", box_.inset(2.), PAPER);
+        }
+        self.d
+            .label(r(b.x + 22., b.y, b.w - 22., b.h), s, 12, false, MUTED, 0);
+        self.ring(id, b, 5.);
+    }
+    fn project(&mut self, b: R) {
+        let tight = b.h < 405.;
+        let hdr = if tight { 36. } else { 48. };
+        self.d
+            .label(r(b.x, b.y, 100., hdr), "项目", 26, true, INK, 0);
+        self.button(
+            Refresh,
+            r(b.x + b.w - 263., b.y, 35., 35.),
+            "",
+            "refresh",
+            4,
+        );
+        self.button(
+            Projects,
+            r(b.x + b.w - 220., b.y, 106., 35.),
+            "我的项目",
+            "down",
+            4,
+        );
+        self.button(
+            Folder,
+            r(b.x + b.w - 106., b.y, 106., 35.),
+            "选择目录",
+            "folder",
+            1,
+        );
+        let hh = if tight { 64. } else { 85. };
+        let hero = r(b.x, b.y + hdr + 5., b.w, hh);
+        self.d
+            .gradient(hero, 18., 0xfff4e6cd, 0xfff7f0e4, 0xffe7dac4);
+        let ix = b.x + 18.;
+        let iy = hero.y + (hh - 36.) / 2.;
+        self.d.box_(r(ix, iy, 21., 10.), 4., 0xffc9903e, 0);
+        self.d.box_(r(ix, iy + 5., 46., 31.), 5., 0xffbf862f, 0);
+        self.d
+            .box_(r(ix + 4., iy + 8., 38., 18.), 3., 0xfffff9e8, 0);
+        self.d.gradient(
+            r(ix + 1., iy + 14., 46., 23.),
+            5.,
+            0xfff2c46c,
+            0xffe9a545,
+            0,
+        );
+        let path = &self.a.projects[self.a.project].path;
+        let name = path.rsplit('\\').find(|s| !s.is_empty()).unwrap_or(path);
+        self.d.label(
+            r(ix + 63., hero.y + 6., b.w - 245., hh * 0.5),
+            name,
+            23,
+            true,
+            0xff493d2a,
+            0,
+        );
+        self.d.label(
+            r(ix + 63., hero.y + hh * 0.49, b.w - 245., hh * 0.42),
+            path,
+            12,
+            false,
+            MUTED,
+            0,
+        );
+        let count = self.a.missing().len();
+        let cb = r(b.x + b.w - 149., hero.y + (hh - 33.) / 2., 135., 33.);
+        if count > 0 {
+            self.button(Complete, cb, &format!("补齐 {count} 个缺失版本"), "", 2)
+        } else {
+            self.d.label(cb, "✓  版本已就绪", 13, true, GREEN, 1);
+        }
+        let y = hero.y + hh + 12.;
+        let lw = b.w * 0.58;
+        let rh = if tight { 38. } else { 53. };
+        self.d
+            .label(r(b.x, y, lw, 26.), "项目使用的工具", 16, true, INK, 0);
+        self.d
+            .box_(r(b.x, y + 30., lw, rh * 4. + 8.), 16., PAPER, LINE);
+        for i in 0..4 {
+            let row = r(b.x + 4., y + 34. + rh * i as f32, lw - 8., rh);
+            let id = ProjectTool(i);
+            self.hit(id, row);
+            self.d.box_(
+                row.inset(1.),
+                11.,
+                if self.a.tool == i {
+                    mix(WASH[i], PAPER, 0.28)
+                } else {
+                    mix(PAPER, SOFT, self.hover(id))
+                },
+                0,
+            );
+            self.d
+                .art(i, r(row.x + 7., row.y + (rh - 33.) / 2., 33., 33.), 0.);
+            self.d.label(
+                r(row.x + 47., row.y + 1., row.w * 0.42, rh * 0.56),
+                self.a.tools[i].name,
+                16,
+                true,
+                INK,
+                0,
+            );
+            let (v, src) = self.a.resolve(i);
+            self.d.label(
+                r(row.x + 47., row.y + rh * 0.51, row.w * 0.42, rh * 0.45),
+                src,
+                11,
+                false,
+                MUTED,
+                0,
+            );
+            let ok = self.a.local[i].iter().any(|s| s == v);
+            self.d.label(
+                r(row.x + row.w * 0.5, row.y + 1., row.w * 0.47, rh * 0.55),
+                if v.is_empty() { "—" } else { v },
+                15,
+                true,
+                INK,
+                2,
+            );
+            self.d.label(
+                r(
+                    row.x + row.w * 0.5,
+                    row.y + rh * 0.51,
+                    row.w * 0.47,
+                    rh * 0.45,
+                ),
+                if ok {
+                    "已安装"
+                } else if v.is_empty() {
+                    "未配置"
+                } else {
+                    "待安装"
+                },
+                12,
+                false,
+                if ok { MUTED } else { 0xff81501a },
+                2,
+            );
+            self.ring(id, row, 10.);
+        }
+        let x = b.x + lw + 13.;
+        let w = b.w - lw - 13.;
+        let i = self.a.tool;
+        let eh = if tight { 42. } else { 58. };
+        let sh = if tight { 26. } else { 33. };
+        let (v, _) = self.a.resolve(i);
+        let v = v.to_owned();
+        let missing = !v.is_empty() && !self.a.local[i].contains(&v);
+        let own = !self.a.projects[self.a.project].own[i].is_empty();
+        let total = eh + 27. + (2 + missing as i32 + own as i32) as f32 * (sh + 4.) + 9.;
+        self.d.box_(r(x, y, w, total), 15., PAPER, LINE);
+        self.d.box_(r(x + 1., y + 1., w - 2., eh), 14., WASH[i], 0);
+        self.d.art(i, r(x + 8., y + 3., eh - 5., eh - 5.), 0.);
+        self.d.label(
+            r(x + eh + 10., y + 1., w - eh - 18., eh * 0.57),
+            self.a.tools[i].name,
+            18,
+            true,
+            TONE[i],
+            0,
+        );
+        self.d.label(
+            r(x + eh + 10., y + eh * 0.54, w - eh - 16., eh * 0.41),
+            "本项目的版本设置",
+            11,
+            false,
+            TONE[i],
+            0,
+        );
+        let mut yy = y + eh + 2.;
+        self.d.label(
+            r(x + 12., yy, w - 24., 24.),
+            "使用本机版本",
+            12,
+            false,
+            MUTED,
+            0,
+        );
+        yy += 25.;
+        let draft = self.a.draft.clone();
+        if !self.a.local[i].is_empty() {
+            self.button(Draft, r(x + 10., yy, w - 20., sh), &draft, "down", 2);
+        } else {
+            self.d.label(
+                r(x + 10., yy, w - 20., sh),
+                "尚无本机版本",
+                13,
+                false,
+                MUTED,
+                0,
+            );
+        }
+        yy += sh + 4.;
+        let btn = r(x + 10., yy, w - 20., sh);
+        if !draft.is_empty() && self.a.projects[self.a.project].own[i] != draft {
+            self.button(Save, btn, "保存项目版本", "", 1);
+        } else {
+            self.d.box_(btn, 12., SOFT, 0);
+            self.d.label(btn, "保存项目版本", 13, true, MUTED, 1);
+        }
+        yy += sh + 4.;
+        if missing {
+            self.button(
+                Find,
+                r(x + 10., yy, w - 20., sh),
+                &format!("查找 {v}"),
+                "search",
+                2,
+            );
+            yy += sh + 4.;
+        }
+        if own {
+            self.button(Remove, r(x + 10., yy, w - 20., sh), "移除本目录设置", "", 0);
+        }
+    }
+    fn settings(&mut self, b: R) {
+        let tight = b.h < 390.;
+        let hdr = if tight { 42. } else { 58. };
+        self.d
+            .label(r(b.x, b.y, 180., hdr), "设置", 26, true, INK, 0);
+        self.button(
+            Refresh,
+            r(b.x + b.w - 113., b.y + 2., 113., 34.),
+            "刷新状态",
+            "refresh",
+            0,
+        );
+        let mut y = b.y + hdr + 3.;
+        let rh = if tight { 44. } else { 61. };
+        self.d.box_(r(b.x, y, b.w, 32. + 2. * rh), 16., PAPER, LINE);
+        self.d.label(
+            r(b.x + 15., y + 3., 180., 27.),
+            "终端集成",
+            13,
+            true,
+            MUTED,
+            0,
+        );
+        y += 31.;
+        for (i, (s, desc, ic)) in [
+            (
+                "PowerShell 自动切换",
+                "新打开的 PowerShell 会随目录切换工具版本。",
+                "terminal",
+            ),
+            (
+                "后台加速",
+                "在当前 Windows 登录会话中共享版本与配置缓存。",
+                "refresh",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if i == 1 {
+                self.d.line(b.x + 1., y, b.x + b.w - 1., y, LINE, 1.);
+            }
+            self.setting_text(b.x, y, b.w - 150., rh, s, desc, ic);
+            let sw = r(b.x + b.w - 60., y + (rh - 26.) / 2., 44., 26.);
+            self.hit(Toggle(i), sw.inset(-4.));
+            let val = self.a.switches[i];
+            self.d
+                .box_(sw.inset(-2. * self.hover(Toggle(i))), 16., SOFT, 0);
+            self.d.box_(sw, 13., mix(0xffa4a096, RED, val), 0);
+            self.d.box_(
+                r(sw.x + 4. + 18. * val, sw.y + 4., 18., 18.).inset(self.press(Toggle(i))),
+                9.,
+                PAPER,
+                0,
+            );
+            self.ring(Toggle(i), sw.inset(-4.), 15.);
+            self.d.label(
+                r(sw.x - 80., y, 70., rh),
+                if self.a.settings[i] {
+                    "● 已启用"
+                } else {
+                    "● 已关闭"
+                },
+                12,
+                false,
+                if self.a.settings[i] { GREEN } else { MUTED },
+                2,
+            );
+            y += rh;
+        }
+        y += 12.;
+        let path_h = if tight { 64. } else { 77. };
+        self.d
+            .box_(r(b.x, y, b.w, 31. + path_h + rh), 16., PAPER, LINE);
+        self.d.label(
+            r(b.x + 15., y + 3., 200., 27.),
+            "安装与工具规则",
+            13,
+            true,
+            MUTED,
+            0,
+        );
+        y += 31.;
+        self.setting_text(
+            b.x,
+            y,
+            b.w,
+            path_h - 15.,
+            "安装位置",
+            r"程序目录　C:\Users\Demo\AppData\Local\Programs\cart",
+            "folder",
+        );
+        self.d.label(
+            r(b.x + 64., y + path_h - 22., b.w - 80., 19.),
+            r"工具目录　D:\Tools\cart",
+            12,
+            false,
+            MUTED,
+            0,
+        );
+        y += path_h;
+        self.d.line(b.x + 1., y, b.x + b.w - 1., y, LINE, 1.);
+        self.setting_text(
+            b.x,
+            y,
+            b.w - 242.,
+            rh,
+            "工具规则",
+            "管理 tools.toml 和工具启动器。",
+            "log",
+        );
+        self.button(
+            Rules,
+            r(b.x + b.w - 256., y + (rh - 32.) / 2., 128., 32.),
+            "编辑 tools.toml…",
+            "",
+            2,
+        );
+        self.button(
+            Shims,
+            r(b.x + b.w - 121., y + (rh - 32.) / 2., 111., 32.),
+            "刷新工具启动器",
+            "",
+            2,
+        );
+    }
+    fn setting_text(&self, x: f32, y: f32, w: f32, h: f32, s: &str, desc: &str, ic: &str) {
+        let box_ = r(x + 15., y + (h - 36.) / 2., 36., 36.);
+        self.d.box_(box_, 12., SOFT, 0);
+        self.d.icon(ic, box_.inset(8.), MUTED);
+        self.d
+            .label(r(x + 63., y + 1., w - 66., h * 0.55), s, 16, true, INK, 0);
+        self.d.label(
+            r(x + 63., y + h * 0.53, w - 66., h * 0.42),
+            desc,
+            12,
+            false,
+            MUTED,
+            0,
+        );
+    }
+    pub fn popover(&mut self, m: Modal, t: f32) {
+        let anchor = match m {
+            Modal::Draft => Draft,
+            Modal::Projects => Projects,
+            _ => Folder,
+        };
+        let Some(b) = self
+            .a
+            .hits
+            .iter()
+            .find(|(id, _)| *id == anchor)
+            .map(|v| v.1)
+        else {
+            return;
+        };
+        let items = match m {
+            Modal::Draft => self.a.local[self.a.tool].clone(),
+            Modal::Projects => self.a.projects.iter().map(|p| p.path.clone()).collect(),
+            _ => self.a.folders(),
+        };
+        let folder = m == Modal::Folder;
+        let rh = if m == Modal::Projects { 47. } else { 32. };
+        let head = if folder { 49. } else { 6. };
+        let foot = if folder {
+            if self.a.error.is_empty() { 48. } else { 73. }
+        } else {
+            6.
+        };
+        let width = if folder {
+            355.
+        } else if m == Modal::Draft {
+            b.w
+        } else {
+            256.
+        };
+        let rows = items.len().clamp(1, if folder { 6 } else { 4 });
+        let height = head + rows as f32 * rh + foot;
+        let x = (b.x + b.w - width).clamp(8., self.w - width - 8.);
+        let y = if b.y + b.h + height + 6. < self.h {
+            b.y + b.h + 5.
+        } else {
+            (b.y - height - 5.).max(8.)
+        };
+        let panel = r(
+            x,
+            y + (1. - t) * if y < b.y { 5. } else { -5. },
+            width,
+            height,
+        );
+        self.a.hits.clear();
+        self.a.edit = None;
+        self.clip = r(0., 0., self.w, self.h);
+        self.hit(Cancel, self.clip);
+        self.shadow(panel, 13., 2.);
+        self.d.box_(panel, 13., PAPER, 0xffd1cfc7);
+        self.a.list_area = panel;
+        let yy = panel.y + head;
+        if folder {
+            self.field(
+                Address,
+                r(x + 8., panel.y + 8., width - 86., 33.),
+                "输入 Windows 路径",
+            );
+            self.button(
+                Locate,
+                r(x + width - 73., panel.y + 8., 64., 33.),
+                "定位",
+                "",
+                2,
+            );
+        }
+        self.a.max_scroll = items.len().saturating_sub(rows);
+        self.a.overlay_scroll = self.a.overlay_scroll.min(self.a.max_scroll);
+        for (idx, s) in items
+            .iter()
+            .enumerate()
+            .skip(self.a.overlay_scroll)
+            .take(rows)
+        {
+            let id = if folder { FolderRow(idx) } else { Choice(idx) };
+            let row = r(
+                x + 5.
+                    - if folder {
+                        5. * (1. - self.a.tree_t)
+                    } else {
+                        0.
+                    },
+                yy + (idx - self.a.overlay_scroll) as f32
+                    * rh
+                    * if folder {
+                        0.88 + 0.12 * self.a.tree_t
+                    } else {
+                        1.
+                    },
+                width - if self.a.max_scroll > 0 { 29. } else { 10. },
+                rh - 1.,
+            );
+            let on = match m {
+                Modal::Draft => *s == self.a.draft,
+                Modal::Projects => idx == self.a.project,
+                _ => s.eq_ignore_ascii_case(&self.a.address),
+            };
+            self.hit(id, row);
+            self.d.box_(
+                row,
+                8.,
+                if on {
+                    PEACH
+                } else {
+                    mix(PAPER, SOFT, self.hover(id))
+                },
+                0,
+            );
+            let inset = if folder {
+                std::path::Path::new(s)
+                    .components()
+                    .count()
+                    .saturating_sub(2) as f32
+                    * 12.
+            } else {
+                0.
+            };
+            self.d.icon(
+                if m == Modal::Draft {
+                    "package"
+                } else {
+                    "folder"
+                },
+                r(row.x + 7. + inset, row.y + (rh - 17.) / 2., 17., 17.),
+                if on { RED } else { MUTED },
+            );
+            let label = if folder || m == Modal::Projects {
+                std::path::Path::new(s)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(s)
+            } else {
+                s
+            };
+            let tx = row.x + 32. + inset;
+            self.d.label(
+                r(
+                    tx,
+                    row.y,
+                    row.w - 63. - inset,
+                    if m == Modal::Projects { 26. } else { rh },
+                ),
+                label,
+                14,
+                on,
+                INK,
+                0,
+            );
+            if m == Modal::Projects {
+                self.d
+                    .label(r(tx, row.y + 23., row.w - 44., 21.), s, 11, false, MUTED, 0);
+            }
+            if on {
+                self.d.icon(
+                    "check",
+                    r(row.x + row.w - 23., row.y + (rh - 15.) / 2., 15., 15.),
+                    RED,
+                );
+            }
+            self.ring(id, row, 8.);
+        }
+        if self.a.max_scroll > 0 {
+            self.scrollbar(r(x, yy, width, rows as f32 * rh));
+        }
+        if folder {
+            if !self.a.error.is_empty() {
+                self.d.label(
+                    r(x + 10., panel.y + height - 66., width - 20., 24.),
+                    &self.a.error,
+                    12,
+                    false,
+                    RED,
+                    0,
+                );
+            }
+            self.button(
+                Ok,
+                r(x + 9., panel.y + height - 40., width - 18., 32.),
+                "添加到我的项目",
+                "",
+                1,
+            );
+        }
+    }
+    pub fn dialog(&mut self, m: Modal, t: f32) {
+        self.a.hits.clear();
+        self.a.edit = None;
+        self.clip = r(0., 0., self.w, self.h);
+        self.d
+            .box_(self.clip, 0., ((64. * t) as u32) << 24 | 0x302c25, 0);
+        let i = self.a.tool;
+        let tool = self.a.tools[i].name;
+        let v = self.a.selected.clone();
+        let reinstall = self.a.local[i].contains(&v);
+        let verb = if reinstall { "重新安装" } else { "安装" };
+        let (title, sub, height, accent): (String, &str, f32, bool) = match m {
+            Modal::Pick => ("选择要安装的工具".into(), "", 272., false),
+            Modal::Install => (
+                format!("{verb} {tool} {v}"),
+                "Windows x64 · ZIP",
+                if self.a.expanded { 365. } else { 269. },
+                true,
+            ),
+            Modal::Info => (format!("{tool} {v} 安装详情"), "本机安装记录", 286., true),
+            Modal::Diagnose => (format!("{tool} {v} 诊断结果"), "示例诊断通过", 242., true),
+            Modal::Global => ("切换全局版本".into(), tool, 256., true),
+            Modal::UndoGlobal => ("撤销账户全局版本".into(), tool, 218., true),
+            Modal::Progress => ("正在安装".into(), "Windows x64 · ZIP", 180., true),
+            Modal::Import => (
+                format!("导入 {tool} ZIP"),
+                "选择本机压缩包，预览离线导入流程",
+                365.,
+                true,
+            ),
+            Modal::Log => ("操作日志".into(), "本次会话", 335., false),
+            Modal::Rules => ("编辑 tools.toml".into(), "示例工具规则", 325., false),
+            Modal::Folder => (
+                "选择目录".into(),
+                "输入 Windows 路径或选择示例目录",
+                369.,
+                false,
+            ),
+            Modal::Projects => ("我的项目".into(), "已选择的目录", 298., false),
+            Modal::Draft => ("使用本机版本".into(), tool, 300., true),
+            Modal::Remove => ("撤销当前目录覆盖".into(), tool, 215., true),
+            Modal::Complete => ("补齐项目缺失版本".into(), "当前项目", 279., false),
+        };
+        let w = 460f32.min(self.w - 28.);
+        let h = height.min(self.h - 18.);
+        let b = r((self.w - w) / 2., (self.h - h) / 2., w, h);
+        let state = self.d.g.save();
+        let zoom = 0.97 + 0.03 * t;
+        self.d
+            .g
+            .translate(self.w / 2., self.h / 2. + 10. * (1. - t));
+        self.d.g.scale(zoom, zoom);
+        self.d.g.translate(-self.w / 2., -self.h / 2.);
+        self.shadow(b, 22., 3.);
+        self.d.box_(b, 22., PAPER, 0xffcdc7bb);
+        let head = 78.;
+        let saved = self.d.g.save();
+        self.d.g.clip(r(b.x, b.y, b.w, head));
+        let wash = if accent { WASH[i] } else { 0xfff0ede5 };
+        self.d
+            .gradient(b.inset(1.), 21., wash, mix(wash, PAPER, 0.55), 0);
+        self.d.g.restore(saved);
+        let mark = r(b.x + 19., b.y + 15., 47., 47.);
+        self.d.box_(mark, 14., 0xcfffffff, 0);
+        if accent {
+            self.d.art(i, mark.inset(2.), 0.);
+        } else {
+            self.d.icon(
+                match m {
+                    Modal::Pick | Modal::Complete => "download",
+                    Modal::Projects | Modal::Folder => "folder",
+                    _ => "log",
+                },
+                mark.inset(12.),
+                MUTED,
+            );
+        }
+        let tx = b.x + 79.;
+        self.d.label(
+            r(
+                tx,
+                b.y + if sub.is_empty() { 16. } else { 9. },
+                w - 132.,
+                if sub.is_empty() { 46. } else { 37. },
+            ),
+            &title,
+            21,
+            true,
+            INK,
+            0,
+        );
+        self.d
+            .label(r(tx, b.y + 44., w - 126., 25.), sub, 13, false, MUTED, 0);
+        if m != Modal::Progress {
+            self.button(
+                Cancel,
+                r(b.x + w - 41., b.y + 12., 28., 28.),
+                "",
+                "close",
+                2,
+            );
+        }
+        let x = b.x + 21.;
+        let y = b.y + head + 13.;
+        let cw = w - 42.;
+        let mut ok = "";
+        let mut cancel = "取消";
+        let path = format!("D:\\Tools\\cart\\{}\\{v}", self.a.tools[i].folder);
+        match m {
+            Modal::Pick => {
+                let width = (cw - 10.) / 2.;
+                for k in 0..4 {
+                    let id = Tool(k);
+                    let row = r(
+                        x + (k % 2) as f32 * (width + 10.),
+                        y + (k / 2) as f32 * 78.,
+                        width,
+                        68.,
+                    );
+                    self.hit(id, row);
+                    self.d.box_(
+                        row.inset(self.press(id)),
+                        14.,
+                        mix(WASH[k], LINE, self.hover(id) * 0.3),
+                        0x23393123,
+                    );
+                    self.d.art(k, r(row.x + 7., row.y + 12., 43., 43.), 0.);
+                    self.d.label(
+                        r(row.x + 55., row.y + 7., row.w - 78., 29.),
+                        self.a.tools[k].name,
+                        17,
+                        true,
+                        TONE[k],
+                        0,
+                    );
+                    self.d.label(
+                        r(row.x + 55., row.y + 35., row.w - 75., 21.),
+                        &format!("已安装 {} 个版本", self.a.local[k].len()),
+                        12,
+                        false,
+                        MUTED,
+                        0,
+                    );
+                    self.d
+                        .icon("next", r(row.x + row.w - 23., row.y + 26., 15., 15.), MUTED);
+                    self.ring(id, row, 14.);
+                }
+            }
+            Modal::Install => {
+                self.meta(r(x, y, cw, 43.), "安装位置", &path);
+                self.button(
+                    Expand,
+                    r(x, y + 50., 206., 29.),
+                    if self.a.expanded {
+                        "收起安装包及校验值"
+                    } else {
+                        "查看示例安装包及校验值"
+                    },
+                    if self.a.expanded { "down" } else { "next" },
+                    0,
+                );
+                let mut yy = y + 85.;
+                if self.a.expanded {
+                    self.meta(
+                        r(x, yy, cw, 34.),
+                        "文件名",
+                        &format!("{}-{v}-windows-x64.zip", self.a.tools[i].folder),
+                    );
+                    self.d.box_(r(x, yy + 36., cw, 59.), 9., SOFT, 0);
+                    self.d.label(
+                        r(x + 11., yy + 36., 75., 54.),
+                        "SHA-256",
+                        12,
+                        false,
+                        MUTED,
+                        0,
+                    );
+                    for n in 0..2 {
+                        self.d.label(
+                            r(x + 88., yy + 39. + n as f32 * 23., cw - 95., 24.),
+                            &DIGEST[n * 32..n * 32 + 32],
+                            13,
+                            false,
+                            INK,
+                            0,
+                        );
+                    }
+                    yy += 97.;
+                }
+                self.d.label(
+                    r(x, yy, cw, 24.),
+                    "本次评审将模拟下载、校验和安装。",
+                    13,
+                    false,
+                    MUTED,
+                    0,
+                );
+                ok = if reinstall {
+                    "确认重新安装"
+                } else {
+                    "确认安装"
+                };
+            }
+            Modal::Info => {
+                self.meta(r(x, y, cw, 43.), "安装目录", &path);
+                self.meta(
+                    r(x, y + 46., cw, 43.),
+                    "可执行文件",
+                    &format!(
+                        "{path}\\{}",
+                        [r"bin\java.exe", "node.exe", r"bin\go.exe", "python.exe"][i]
+                    ),
+                );
+                self.button(Diagnose, r(x, y + 100., 100., 33.), "运行诊断", "", 2);
+                if self.a.global[i] == v {
+                    self.button(
+                        UndoGlobal,
+                        r(x + 108., y + 100., 120., 33.),
+                        "撤销全局设置",
+                        "",
+                        0,
+                    );
+                }
+                cancel = "关闭";
+            }
+            Modal::Diagnose => {
+                self.meta(r(x, y, cw, 40.), "安装目录版本", &v);
+                self.meta(r(x, y + 43., cw, 40.), "程序报告版本", &v);
+                cancel = "关闭";
+            }
+            Modal::Global => {
+                let global = &self.a.global[i];
+                self.meta(
+                    r(x, y, cw * 0.45, 52.),
+                    "当前版本",
+                    if global.is_empty() {
+                        "未设置"
+                    } else {
+                        global
+                    },
+                );
+                self.d
+                    .icon("next", r(x + cw * 0.47, y + 17., 17., 17.), MUTED);
+                self.meta(r(x + cw * 0.54, y, cw * 0.46, 52.), "切换到", &v);
+                self.d.label(
+                    r(x, y + 64., cw, 31.),
+                    "新打开的终端和 IDE 会使用这个版本。",
+                    13,
+                    false,
+                    MUTED,
+                    0,
+                );
+                ok = "设为全局";
+            }
+            Modal::UndoGlobal | Modal::Remove => {
+                self.d.label(
+                    r(x, y, cw, 45.),
+                    if m == Modal::Remove {
+                        "移除当前目录的覆盖，重新解析父目录和账户全局版本。"
+                    } else {
+                        "撤销此工具的账户全局版本选择。"
+                    },
+                    14,
+                    false,
+                    INK,
+                    0,
+                );
+                ok = "确认撤销";
+            }
+            Modal::Progress => {
+                let s = self.d.g.save();
+                self.d.g.translate(x + 20., y + 26.);
+                self.d.g.rotate(self.a.clock * 360.);
+                self.d.icon("refresh", r(-10., -10., 20., 20.), RED);
+                self.d.g.restore(s);
+                self.d.label(
+                    r(x + 42., y, cw - 43., 52.),
+                    "正在模拟下载、校验和安装…",
+                    15,
+                    false,
+                    INK,
+                    0,
+                );
+            }
+            Modal::Import => {
+                self.button(
+                    Zip,
+                    r(x, y, cw, 33.),
+                    if self.a.zip.is_empty() {
+                        "选择 ZIP 压缩包…"
+                    } else {
+                        "重新选择 ZIP 压缩包…"
+                    },
+                    "folder",
+                    2,
+                );
+                self.d
+                    .label(r(x, y + 36., cw, 21.), &self.a.zip, 12, false, MUTED, 0);
+                self.d
+                    .label(r(x, y + 60., 100., 32.), "精确版本", 13, false, MUTED, 0);
+                self.field(Version, r(x + 100., y + 60., cw - 100., 32.), "例如 25.0.1");
+                self.d.label(
+                    r(x, y + 100., 103., 32.),
+                    "SHA-256（可选）",
+                    12,
+                    false,
+                    MUTED,
+                    0,
+                );
+                self.field(
+                    Hash,
+                    r(x + 106., y + 100., cw - 106., 32.),
+                    "64 位十六进制摘要",
+                );
+                self.check(
+                    Overwrite,
+                    r(x, y + 143., cw, 31.),
+                    "同版本已安装时重新安装",
+                    self.a.overwrite,
+                );
+                ok = "导入 ZIP";
+            }
+            Modal::Rules => {
+                let area = r(x, y, cw, h - 160.);
+                self.field(Rules, area, "");
+                ok = "保存示例";
+            }
+            Modal::Folder | Modal::Projects | Modal::Draft => unreachable!("rendered by popover"),
+            Modal::Log | Modal::Complete => {
+                let yy = y;
+                let items: Vec<String> = match m {
+                    Modal::Log => self.a.logs.iter().rev().cloned().collect(),
+                    _ => self
+                        .a
+                        .missing()
+                        .iter()
+                        .map(|(k, v)| format!("{}     {v}", self.a.tools[*k].name))
+                        .collect(),
+                };
+                let rh = 32.;
+                let area = r(x, yy, cw, b.y + h - 58. - yy);
+                self.a.list_area = area;
+                let vis = (area.h / rh).floor().max(1.) as usize;
+                self.a.max_scroll = items.len().saturating_sub(vis);
+                self.a.overlay_scroll = self.a.overlay_scroll.min(self.a.max_scroll);
+                self.d.box_(area, 12., SOFT, 0);
+                if items.is_empty() {
+                    self.d.label(area, "暂无操作记录", 14, false, MUTED, 1);
+                }
+                for (j, item) in items
+                    .iter()
+                    .enumerate()
+                    .skip(self.a.overlay_scroll)
+                    .take(vis)
+                {
+                    let yy = yy + (j - self.a.overlay_scroll) as f32 * rh;
+                    let row = r(
+                        x + 4.,
+                        yy + 1.,
+                        cw - if self.a.max_scroll > 0 { 26. } else { 8. },
+                        rh - 2.,
+                    );
+
+                    self.d
+                        .label(r(row.x + 29., yy, row.w - 35., rh), item, 13, false, INK, 0);
+                }
+                if self.a.max_scroll > 0 {
+                    self.scrollbar(area);
+                }
+                match m {
+                    Modal::Folder => ok = "添加到我的项目",
+                    Modal::Complete => ok = "确认安装",
+                    _ => cancel = "关闭",
+                }
+            }
+        }
+        if !matches!(m, Modal::Pick | Modal::Progress) {
+            let right = b.x + w - 21.;
+            let by = b.y + h - 50.;
+            if !ok.is_empty() {
+                self.button(Ok, r(right - 128., by, 128., 35.), ok, "", 1);
+                self.button(Cancel, r(right - 212., by, 76., 35.), cancel, "", 2);
+            } else {
+                self.button(Cancel, r(right - 84., by, 84., 35.), cancel, "", 2);
+            }
+            if !self.a.error.is_empty() {
+                self.d
+                    .label(r(x, by - 24., cw, 22.), &self.a.error, 12, false, RED, 0);
+            }
+        }
+        self.d.g.restore(state);
+    }
+    fn meta(&self, b: R, label: &str, value: &str) {
+        self.d.box_(b, 10., SOFT, 0);
+        let lw = if b.w < 220. { 69. } else { 92. };
+        self.d
+            .label(r(b.x + 10., b.y, lw - 10., b.h), label, 12, false, MUTED, 0);
+        self.d.label(
+            r(b.x + lw, b.y, b.w - lw - 8., b.h),
+            value,
+            14,
+            false,
+            INK,
+            0,
+        );
+    }
+}

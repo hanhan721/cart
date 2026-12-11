@@ -1,0 +1,1001 @@
+//! The Win32 message loop owns the review model. Synchronous paint requests
+//! only read the last completed frame, including during native modal loops.
+#![allow(unsafe_op_in_unsafe_fn)]
+mod demo;
+mod model;
+mod paint;
+mod view;
+use model::{Action, App, Modal, Page};
+use paint::*;
+use std::{
+    mem::zeroed,
+    ptr::{null, null_mut},
+    time::Instant,
+};
+use view::Ui;
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::Gdi::*,
+    System::LibraryLoader::GetModuleHandleW,
+    UI::{
+        Controls::{DRAWITEMSTRUCT, Dialogs::*, EM_SETSEL},
+        HiDpi::*,
+        Input::KeyboardAndMouse::*,
+        WindowsAndMessaging::*,
+    },
+};
+
+const REFLOW: u32 = WM_APP + 1;
+const EDITED: u32 = WM_APP + 2;
+const CLICKED: u32 = WM_APP + 3;
+struct Surface {
+    frame: Option<Image>,
+    dc: HDC,
+    bitmap: HBITMAP,
+    width: i32,
+    height: i32,
+    dpi: u32,
+    title: i32,
+    modal: bool,
+}
+impl Surface {
+    unsafe fn blit(&self, dc: HDC) {
+        if !self.bitmap.is_null() {
+            BitBlt(dc, 0, 0, self.width, self.height, self.dc, 0, 0, SRCCOPY);
+        }
+    }
+    unsafe fn present(&mut self, frame: Image) {
+        let mut bitmap = null_mut();
+        if windows_sys::Win32::Graphics::GdiPlus::GdipCreateHBITMAPFromBitmap(
+            frame.0,
+            &mut bitmap,
+            BG,
+        ) == 0
+        {
+            SelectObject(self.dc, bitmap);
+            if !self.bitmap.is_null() {
+                DeleteObject(self.bitmap);
+            }
+            self.bitmap = bitmap;
+        }
+        self.frame = Some(frame);
+    }
+}
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            DeleteDC(self.dc);
+            if !self.bitmap.is_null() {
+                DeleteObject(self.bitmap);
+            }
+        }
+    }
+}
+fn coord(l: isize) -> (i32, i32) {
+    ((l as u16 as i16) as i32, ((l >> 16) as u16 as i16) as i32)
+}
+unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
+    let p = GetWindowLongPtrW(h, GWLP_USERDATA) as *const Surface;
+    let surf = p.as_ref();
+    match m {
+        WM_NCCALCSIZE if w != 0 => {
+            if IsZoomed(h) != 0 {
+                let rect = &mut *(l as *mut RECT);
+                let monitor = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+                let mut info: MONITORINFO = zeroed();
+                info.cbSize = size_of::<MONITORINFO>() as u32;
+                if GetMonitorInfoW(monitor, &mut info) != 0 {
+                    *rect = info.rcWork;
+                }
+            }
+            0
+        }
+        WM_NCHITTEST if surf.is_some() => {
+            let s = surf.unwrap();
+            let (x, y) = coord(l);
+            let mut pt = POINT { x, y };
+            ScreenToClient(h, &mut pt);
+            let f = s.dpi as f32 / 96.;
+            let (x, y) = (pt.x as f32 / f, pt.y as f32 / f);
+            let width = s.width as f32 / f;
+            let height = s.height as f32 / f;
+            let edge = if IsZoomed(h) != 0 { 0. } else { 5. };
+            let top = y < edge;
+            let bottom = y > height - edge;
+            let left = x < edge;
+            let right = x > width - edge;
+            (match (left, right, top, bottom) {
+                (true, _, true, _) => HTTOPLEFT,
+                (_, true, true, _) => HTTOPRIGHT,
+                (true, _, _, true) => HTBOTTOMLEFT,
+                (_, true, _, true) => HTBOTTOMRIGHT,
+                (true, _, _, _) => HTLEFT,
+                (_, true, _, _) => HTRIGHT,
+                (_, _, true, _) => HTTOP,
+                (_, _, _, true) => HTBOTTOM,
+                _ if !s.modal && y < s.title as f32 && x < width - 132. => HTCAPTION,
+                _ => HTCLIENT,
+            }) as isize
+        }
+        WM_GETMINMAXINFO => {
+            let dpi = GetDpiForWindow(h).max(96);
+            let p = &mut *(l as *mut MINMAXINFO);
+            p.ptMinTrackSize = POINT {
+                x: (600 * dpi / 96) as i32,
+                y: (455 * dpi / 96) as i32,
+            };
+            0
+        }
+        WM_DPICHANGED => {
+            let r = &*(l as *const RECT);
+            SetWindowPos(
+                h,
+                null_mut(),
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            PostMessageW(h, REFLOW, w & 0xffff, 0);
+            0
+        }
+        WM_SIZE => {
+            PostMessageW(h, REFLOW, 0, 0);
+            0
+        }
+        WM_ERASEBKGND => 1,
+        WM_CTLCOLORBTN => GetStockObject(NULL_BRUSH) as isize,
+        WM_PAINT => {
+            let mut ps = zeroed();
+            let dc = BeginPaint(h, &mut ps);
+            if let Some(s) = surf {
+                s.blit(dc);
+            }
+            EndPaint(h, &ps);
+            0
+        }
+        WM_PRINT | WM_PRINTCLIENT => {
+            if let Some(s) = surf {
+                s.blit(w as HDC);
+            }
+            0
+        }
+        WM_COMMAND if (w >> 16) as u32 == EN_CHANGE => {
+            PostMessageW(h, EDITED, 0, l);
+            0
+        }
+        WM_COMMAND if w >> 16 == 0 && l != 0 => {
+            PostMessageW(h, CLICKED, 0, l);
+            0
+        }
+        WM_DRAWITEM if l != 0 => {
+            let item = &*(l as *const DRAWITEMSTRUCT);
+            if let Some(surface) = surf.filter(|s| !s.bitmap.is_null()) {
+                let mut pos = POINT { x: 0, y: 0 };
+                MapWindowPoints(item.hwndItem, h, &mut pos, 1);
+                let rect = item.rcItem;
+                BitBlt(
+                    item.hDC,
+                    rect.left,
+                    rect.top,
+                    rect.right - rect.left,
+                    rect.bottom - rect.top,
+                    surface.dc,
+                    pos.x + rect.left,
+                    pos.y + rect.top,
+                    SRCCOPY,
+                );
+            }
+            1
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(h, m, w, l),
+    }
+}
+
+struct Transition {
+    image: Image,
+    from: Page,
+    to: Page,
+    time: Instant,
+}
+struct Window {
+    h: HWND,
+    s: Box<Surface>,
+    a: App,
+    transition: Option<Transition>,
+    backdrop: Option<Image>,
+    buttons: Vec<NativeButton>,
+    editor: HWND,
+    editing: Option<Action>,
+    font: HFONT,
+    last: Instant,
+    epoch: Instant,
+    armed: bool,
+    assets: Assets,
+}
+// Keep a real Win32 BUTTON for each action. The parent paints their shared
+// surface so moving cards, shadows and overlapping popovers composite together.
+struct NativeButton {
+    id: Action,
+    h: HWND,
+    bounds: [i32; 4],
+    name: String,
+}
+impl Window {
+    unsafe fn sync_buttons(&mut self) {
+        let scale = self.s.dpi as f32 / 96.;
+        let mut old = std::mem::take(&mut self.buttons);
+        for &(id, b) in self.a.hits.iter().rev() {
+            if self.buttons.iter().any(|v| v.id == id) || self.a.active_edit == Some(id) {
+                continue;
+            }
+            let name = self.a.control_name(id);
+            let bounds = [b.x, b.y, b.w, b.h].map(|v| (v * scale).round() as i32);
+            let mut button = if let Some(j) = old.iter().position(|v| v.id == id) {
+                old.swap_remove(j)
+            } else {
+                let h = CreateWindowExW(
+                    WS_EX_TRANSPARENT,
+                    wide("BUTTON").as_ptr(),
+                    wide(&name).as_ptr(),
+                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32,
+                    0,
+                    0,
+                    0,
+                    0,
+                    self.h,
+                    null_mut(),
+                    GetModuleHandleW(null()),
+                    null(),
+                );
+                NativeButton {
+                    id,
+                    h,
+                    bounds: [0; 4],
+                    name: name.clone(),
+                }
+            };
+            if bounds != button.bounds {
+                MoveWindow(button.h, bounds[0], bounds[1], bounds[2], bounds[3], 0);
+                button.bounds = bounds;
+            }
+            if button.name != name {
+                SetWindowTextW(button.h, wide(&name).as_ptr());
+                button.name = name;
+            }
+            self.buttons.push(button);
+        }
+        for button in old {
+            DestroyWindow(button.h);
+        }
+    }
+    unsafe fn restore_focus(&self) {
+        if self.editing.is_none() {
+            let target = self
+                .buttons
+                .iter()
+                .find(|b| Some(b.id) == self.a.focus)
+                .map_or(self.h, |b| b.h);
+            SetFocus(target);
+        }
+    }
+    unsafe fn size(&mut self, dpi: u32) {
+        if IsIconic(self.h) != 0 {
+            return;
+        }
+        let mut rect: RECT = zeroed();
+        GetClientRect(self.h, &mut rect);
+        let resized = self.s.width != rect.right || self.s.height != rect.bottom;
+        self.s.width = rect.right.max(1);
+        self.s.height = rect.bottom.max(1);
+        let dpi = if dpi == 0 {
+            GetDpiForWindow(self.h)
+        } else {
+            dpi
+        };
+        if dpi != self.s.dpi {
+            self.read_edit();
+            self.end_edit();
+            self.s.dpi = dpi.max(96);
+            DeleteObject(self.font);
+            self.font = null_mut();
+        }
+        self.transition = None;
+        self.backdrop = None;
+        if resized {
+            let radius = (26 * self.s.dpi / 96) as i32;
+            let region = if IsZoomed(self.h) != 0 {
+                null_mut()
+            } else {
+                CreateRoundRectRgn(0, 0, self.s.width + 1, self.s.height + 1, radius, radius)
+            };
+            if SetWindowRgn(self.h, region, 1) == 0 && !region.is_null() {
+                DeleteObject(region);
+            }
+        }
+        self.render();
+    }
+    fn arm(&mut self) {
+        if !self.armed {
+            unsafe {
+                SetTimer(self.h, 1, 16, None);
+            }
+            self.armed = true;
+            self.last = Instant::now();
+        }
+    }
+    unsafe fn render(&mut self) {
+        let (pw, ph) = (self.s.width, self.s.height);
+        let scale = self.s.dpi as f32 / 96.;
+        let (w, h) = (pw as f32 / scale, ph as f32 / scale);
+        let full = r(0., 0., w, h);
+        let pixels = r(0., 0., pw as f32, ph as f32);
+        let frame = Image::blank(pw, ph);
+        let d = Draw {
+            g: frame.graphics(),
+            assets: &self.assets,
+        };
+        d.g.scale(scale, scale);
+        self.a.hits.clear();
+        self.a.edit = None;
+        let modal = self.a.modal;
+        let popup = matches!(modal, Some(Modal::Draft | Modal::Projects | Modal::Folder));
+        let mut ui = Ui {
+            a: &mut self.a,
+            d: &d,
+            w,
+            h,
+            clip: full,
+        };
+        let elapsed = self
+            .transition
+            .as_ref()
+            .map(|tr| (tr.time.elapsed().as_secs_f32() / 0.255).min(1.))
+            .unwrap_or(1.);
+        if modal.is_none() || self.backdrop.is_none() || popup {
+            ui.shell();
+            let area = ui.content();
+            let saved = d.g.save();
+            d.g.clip(area);
+            let page_state = d.g.save();
+            let eased = 1. - (1. - elapsed).powi(3);
+            let slide = self.transition.as_ref().is_some_and(|tr| {
+                matches!(
+                    (tr.from, tr.to),
+                    (Page::Home, Page::Detail) | (Page::Detail, Page::Home)
+                )
+            });
+            if let Some(tr) = &self.transition {
+                if elapsed < 1. {
+                    let source = r(
+                        area.x * scale,
+                        area.y * scale,
+                        area.w * scale,
+                        area.h * scale,
+                    );
+                    let outgoing = if slide {
+                        if tr.to == Page::Detail {
+                            -area.w * 0.28
+                        } else {
+                            area.w
+                        }
+                    } else {
+                        0.
+                    };
+                    d.g.image(&tr.image, area.shift(outgoing * eased, 0.), source);
+                    d.box_(area, 0., ((120. * eased) as u32) << 24 | 0xfcfbf8, 0);
+                    if slide {
+                        let dx = if tr.to == Page::Detail {
+                            area.w
+                        } else {
+                            -area.w * 0.28
+                        };
+                        d.g.translate(dx * (1. - eased), 0.);
+                    } else {
+                        d.g.translate(0., 8. * (1. - eased));
+                    }
+                }
+            }
+            ui.page();
+            if elapsed < 1. && !slide {
+                d.box_(area, 0., (((1. - eased) * 220.) as u32) << 24 | 0xfcfbf8, 0);
+            }
+            d.g.restore(page_state);
+            // Returning reveals the inventory underneath the departing details.
+            if elapsed < 1.
+                && let Some(tr) = &self.transition
+                && tr.from == Page::Detail
+                && tr.to == Page::Home
+            {
+                let src = r(
+                    area.x * scale,
+                    area.y * scale,
+                    area.w * scale,
+                    area.h * scale,
+                );
+                d.g.image(&tr.image, area.shift(area.w * eased, 0.), src);
+            }
+            d.g.restore(saved);
+        }
+        if let Some(m) = modal {
+            if !popup && self.backdrop.is_none() {
+                // Downsample then interpolate for the native frosted overlay.
+                drop(ui);
+                drop(d);
+                let bw = (pw / 6).max(1);
+                let bh = (ph / 6).max(1);
+                let blur = Image::blank(bw, bh);
+                blur.graphics()
+                    .image(&frame, r(0., 0., bw as f32, bh as f32), pixels);
+                self.backdrop = Some(blur);
+                self.transition = None;
+                self.render();
+                return;
+            }
+            if let Some(blur) = &self.backdrop {
+                d.g.image(
+                    blur,
+                    full,
+                    r(0., 0., (pw / 6).max(1) as f32, (ph / 6).max(1) as f32),
+                );
+            }
+            let t = if ui.a.motion {
+                1. - (1. - (ui.a.start.elapsed().as_secs_f32() / 0.225).min(1.)).powi(3)
+            } else {
+                1.
+            };
+            if popup {
+                if t < 1. {
+                    let layer = Image::blank(pw, ph);
+                    let overlay = Draw {
+                        g: layer.graphics(),
+                        assets: &self.assets,
+                    };
+                    overlay.g.scale(scale, scale);
+                    {
+                        let mut pop = Ui {
+                            a: ui.a,
+                            d: &overlay,
+                            w,
+                            h,
+                            clip: full,
+                        };
+                        pop.popover(m, t);
+                    }
+                    drop(overlay);
+                    d.g.image_alpha(&layer, full, pixels, t);
+                } else {
+                    ui.popover(m, t);
+                }
+            } else if t < 1. {
+                let layer = Image::blank(pw, ph);
+                let overlay = Draw {
+                    g: layer.graphics(),
+                    assets: &self.assets,
+                };
+                overlay.g.scale(scale, scale);
+                {
+                    let mut modal_ui = Ui {
+                        a: ui.a,
+                        d: &overlay,
+                        w,
+                        h,
+                        clip: full,
+                    };
+                    modal_ui.dialog(m, t);
+                }
+                drop(overlay);
+                d.g.image_alpha(&layer, full, pixels, t);
+            } else {
+                ui.dialog(m, t);
+            }
+            self.s.modal = true;
+        } else {
+            self.s.modal = false;
+            self.backdrop = None;
+        }
+        self.s.title = ui.a.title_h as i32;
+        drop(d);
+        self.s.present(frame);
+        self.sync_buttons();
+        self.sync_edit();
+        RedrawWindow(
+            self.h,
+            null(),
+            null_mut(),
+            RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+        );
+        if !self.editor.is_null() {
+            InvalidateRect(self.editor, null(), 1);
+            UpdateWindow(self.editor);
+        }
+        if elapsed >= 1. {
+            self.transition = None;
+        }
+    }
+    unsafe fn read_edit(&mut self) {
+        if let Some(id) = self.editing {
+            let mut buf = vec![0; GetWindowTextLengthW(self.editor) as usize + 1];
+            let len = GetWindowTextW(self.editor, buf.as_mut_ptr(), buf.len() as i32);
+            self.a
+                .input(id, String::from_utf16_lossy(&buf[..len as usize]));
+        }
+    }
+    unsafe fn end_edit(&mut self) {
+        if !self.editor.is_null() {
+            DestroyWindow(self.editor);
+            self.editor = null_mut();
+            self.editing = None;
+        }
+    }
+    unsafe fn sync_edit(&mut self) {
+        let want = self.a.edit;
+        if want.map(|v| v.0) != self.editing {
+            self.end_edit();
+        }
+        let Some((id, b)) = want else { return };
+        let f = self.s.dpi as f32 / 96.;
+        let at = |n: f32| (n * f).round() as i32;
+        if self.editor.is_null() {
+            let multi = id == Action::Rules;
+            let style = if multi {
+                ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN
+            } else {
+                ES_AUTOHSCROLL
+            };
+            self.editor = CreateWindowExW(
+                0,
+                wide("EDIT").as_ptr(),
+                wide(self.a.value(id)).as_ptr(),
+                WS_CHILD | WS_VISIBLE | style as u32 | if multi { WS_VSCROLL } else { 0 },
+                0,
+                0,
+                0,
+                0,
+                self.h,
+                100 as _,
+                GetModuleHandleW(null()),
+                null(),
+            );
+            self.editing = Some(id);
+            if self.font.is_null() {
+                self.font = CreateFontW(
+                    -at(14.),
+                    0,
+                    0,
+                    0,
+                    400,
+                    0,
+                    0,
+                    0,
+                    DEFAULT_CHARSET as u32,
+                    0,
+                    0,
+                    CLEARTYPE_QUALITY as u32,
+                    0,
+                    wide("Microsoft YaHei UI").as_ptr(),
+                );
+            }
+            SendMessageW(self.editor, WM_SETFONT, self.font as usize, 1);
+            SendMessageW(self.editor, EM_SETSEL as u32, 0, -1);
+            SetFocus(self.editor);
+        }
+        MoveWindow(self.editor, at(b.x), at(b.y), at(b.w), at(b.h), 1);
+    }
+    unsafe fn activate(&mut self, id: Action) {
+        self.read_edit();
+        if id == Action::Clear {
+            self.end_edit();
+        }
+        if !matches!(
+            id,
+            Action::Search | Action::Rules | Action::Address | Action::Hash | Action::Version
+        ) {
+            self.a.active_edit = None;
+        }
+        let old = self.a.page;
+        let modal = self.a.modal;
+        self.a.focus = Some(id);
+        match id {
+            Action::Min => {
+                ShowWindow(self.h, SW_MINIMIZE);
+                return;
+            }
+            Action::Max => {
+                ShowWindow(
+                    self.h,
+                    if IsZoomed(self.h) != 0 {
+                        SW_RESTORE
+                    } else {
+                        SW_MAXIMIZE
+                    },
+                );
+                return;
+            }
+            Action::Close => {
+                PostMessageW(self.h, WM_CLOSE, 0, 0);
+                return;
+            }
+            Action::Zip => {
+                let mut filename = [0u16; 32768];
+                let filter = wide("ZIP 压缩包\0*.zip\0");
+                let mut choose: OPENFILENAMEW = zeroed();
+                choose.lStructSize = size_of::<OPENFILENAMEW>() as u32;
+                choose.hwndOwner = self.h;
+                choose.lpstrFilter = filter.as_ptr();
+                choose.lpstrFile = filename.as_mut_ptr();
+                choose.nMaxFile = filename.len() as u32;
+                choose.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+                if GetOpenFileNameW(&mut choose) != 0 {
+                    let end = filename
+                        .iter()
+                        .position(|v| *v == 0)
+                        .unwrap_or(filename.len());
+                    self.a.zip = String::from_utf16_lossy(&filename[..end]);
+                }
+            }
+            _ => self.a.apply(id),
+        }
+        if old != self.a.page && self.a.motion && modal.is_none() {
+            if let Some(image) = self.s.frame.take() {
+                self.transition = Some(Transition {
+                    image,
+                    from: old,
+                    to: self.a.page,
+                    time: Instant::now(),
+                });
+            }
+        }
+        if modal != self.a.modal {
+            self.a.hover = None;
+            self.a.pressed = None;
+            self.backdrop = None;
+        }
+        self.render();
+        self.restore_focus();
+        self.arm();
+    }
+    fn hit(&self, l: isize) -> Option<Action> {
+        let (x, y) = coord(l);
+        let f = self.s.dpi as f32 / 96.;
+        self.a
+            .hits
+            .iter()
+            .rev()
+            .find(|(_, b)| b.contains(x as f32 / f, y as f32 / f))
+            .map(|(a, _)| *a)
+    }
+    unsafe fn handle(&mut self, msg: &MSG) -> bool {
+        let source = msg.hwnd;
+        let button = self.buttons.iter().any(|b| b.h == msg.hwnd);
+        let mut routed = *msg;
+        if button {
+            if matches!(msg.message, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP) {
+                let (x, y) = coord(msg.lParam);
+                let mut p = POINT { x, y };
+                MapWindowPoints(msg.hwnd, self.h, &mut p, 1);
+                routed.lParam = ((p.y as isize) << 16) | (p.x as u16 as isize);
+            }
+            routed.hwnd = self.h;
+        }
+        let msg = &routed;
+        let ours = msg.hwnd == self.h;
+        let editor = msg.hwnd == self.editor && !self.editor.is_null();
+        if !ours && !editor {
+            return false;
+        }
+        match msg.message {
+            CLICKED if ours => {
+                if let Some(id) = self
+                    .buttons
+                    .iter()
+                    .find(|b| b.h == msg.lParam as HWND)
+                    .map(|b| b.id)
+                {
+                    self.activate(id);
+                }
+            }
+            REFLOW if ours => self.size(msg.wParam as u32),
+            EDITED if ours => {
+                if msg.lParam as HWND == self.editor && !self.editor.is_null() {
+                    self.read_edit();
+                    self.render();
+                }
+            }
+            WM_TIMER if ours => {
+                let now = Instant::now();
+                let dt = (now - self.last).as_secs_f32();
+                self.last = now;
+                self.a.clock = (now - self.epoch).as_secs_f32();
+                let modal = self.a.modal;
+                let active = self.a.tick(dt);
+                self.render();
+                if modal != self.a.modal {
+                    self.restore_focus();
+                }
+                if !active && self.transition.is_none() {
+                    KillTimer(self.h, 1);
+                    self.armed = false;
+                }
+            }
+            WM_MOUSEMOVE if ours => {
+                let hit = self.hit(msg.lParam);
+                if hit != self.a.hover {
+                    self.a.hover = hit;
+                    self.arm();
+                }
+                SetCursor(LoadCursorW(
+                    null_mut(),
+                    if hit.is_some() { IDC_HAND } else { IDC_ARROW },
+                ));
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: source,
+                    dwHoverTime: 0,
+                };
+                TrackMouseEvent(&mut track);
+            }
+            0x02A3 if ours => {
+                self.a.hover = None;
+                self.arm();
+            }
+            WM_LBUTTONDOWN if ours => {
+                self.a.keyboard = false;
+                self.a.pressed = self.hit(msg.lParam);
+                self.a.focus = self.a.pressed;
+                SetCapture(self.h);
+                self.arm();
+            }
+            WM_LBUTTONUP if ours => {
+                ReleaseCapture();
+                let hit = self.hit(msg.lParam);
+                let press = self.a.pressed.take();
+                if let Some(id) = hit.filter(|v| Some(*v) == press) {
+                    self.activate(id);
+                } else {
+                    self.arm();
+                }
+            }
+            WM_MOUSEWHEEL => {
+                let delta = (msg.wParam >> 16) as i16;
+                let id = if delta > 0 {
+                    Action::ScrollUp
+                } else {
+                    Action::ScrollDown
+                };
+                self.a.apply(id);
+                self.render();
+            }
+            WM_KEYDOWN => {
+                let key = msg.wParam as u16;
+                self.a.keyboard = true;
+                if key == VK_ESCAPE {
+                    if self.a.modal == Some(Modal::Progress) {
+                        return true;
+                    }
+                    if self.a.modal.is_some() {
+                        self.activate(Action::Cancel)
+                    } else if editor {
+                        self.a.active_edit = None;
+                        self.render();
+                        SetFocus(self.h);
+                    } else if self.a.page == Page::Detail {
+                        self.activate(Action::Back)
+                    }
+                    return true;
+                }
+                if editor
+                    && key != VK_TAB
+                    && (key != VK_RETURN || self.editing == Some(Action::Rules))
+                {
+                    return false;
+                }
+                if editor && key == VK_RETURN {
+                    self.read_edit();
+                    if self.editing == Some(Action::Address) {
+                        self.activate(Action::Locate);
+                        return true;
+                    }
+                    self.a.active_edit = None;
+                    self.render();
+                    SetFocus(self.h);
+                    return true;
+                }
+                if !editor && self.a.modal.is_none() && self.a.page == Page::Detail {
+                    if matches!(self.a.focus, Some(Action::Local | Action::Official))
+                        && matches!(key, VK_LEFT | VK_RIGHT | VK_HOME | VK_END)
+                    {
+                        self.activate(if key == VK_HOME || key == VK_LEFT {
+                            Action::Local
+                        } else {
+                            Action::Official
+                        });
+                        return true;
+                    }
+                    if let Some(Action::Install(i) | Action::Info(i) | Action::Global(i)) =
+                        self.a.focus
+                    {
+                        if matches!(key, VK_UP | VK_DOWN | VK_HOME | VK_END) {
+                            let len = self.a.versions().len();
+                            if len > 0 {
+                                let index = match key {
+                                    VK_HOME => 0,
+                                    VK_END => len - 1,
+                                    VK_UP => i.saturating_sub(1),
+                                    _ => (i + 1).min(len - 1),
+                                };
+                                let visible = len - self.a.max_scroll;
+                                self.a.scroll = self
+                                    .a
+                                    .scroll
+                                    .min(index)
+                                    .max((index + 1).saturating_sub(visible));
+                                self.a.focus = Some(if self.a.official {
+                                    Action::Install(index)
+                                } else {
+                                    Action::Info(index)
+                                });
+                                self.render();
+                            }
+                            return true;
+                        }
+                    }
+                }
+                if key == VK_TAB || matches!(key, VK_DOWN | VK_UP | VK_LEFT | VK_RIGHT) {
+                    self.read_edit();
+                    self.a.active_edit = None;
+                    let mut ids = Vec::new();
+                    for &(id, _) in &self.a.hits {
+                        if !ids.contains(&id)
+                            && !matches!(id, Action::Min | Action::Max | Action::Close)
+                        {
+                            ids.push(id);
+                        }
+                    }
+                    if !ids.is_empty() {
+                        let backwards = (key == VK_TAB && GetKeyState(VK_SHIFT as i32) < 0)
+                            || key == VK_LEFT
+                            || key == VK_UP;
+                        let index = ids.iter().position(|a| Some(*a) == self.a.focus);
+                        let mut next =
+                            index.map_or(if backwards { ids.len() - 1 } else { 0 }, |i| {
+                                (i as isize + if backwards { -1 } else { 1 })
+                                    .rem_euclid(ids.len() as isize)
+                                    as usize
+                            });
+                        if let Some(Action::Tool(i)) = self.a.focus {
+                            if key != VK_TAB {
+                                let delta = match key {
+                                    VK_UP => -2,
+                                    VK_DOWN => 2,
+                                    VK_LEFT => -1,
+                                    _ => 1,
+                                };
+                                let id = Action::Tool((i as isize + delta).clamp(0, 3) as usize);
+                                if let Some(n) = ids.iter().position(|v| *v == id) {
+                                    next = n;
+                                }
+                            }
+                        }
+                        self.a.focus = Some(ids[next]);
+                        if matches!(
+                            ids[next],
+                            Action::Search | Action::Address | Action::Version | Action::Hash
+                        ) || ids[next] == Action::Rules && self.a.modal == Some(Modal::Rules)
+                        {
+                            self.a.active_edit = self.a.focus;
+                        }
+                        self.render();
+                        self.restore_focus();
+                    }
+                } else if key == VK_RETURN || key == VK_SPACE {
+                    if let Some(id) = self
+                        .a
+                        .focus
+                        .filter(|id| self.a.hits.iter().any(|(a, _)| a == id))
+                    {
+                        self.activate(id);
+                    }
+                } else {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+pub fn run() {
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let assets = Assets::new();
+        let name = wide("CartReviewWindow");
+        let instance = GetModuleHandleW(null());
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(proc),
+            hInstance: instance,
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            lpszClassName: name.as_ptr(),
+            ..zeroed()
+        };
+        RegisterClassW(&wc);
+        let dpi = GetDpiForSystem();
+        let mut work: RECT = zeroed();
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0);
+        let width = ((900 * dpi / 96) as i32)
+            .min(work.right - work.left)
+            .max((600 * dpi / 96) as i32);
+        let height = ((590 * dpi / 96) as i32)
+            .min(work.bottom - work.top)
+            .max((455 * dpi / 96) as i32);
+        let h = CreateWindowExW(
+            WS_EX_APPWINDOW,
+            name.as_ptr(),
+            wide("Cart · 原生界面评审版").as_ptr(),
+            WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU,
+            work.left + (work.right - work.left - width).max(0) / 2,
+            work.top + (work.bottom - work.top - height).max(0) / 2,
+            width,
+            height,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        );
+        if h.is_null() {
+            return;
+        }
+        let mut a = App::new();
+        let mut motion = 1i32;
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut motion as *mut i32).cast(),
+            0,
+        );
+        a.motion = motion != 0;
+        let mut win = Window {
+            h,
+            a,
+            s: Box::new(Surface {
+                frame: None,
+                dc: CreateCompatibleDC(null_mut()),
+                bitmap: null_mut(),
+                width: 1,
+                height: 1,
+                dpi,
+                title: 51,
+                modal: false,
+            }),
+            transition: None,
+            backdrop: None,
+            buttons: Vec::new(),
+            editor: null_mut(),
+            editing: None,
+            font: null_mut(),
+            last: Instant::now(),
+            epoch: Instant::now(),
+            armed: false,
+            assets,
+        };
+        SetWindowLongPtrW(h, GWLP_USERDATA, &*win.s as *const Surface as isize);
+        win.size(0);
+        ShowWindow(h, SW_SHOW);
+        let mut msg = zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if !win.handle(&msg) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        if !win.font.is_null() {
+            DeleteObject(win.font);
+        }
+    }
+}
