@@ -327,15 +327,15 @@ impl Draw<'_> {
             GdipDeletePath(path);
         }
     }
-    pub fn label(&self, b: R, s: &str, size: i32, bold: bool, c: u32, align: i32) {
-        unsafe {
-            let font = *self
-                .assets
-                .fonts
-                .borrow_mut()
-                .entry((size, bold))
-                .or_insert_with(|| {
-                    let mut f = null_mut();
+    fn font(&self, size: i32, bold: bool) -> *mut GpFont {
+        *self
+            .assets
+            .fonts
+            .borrow_mut()
+            .entry((size, bold))
+            .or_insert_with(|| {
+                let mut f = null_mut();
+                unsafe {
                     GdipCreateFont(
                         self.assets.family,
                         size as f32,
@@ -343,8 +343,34 @@ impl Draw<'_> {
                         UnitPixel,
                         &mut f,
                     );
-                    f
-                });
+                }
+                f
+            })
+    }
+    /// Natural width of a single line, so layouts can size label columns from the text.
+    pub fn text_width(&self, s: &str, size: i32, bold: bool) -> f32 {
+        unsafe {
+            let mut fmt = null_mut();
+            GdipCreateStringFormat(StringFormatFlagsNoWrap, 0, &mut fmt);
+            let mut bounds = r(0., 0., 0., 0.).raw();
+            GdipMeasureString(
+                self.g.0,
+                wide(s).as_ptr(),
+                -1,
+                self.font(size, bold),
+                &r(0., 0., 4096., 4096.).raw(),
+                fmt,
+                &mut bounds,
+                null_mut(),
+                null_mut(),
+            );
+            GdipDeleteStringFormat(fmt);
+            bounds.Width
+        }
+    }
+    pub fn label(&self, b: R, s: &str, size: i32, bold: bool, c: u32, align: i32) {
+        unsafe {
+            let font = self.font(size, bold);
             let mut fmt = null_mut();
             GdipCreateStringFormat(StringFormatFlagsNoWrap, 0, &mut fmt);
             GdipSetStringFormatAlign(fmt, align);
@@ -381,6 +407,36 @@ impl Draw<'_> {
             );
             bounds.Height.ceil() + 2.
         }
+    }
+    pub fn mono_char_width(&self) -> f32 {
+        const SAMPLE: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+        unsafe {
+            let mut bounds = r(0., 0., 0., 0.).raw();
+            GdipMeasureString(
+                self.g.0,
+                wide(SAMPLE).as_ptr(),
+                -1,
+                self.assets.mono_font,
+                &r(0., 0., 4096., 4096.).raw(),
+                self.assets.mono_format,
+                &mut bounds,
+                null_mut(),
+                null_mut(),
+            );
+            bounds.Width / SAMPLE.len() as f32
+        }
+    }
+    /// Break a monospace value at path separators so version numbers stay intact.
+    pub fn wrap_mono(&self, width: f32, s: &str) -> String {
+        let advance = self.mono_char_width();
+        if !(advance > 0.) {
+            return s.to_owned();
+        }
+        let max = ((width / advance).floor() as usize).max(1);
+        s.split('\n')
+            .map(|line| wrap_line(line, max))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
     pub fn mono_label(&self, b: R, s: &str) {
         unsafe {
@@ -505,4 +561,51 @@ impl Draw<'_> {
         }
         self.g.restore(s);
     }
+}
+
+/// Greedy wrap that prefers breaks after `\`, `/` and spaces, and only splits a
+/// chunk mid-way when the chunk alone cannot fit on a line.
+fn wrap_line(line: &str, max: usize) -> String {
+    let mut chunks: Vec<String> = Vec::new();
+    let mut chunk = String::new();
+    for c in line.chars() {
+        chunk.push(c);
+        if matches!(c, '\\' | '/' | ' ') {
+            chunks.push(std::mem::take(&mut chunk));
+        }
+    }
+    if !chunk.is_empty() {
+        chunks.push(chunk);
+    }
+    let mut out = String::new();
+    let mut current = String::new();
+    let mut len = 0usize;
+    for chunk in chunks {
+        let mut chars: Vec<char> = chunk.chars().collect();
+        if len > 0 && len + chars.len() > max {
+            out.push_str(&current);
+            out.push('\n');
+            current.clear();
+            len = 0;
+        }
+        while chars.len() > max - len {
+            let take = max - len;
+            if take == 0 {
+                out.push_str(&current);
+                out.push('\n');
+                current.clear();
+                len = 0;
+                continue;
+            }
+            current.extend(chars.drain(..take));
+            out.push_str(&current);
+            out.push('\n');
+            current.clear();
+            len = 0;
+        }
+        current.extend(chars.iter());
+        len += chars.len();
+    }
+    out.push_str(&current);
+    out
 }

@@ -56,6 +56,7 @@ pub enum Action {
     Ok,
     Expand,
     CopyInstall(InstallField),
+    CopyInfo(InfoField),
     UndoGlobal,
     Toggle(usize),
     Rules,
@@ -121,6 +122,21 @@ impl InstallField {
             Self::Path => "安装路径",
             Self::Package => "文件名",
             Self::Digest => "SHA-256",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum InfoField {
+    Home,
+    Exe,
+}
+
+impl InfoField {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Home => "安装目录",
+            Self::Exe => "可执行文件",
         }
     }
 }
@@ -214,6 +230,7 @@ pub struct App {
     pub error: String,
     pub expanded: bool,
     pub copy_feedback: Option<(InstallField, bool)>,
+    pub info_copy_feedback: Option<(InfoField, bool)>,
     pub status: String,
     status_until: Option<Instant>,
     saved_until: Option<Instant>,
@@ -297,6 +314,7 @@ impl App {
             error: String::new(),
             expanded: false,
             copy_feedback: None,
+            info_copy_feedback: None,
             status: "就绪".into(),
             status_until: None,
             saved_until: None,
@@ -816,6 +834,7 @@ impl App {
         self.error.clear();
         self.expanded = false;
         self.copy_feedback = None;
+        self.info_copy_feedback = None;
         self.focus = Some(if m == Modal::Pick {
             Action::Tool(0)
         } else {
@@ -830,6 +849,7 @@ impl App {
         self.focus = self.origin.take();
         self.error.clear();
         self.copy_feedback = None;
+        self.info_copy_feedback = None;
     }
     pub fn detail(&mut self, i: usize, official: bool) {
         self.detail_from_project = self.page == Page::Project;
@@ -1041,6 +1061,7 @@ impl App {
             | Close
             | Zip
             | CopyInstall(_)
+            | CopyInfo(_)
             | CopyProjectSource
             | CopyProjectDiagnostic => {}
         }
@@ -1225,6 +1246,13 @@ impl App {
             InstallField::Digest => package.sha256().map(Cow::Borrowed),
         }
     }
+    pub fn info_value(&self, field: InfoField) -> Option<String> {
+        let install = self.selected_installation.as_ref()?;
+        Some(match field {
+            InfoField::Home => install.home.to_string_lossy().into_owned(),
+            InfoField::Exe => install.exe.to_string_lossy().into_owned(),
+        })
+    }
     pub fn control_name(&self, id: Action) -> String {
         use Action::*;
         match id {
@@ -1262,6 +1290,7 @@ impl App {
             Ok => "确认",
             Expand => "安装包及校验值",
             CopyInstall(field) => return format!("复制{}", field.label()),
+            CopyInfo(field) => return format!("复制{}", field.label()),
             UndoGlobal => "撤销全局设置",
             Rules => "编辑 tools.toml",
             Shims => "刷新工具启动器",

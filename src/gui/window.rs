@@ -700,6 +700,11 @@ impl Window {
                     self.a.copy_feedback = Some((field, copy_text(self.h, &value)));
                 }
             }
+            Action::CopyInfo(field) => {
+                if let Some(value) = self.a.info_value(field) {
+                    self.a.info_copy_feedback = Some((field, copy_text(self.h, &value)));
+                }
+            }
             Action::CopyProjectSource | Action::CopyProjectDiagnostic => {
                 let value = if id == Action::CopyProjectSource {
                     self.a
