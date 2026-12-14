@@ -671,6 +671,12 @@ fn run(args: &[String]) -> Result<()> {
 pub fn cli_main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     #[cfg(windows)]
+    if let [command] = args.as_slice()
+        && command == "--gui-install-worker-v1"
+    {
+        return downloads::gui_task::worker_main();
+    }
+    #[cfg(windows)]
     if let Some(result) = tool_exec::dispatch(&args) {
         match result {
             Ok(code) => std::process::exit(code),

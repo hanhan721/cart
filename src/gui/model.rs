@@ -10,6 +10,9 @@ use std::{
     sync::mpsc::{self, Receiver, Sender},
     time::{Duration, Instant},
 };
+#[path = "install.rs"]
+mod install;
+use install::TaskView;
 pub const HOME_TOOLS: usize = 4;
 const SAMPLE_RULES: &str = concat!(
     "# 示例工具规则\r\n",
@@ -62,8 +65,6 @@ pub enum Action {
     Choice(usize),
     Save,
     Remove,
-    InstallRequired,
-    Complete,
     Folder,
     Projects,
     FolderRow(usize),
@@ -80,6 +81,8 @@ pub enum Action {
 pub enum Modal {
     Pick,
     Install,
+    InstallProgress,
+    InstallError,
     Info,
     Global,
     UndoGlobal,
@@ -90,7 +93,6 @@ pub enum Modal {
     Projects,
     Draft,
     Remove,
-    Complete,
 }
 #[derive(Clone)]
 pub struct Project {
@@ -189,10 +191,13 @@ pub struct App {
     pub settings: [bool; 2],
     pub rules: String,
     pub rule_edit: String,
-    pub zip: String,
+    pub zip: PathBuf,
     pub import_version: String,
     pub hash: String,
     pub overwrite: bool,
+    pub task: Option<TaskView>,
+    pub close_after_task: bool,
+    install_feedback: Option<(Vec<service::install::Item>, Instant)>,
     pub error: String,
     pub expanded: bool,
     pub copy_feedback: Option<(InstallField, bool)>,
@@ -267,10 +272,13 @@ impl App {
             settings: [true; 2],
             rules: SAMPLE_RULES.into(),
             rule_edit: String::new(),
-            zip: String::new(),
+            zip: PathBuf::new(),
             import_version: String::new(),
             hash: String::new(),
             overwrite: false,
+            task: None,
+            close_after_task: false,
+            install_feedback: None,
             error: String::new(),
             expanded: false,
             copy_feedback: None,
@@ -357,6 +365,7 @@ impl App {
     pub fn work_pending(&self) -> bool {
         self.local_loading
             || self.global_work
+            || self.task.is_some()
             || self.catalogs.iter().any(|catalog| catalog.work.is_some())
     }
 
@@ -439,7 +448,7 @@ impl App {
                 }
             }
         }
-        changed
+        self.receive_install() || changed
     }
 
     fn update_local(&mut self, snapshot: LocalSnapshot) {
@@ -723,7 +732,11 @@ impl App {
         self.saved_until.is_some()
     }
     pub fn feedback_deadline(&self) -> Option<Instant> {
-        self.status_until.into_iter().chain(self.saved_until).min()
+        self.status_until
+            .into_iter()
+            .chain(self.saved_until)
+            .chain(self.install_feedback.as_ref().map(|(_, until)| *until))
+            .min()
     }
     pub fn expire_feedback(&mut self, now: Instant) -> bool {
         let status_expired = self.status_until.is_some_and(|until| now >= until);
@@ -734,7 +747,14 @@ impl App {
         if inline_expired {
             self.saved_until = None;
         }
-        status_expired || inline_expired
+        let install_expired = self
+            .install_feedback
+            .as_ref()
+            .is_some_and(|(_, until)| now >= *until);
+        if install_expired {
+            self.install_feedback = None;
+        }
+        status_expired || inline_expired || install_expired
     }
     fn clear_status(&mut self) {
         self.status_until = None;
@@ -744,6 +764,7 @@ impl App {
     fn clear_feedback(&mut self) {
         self.clear_status();
         self.saved_until = None;
+        self.install_feedback = None;
     }
     pub fn open(&mut self, m: Modal) {
         if self.modal.is_none() {
@@ -791,6 +812,9 @@ impl App {
     pub fn apply(&mut self, a: Action) {
         use Action::*;
         if self.global_work && self.modal.is_some() {
+            return;
+        }
+        if self.task.is_some() && !matches!(a, Cancel | Ok | ScrollUp | ScrollDown) {
             return;
         }
         match a {
@@ -866,6 +890,7 @@ impl App {
                 self.open(Modal::Import)
             }
             Overwrite => self.overwrite = !self.overwrite,
+            Cancel if self.task.is_some() => self.cancel_install(),
             Cancel => self.dismiss(),
             Ok => self.confirm(),
             Toggle(i) => {
@@ -926,23 +951,6 @@ impl App {
                 }
             }
             Remove => self.open(Modal::Remove),
-            InstallRequired => {
-                let (version, _) = self.resolve(self.tool);
-                if !version.is_empty() && !self.local[self.tool].iter().any(|v| v == version) {
-                    self.selected = version.to_owned();
-                    self.selected_package = self.catalog().and_then(|state| {
-                        state
-                            .data
-                            .packages
-                            .iter()
-                            .find(|package| package.version() == self.selected)
-                            .cloned()
-                    });
-                    self.selected_installation = None;
-                    self.open(Modal::Install);
-                }
-            }
-            Complete => self.open(Modal::Complete),
             Projects => self.open(Modal::Projects),
             Folder => {
                 self.address = self.projects[self.project].path.clone();
@@ -1022,9 +1030,12 @@ impl App {
         };
         match action {
             Action::Install(..) if self.official => {
-                let Some(package) = self.shown_packages().nth(i).cloned() else {
+                let Some(mut package) = self.shown_packages().nth(i).cloned() else {
                     return;
                 };
+                if let Ok(root) = &self.root {
+                    package.load_cached_checksum(root);
+                }
                 self.selected = package.version().to_owned();
                 self.selected_package = Some(package);
                 self.selected_installation = None;
@@ -1106,7 +1117,14 @@ impl App {
         use Modal::*;
         let Some(m) = self.modal else { return };
         match m {
-            Install | Import | Complete => return,
+            Install | Import => {
+                self.confirm_install(m);
+                return;
+            }
+            InstallProgress => {
+                self.approve_install();
+                return;
+            }
             Global | UndoGlobal => {
                 self.change_global(m == UndoGlobal);
                 return;
@@ -1180,6 +1198,17 @@ impl App {
         }
     }
     pub fn install_value(&self, field: InstallField) -> Option<Cow<'_, str>> {
+        if self.modal == Some(Modal::InstallProgress) && field == InstallField::Path {
+            return self
+                .task
+                .as_ref()?
+                .replace_path
+                .as_deref()
+                .map(Cow::Borrowed);
+        }
+        if self.modal != Some(Modal::Install) {
+            return None;
+        }
         let package = self.selected_package.as_ref()?;
         match field {
             InstallField::Path => Some(
@@ -1214,7 +1243,17 @@ impl App {
             Exact => "精确匹配",
             Clear => "清除筛选",
             Log => "操作日志",
+            Cancel if self.task.as_ref().is_some_and(|task| task.close_offer) => "继续任务",
+            Cancel if self.task.is_some() => "取消任务",
             Cancel => "关闭或取消",
+            Ok if self.task.as_ref().is_some_and(|task| task.close_offer) => "取消任务并退出",
+            Ok if self
+                .task
+                .as_ref()
+                .is_some_and(|task| task.replace_path.is_some()) =>
+            {
+                "覆盖安装"
+            }
             Ok => "确认",
             Expand => "安装包及校验值",
             CopyInstall(field) => return format!("复制{}", field.label()),
@@ -1224,14 +1263,6 @@ impl App {
             Draft => "改用本机版本",
             Save => "保存项目版本",
             Remove => "移除本目录设置",
-            InstallRequired => {
-                return format!(
-                    "安装 {} {}",
-                    self.tools[self.tool].name,
-                    self.resolve(self.tool).0
-                );
-            }
-            Complete => "补齐缺失版本",
             Folder => "选择目录",
             Projects => "我的项目",
             Address => "目录地址",
@@ -1272,11 +1303,13 @@ impl App {
                 }
                 .unwrap_or("");
                 let tool = &self.tools[self.tool].name;
-                if matches!(id, Install(..)) && self.is_installed(self.tool, version) {
+                if matches!(id, Install(..)) && self.installation(self.tool, version).is_some() {
                     let status = if self.is_current(self.tool, version) {
                         "全局使用中"
-                    } else {
+                    } else if self.is_installed(self.tool, version) {
                         "已安装"
+                    } else {
+                        "缺少可执行文件"
                     };
                     return format!("重新安装 {tool} {version} · {status}");
                 }

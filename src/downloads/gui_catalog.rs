@@ -1,5 +1,6 @@
 use super::{
-    Asset, Catalog, Client, Official, cache, normalize_cached, ordered, release_cache, sources,
+    Asset, Catalog, Client, Official, cache, cached_node_checksum, normalize_cached, ordered,
+    release_cache, sources,
 };
 use crate::{Result, display_error, tools};
 use std::collections::BTreeSet;
@@ -37,10 +38,7 @@ impl OfficialPackage {
     }
 
     pub fn filename(&self) -> &str {
-        self.asset
-            .filename
-            .as_deref()
-            .unwrap_or_else(|| self.asset.url.path().rsplit('/').next().unwrap_or_default())
+        self.asset.filename()
     }
 
     pub fn sha256(&self) -> Option<&str> {
@@ -49,6 +47,30 @@ impl OfficialPackage {
 
     pub fn size(&self) -> Option<u64> {
         self.asset.size
+    }
+
+    /// Read only the selected Node release's checksum cache. The catalog,
+    /// search results and confirmation rendering never need this lookup.
+    pub fn load_cached_checksum(&mut self, root: &Path) {
+        if self.tool == "node" && self.asset.sha256.is_none() {
+            self.asset.sha256 = cached_node_checksum(&release_cache(root), &self.asset);
+        }
+    }
+
+    pub(super) fn matches_confirmation(&self, root: &Path, confirmed: &Asset) -> bool {
+        if self.asset == *confirmed {
+            return true;
+        }
+        if self.tool != "node"
+            || self.asset.sha256.is_some()
+            || confirmed.sha256.is_none()
+            || !self.asset.same_package(confirmed)
+        {
+            return false;
+        }
+        let mut package = self.clone();
+        package.load_cached_checksum(root);
+        package.asset.sha256 == confirmed.sha256
     }
 }
 

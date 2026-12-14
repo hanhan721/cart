@@ -769,14 +769,21 @@ impl Ui<'_, '_> {
             let yy = y + 1. + (k - self.a.scroll) as f32 * rh;
             let row = r(b.x + 2., yy, b.w - 4. - gutter, rh);
             let installed = self.a.is_installed(i, ver);
+            let recent = installed && self.a.just_installed(i, ver);
             let current = self.a.is_current(i, ver);
             let id = self.a.row_action(k);
             self.hit(id, row);
-            if current || self.hover(id) > 0. {
+            if recent || current || self.hover(id) > 0. {
                 self.d.box_(
                     row.inset(1.),
                     10.,
-                    if current { 0xfff3f7f2 } else { 0xfffaf9f6 },
+                    if recent {
+                        0xffe7f1e5
+                    } else if current {
+                        0xfff3f7f2
+                    } else {
+                        0xfffaf9f6
+                    },
                     0,
                 );
             }
@@ -814,7 +821,9 @@ impl Ui<'_, '_> {
             if !current && (self.a.official == installed) {
                 self.d.label(
                     r(b.x + 196., yy, 120., rh),
-                    if installed {
+                    if recent {
+                        "✓ 本次已安装"
+                    } else if installed {
                         "● 已安装"
                     } else {
                         "缺少可执行文件"
@@ -826,12 +835,13 @@ impl Ui<'_, '_> {
                 );
             }
             if self.a.official {
+                let replace = self.a.installation(i, ver).is_some();
                 self.button(
                     id,
                     r(right - 96., yy + (rh - 31.) / 2., 96., 31.),
-                    if installed { "重新安装" } else { "安装" },
-                    if installed { "" } else { "download" },
-                    if installed { 0 } else { 3 },
+                    if replace { "重新安装" } else { "安装" },
+                    if replace { "" } else { "download" },
+                    if replace { 0 } else { 3 },
                 );
             } else {
                 if installed && !current && !self.a.local_loading {
@@ -965,7 +975,8 @@ impl Ui<'_, '_> {
         let count = self.a.missing().len();
         let cb = r(b.x + b.w - 149., hero.y + (hh - 33.) / 2., 135., 33.);
         if count > 0 {
-            self.button(Complete, cb, &format!("补齐 {count} 个缺失版本"), "", 2)
+            self.d
+                .label(cb, &format!("{count} 个版本待安装"), 13, true, MUTED, 1);
         } else {
             self.d.label(cb, "✓  版本已就绪", 13, true, GREEN, 1);
         }
@@ -1081,7 +1092,7 @@ impl Ui<'_, '_> {
             .label(r(x + w - 68., y, 68., 22.), status, 12, true, color, 2);
         let result = r(x, y + 24., w, 42.);
         self.d.box_(result, 9., SOFT, 0);
-        let version_width = result.w - if missing { 130. } else { 20. };
+        let version_width = result.w - 20.;
         self.d.label(
             r(result.x + 9., result.y, version_width, 23.),
             if version.is_empty() { "—" } else { &version },
@@ -1098,15 +1109,6 @@ impl Ui<'_, '_> {
             MUTED,
             0,
         );
-        if missing {
-            self.button(
-                InstallRequired,
-                r(x + w - 116., result.y + 6., 108., 30.),
-                &format!("安装 {version}"),
-                "",
-                3,
-            );
-        }
         let divider = y + 75.;
         self.d.line(x, divider, x + w, divider, LINE, 1.);
         let picker = r(x, divider + 7., 136., 27.);
@@ -1485,7 +1487,7 @@ impl Ui<'_, '_> {
         let i = self.a.tool;
         let tool = self.a.tools[i].name.clone();
         let v = self.a.selected.clone();
-        let reinstall = self.a.is_installed(i, &v);
+        let reinstall = self.a.installation(i, &v).is_some();
         let verb = if reinstall { "重新安装" } else { "安装" };
         let w = 460f32.min(self.w - 28.);
         let cw = w - 42.;
@@ -1509,11 +1511,12 @@ impl Ui<'_, '_> {
                 (InstallField::Digest, digest),
             ]
             .map(|(field, value)| {
-                let h = self.copy_field_height(cw, value.as_deref().unwrap_or("尚未获取"));
+                let h =
+                    self.copy_field_height(cw, value.as_deref().unwrap_or("待获取 · 确认后查询"));
                 (field, value, h)
             })
         });
-        let mut install_height = body_top + 37. + 26. + 50.;
+        let mut install_height = body_top + 37. + 30. + 50.;
         if let Some(fields) = &package {
             install_height += fields.iter().map(|(_, _, h)| h + 6.).sum::<f32>();
         }
@@ -1534,12 +1537,24 @@ impl Ui<'_, '_> {
                 install_height + path_height,
                 true,
             ),
+            Modal::InstallProgress => {
+                let task = self.a.task.as_ref().expect("active install task");
+                let title = if task.close_offer {
+                    "退出 Cart".into()
+                } else if task.replace_path.is_some() {
+                    "确认覆盖已有安装".into()
+                } else {
+                    task.title.clone()
+                };
+                (title, &task.target, 330., true)
+            }
+            Modal::InstallError => ("安装任务失败".into(), "", 330., true),
             Modal::Info => (format!("{tool} {v} 安装详情"), "本机安装记录", 286., true),
             Modal::Global => ("切换全局版本".into(), &tool, 256., true),
             Modal::UndoGlobal => ("撤销账户全局版本".into(), &tool, 218., true),
             Modal::Import => (
                 format!("导入 {tool} ZIP"),
-                "选择本机压缩包，预览离线导入流程",
+                "从本机压缩包导入工具",
                 365.,
                 true,
             ),
@@ -1554,7 +1569,6 @@ impl Ui<'_, '_> {
             Modal::Projects => ("我的项目".into(), "已选择的目录", 298., false),
             Modal::Draft => ("改用本机版本".into(), &tool, 300., true),
             Modal::Remove => ("撤销当前目录覆盖".into(), &tool, 215., true),
-            Modal::Complete => ("补齐项目缺失版本".into(), "当前项目", 279., false),
         };
         let h = height.min(self.h - 18.);
         let b = r((self.w - w) / 2., (self.h - h) / 2., w, h);
@@ -1580,7 +1594,7 @@ impl Ui<'_, '_> {
         } else {
             self.d.icon(
                 match m {
-                    Modal::Pick | Modal::Complete => "download",
+                    Modal::Pick => "download",
                     Modal::Projects | Modal::Folder => "folder",
                     _ => "log",
                 },
@@ -1604,7 +1618,13 @@ impl Ui<'_, '_> {
         );
         self.d
             .label(r(tx, b.y + 44., w - 126., 25.), sub, 13, false, MUTED, 0);
-        if !self.a.global_work {
+        if !self.a.global_work
+            && self
+                .a
+                .task
+                .as_ref()
+                .is_none_or(|task| task.close_offer || (!task.committing() && !task.cancelling))
+        {
             self.button(
                 Cancel,
                 r(b.x + w - 41., b.y + 12., 28., 28.),
@@ -1679,29 +1699,93 @@ impl Ui<'_, '_> {
                         self.copy_field(
                             r(x, yy, cw, height),
                             field,
-                            value.as_deref().unwrap_or("尚未获取"),
+                            value.as_deref().unwrap_or("待获取 · 确认后查询"),
                             value.is_some(),
                         );
                         yy += height + 6.;
                     }
                 }
-                self.d.label(
-                    r(x, yy, cw, 24.),
-                    if path.is_some() {
-                        "下载和安装尚未接入。"
-                    } else {
-                        "没有此版本的缓存包。安装尚未接入。"
-                    },
-                    13,
-                    false,
-                    MUTED,
-                    0,
-                );
+                if self.a.error.is_empty() {
+                    self.d.label(
+                        r(x, yy, cw, 24.),
+                        if self.a.root.is_err() {
+                            "工具安装目录不可用。"
+                        } else if reinstall {
+                            "安装前会再次确认覆盖。"
+                        } else {
+                            "确认后校验压缩包并安装。"
+                        },
+                        13,
+                        false,
+                        MUTED,
+                        0,
+                    );
+                }
                 ok = if reinstall {
                     "确认重新安装"
                 } else {
                     "确认安装"
                 };
+            }
+            Modal::InstallProgress => {
+                let task = self.a.task.as_ref().expect("active install task");
+                if task.close_offer {
+                    self.d.label(
+                        r(x, y, cw, 40.),
+                        "安装任务正在运行。可以继续任务，或取消任务后退出。",
+                        14,
+                        false,
+                        INK,
+                        0,
+                    );
+                    ok = "取消任务并退出";
+                    cancel = "继续任务";
+                } else if let Some(path) = task.replace_path.clone() {
+                    let area = r(
+                        x,
+                        y + 32.,
+                        cw,
+                        (b.y + h - y - 90.).min(self.copy_field_height(cw, &path)),
+                    );
+                    self.d.label(
+                        r(x, y, cw, 26.),
+                        "同版本已存在。继续将替换以下目录。",
+                        14,
+                        false,
+                        INK,
+                        0,
+                    );
+                    self.copy_field(area, InstallField::Path, &path, true);
+                    ok = "覆盖安装";
+                } else {
+                    self.a.overlay_max_scroll = 0;
+                    self.d
+                        .label(r(x, y + 12., cw, 31.), task.phase_label(), 16, true, INK, 0);
+                    if let Some((done, total)) = task.bytes {
+                        let mib = |bytes| bytes as f64 / (1024. * 1024.);
+                        let label = if let Some(total) = total {
+                            let fraction = (done as f64 / total.max(1) as f64).clamp(0., 1.) as f32;
+                            let bar = r(x, y + 55., cw, 8.);
+                            self.d.box_(bar, 4., SOFT, 0);
+                            self.d.box_(r(x, bar.y, cw * fraction, bar.h), 4., GREEN, 0);
+                            format!("{:.1} / {:.1} MiB", mib(done), mib(total))
+                        } else {
+                            format!("{:.1} MiB", mib(done))
+                        };
+                        self.d
+                            .label(r(x, y + 69., cw, 25.), &label, 13, false, MUTED, 0);
+                    }
+                    cancel = if task.committing() || task.cancelling {
+                        ""
+                    } else {
+                        "取消任务"
+                    };
+                }
+            }
+            Modal::InstallError => {
+                let error = self.a.error.clone();
+                self.scroll_text(r(x, y, cw, b.y + h - 60. - y), &error);
+                cancel = "关闭";
             }
             Modal::Info => {
                 if let Some(install) = &self.a.selected_installation {
@@ -1766,7 +1850,7 @@ impl Ui<'_, '_> {
                 self.button(
                     Zip,
                     r(x, y, cw, 33.),
-                    if self.a.zip.is_empty() {
+                    if self.a.zip.as_os_str().is_empty() {
                         "选择 ZIP 压缩包…"
                     } else {
                         "重新选择 ZIP 压缩包…"
@@ -1774,8 +1858,14 @@ impl Ui<'_, '_> {
                     "folder",
                     2,
                 );
-                self.d
-                    .label(r(x, y + 36., cw, 21.), &self.a.zip, 12, false, MUTED, 0);
+                self.d.label(
+                    r(x, y + 36., cw, 21.),
+                    &self.a.zip.to_string_lossy(),
+                    12,
+                    false,
+                    MUTED,
+                    0,
+                );
                 self.d
                     .label(r(x, y + 60., 100., 32.), "精确版本", 13, false, MUTED, 0);
                 self.field(Version, r(x + 100., y + 60., cw - 100., 32.), "例如 25.0.1");
@@ -1798,6 +1888,10 @@ impl Ui<'_, '_> {
                     "同版本已安装时重新安装",
                     self.a.overwrite,
                 );
+                if let Err(error) = &self.a.root {
+                    self.d
+                        .label(r(x, y + 178., cw, 26.), error, 12, false, RED, 0);
+                }
                 ok = "导入 ZIP";
             }
             Modal::Rules => {
@@ -1806,17 +1900,9 @@ impl Ui<'_, '_> {
                 ok = "保存示例";
             }
             Modal::Folder | Modal::Projects | Modal::Draft => unreachable!("rendered by popover"),
-            Modal::Log | Modal::Complete => {
+            Modal::Log => {
                 let yy = y;
-                let items: Vec<String> = match m {
-                    Modal::Log => self.a.logs.iter().rev().cloned().collect(),
-                    _ => self
-                        .a
-                        .missing()
-                        .iter()
-                        .map(|(k, v)| format!("{}     {v}", self.a.tools[*k].name))
-                        .collect(),
-                };
+                let items: Vec<String> = self.a.logs.iter().rev().cloned().collect();
                 let rh = 32.;
                 let area = r(x, yy, cw, b.y + h - 58. - yy);
                 let vis = (area.h / rh).floor().max(1.) as usize;
@@ -1850,11 +1936,7 @@ impl Ui<'_, '_> {
                 if self.a.overlay_max_scroll > 0 {
                     self.overlay_arrows(area);
                 }
-                match m {
-                    Modal::Folder => ok = "添加到我的项目",
-                    Modal::Complete => ok = "确认安装",
-                    _ => cancel = "关闭",
-                }
+                cancel = "关闭";
             }
         }
         if m != Modal::Pick {
@@ -1862,9 +1944,13 @@ impl Ui<'_, '_> {
             let by = b.y + h - 50.;
             if !ok.is_empty() {
                 let pending = self.a.global_work
-                    || self.a.local_loading && matches!(m, Modal::Global | Modal::UndoGlobal);
+                    || self.a.local_loading
+                        && matches!(
+                            m,
+                            Modal::Global | Modal::UndoGlobal | Modal::Install | Modal::Import
+                        );
                 let disabled =
-                    pending || matches!(m, Modal::Install | Modal::Import | Modal::Complete);
+                    pending || matches!(m, Modal::Install | Modal::Import) && self.a.root.is_err();
                 self.button(
                     Ok,
                     r(right - 128., by, 128., 35.),
@@ -1876,17 +1962,22 @@ impl Ui<'_, '_> {
                     "",
                     if disabled { 5 } else { 1 },
                 );
+                let cancel_width = if m == Modal::InstallProgress {
+                    105.
+                } else {
+                    76.
+                };
                 self.button(
                     Cancel,
-                    r(right - 212., by, 76., 35.),
+                    r(right - 136. - cancel_width, by, cancel_width, 35.),
                     cancel,
                     "",
                     if self.a.global_work { 5 } else { 2 },
                 );
-            } else {
-                self.button(Cancel, r(right - 84., by, 84., 35.), cancel, "", 2);
+            } else if !cancel.is_empty() {
+                self.button(Cancel, r(right - 105., by, 105., 35.), cancel, "", 2);
             }
-            if !self.a.error.is_empty() {
+            if !self.a.error.is_empty() && m != Modal::InstallError {
                 self.d
                     .label(r(x, by - 24., cw, 22.), &self.a.error, 12, false, RED, 0);
             }
@@ -1929,8 +2020,33 @@ impl Ui<'_, '_> {
                 2,
             );
         }
+        let area = r(b.x + 10., b.y + 27., b.w - 20., b.h - 31.);
+        if field == InstallField::Path {
+            self.scroll_text(area, value);
+        } else {
+            self.d.mono_label(area, value);
+        }
+    }
+    fn scroll_text(&mut self, area: R, value: &str) {
+        const STEP: f32 = 24.;
+        if self.d.mono_height(area.w, value) <= area.h {
+            self.a.overlay_max_scroll = 0;
+            self.a.overlay_scroll = 0;
+            self.d.mono_label(area, value);
+            return;
+        }
+        let text = r(area.x, area.y, area.w - 23., area.h);
+        let height = self.d.mono_height(text.w, value);
+        let extra = (height - text.h).max(0.);
+        self.a.overlay_max_scroll = (extra / STEP).ceil() as usize;
+        self.a.overlay_scroll = self.a.overlay_scroll.min(self.a.overlay_max_scroll);
+        let offset = (self.a.overlay_scroll as f32 * STEP).min(extra);
+        let clip = self.d.g.save();
+        self.d.g.clip(text);
         self.d
-            .mono_label(r(b.x + 10., b.y + 27., b.w - 20., b.h - 31.), value);
+            .mono_label(r(text.x, text.y - offset, text.w, height), value);
+        self.d.g.restore(clip);
+        self.overlay_arrows(area);
     }
     fn meta(&self, b: R, label: &str, value: &str) {
         self.d.box_(b, 10., SOFT, 0);
@@ -1945,5 +2061,41 @@ impl Ui<'_, '_> {
             INK,
             0,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gui_install_long_confirmation_path_can_scroll_with_copy_available() {
+        let mut app = App::new(Err("fixture".into()));
+        let assets = Assets::new();
+        let frame = Image::blank(600, 455);
+        let draw = Draw {
+            g: frame.graphics(),
+            assets: &assets,
+        };
+        let mut ui = Ui {
+            a: &mut app,
+            d: &draw,
+            w: 600.,
+            h: 455.,
+            clip: r(0., 0., 600., 455.),
+        };
+        let value = format!("D:\\{}node\\22.15.0", "long-tool-folder\\".repeat(36));
+        let field = r(92., 128., 416., 80.);
+        ui.copy_field(field, InstallField::Path, &value, true);
+        assert!(ui.a.overlay_max_scroll > 0);
+        ui.a.overlay_scroll = ui.a.overlay_max_scroll;
+        ui.a.hits.clear();
+        ui.copy_field(field, InstallField::Path, &value, true);
+        assert!(
+            ui.a.hits
+                .iter()
+                .any(|(id, _)| *id == CopyInstall(InstallField::Path))
+        );
+        assert!(ui.a.hits.iter().any(|(id, _)| *id == ScrollUp));
     }
 }

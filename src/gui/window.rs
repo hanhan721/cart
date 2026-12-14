@@ -33,6 +33,7 @@ use windows_sys::Win32::{
 const REFLOW: u32 = WM_APP + 1;
 const EDITED: u32 = WM_APP + 2;
 const CLICKED: u32 = WM_APP + 3;
+const TASK_CLOSE: u32 = WM_APP + 4;
 const ANIMATION_TIMER: usize = 1;
 const FEEDBACK_TIMER: usize = 2;
 const WORK_TIMER: usize = 3;
@@ -46,6 +47,7 @@ struct Surface {
     title: i32,
     modal: bool,
     global_work: bool,
+    task_work: bool,
 }
 impl Surface {
     unsafe fn blit(&self, dc: HDC) {
@@ -226,6 +228,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             }
             1
         }
+        WM_CLOSE if surf.is_some_and(|s| s.task_work) => {
+            PostMessageW(h, TASK_CLOSE, 0, 0);
+            0
+        }
         WM_CLOSE if surf.is_some_and(|s| s.global_work) => 0,
         WM_DESTROY => {
             PostQuitMessage(0);
@@ -389,6 +395,7 @@ impl Window {
     }
     unsafe fn render(&mut self) {
         self.s.global_work = self.a.global_work;
+        self.s.task_work = self.a.task.is_some();
         let (pw, ph) = (self.s.width, self.s.height);
         let scale = self.s.dpi as f32 / 96.;
         let (w, h) = (pw as f32 / scale, ph as f32 / scale);
@@ -702,7 +709,9 @@ impl Window {
                         .iter()
                         .position(|v| *v == 0)
                         .unwrap_or(filename.len());
-                    self.a.zip = String::from_utf16_lossy(&filename[..end]);
+                    use std::os::windows::ffi::OsStringExt;
+                    self.a.zip = std::ffi::OsString::from_wide(&filename[..end]).into();
+                    self.a.error.clear();
                 }
             }
             _ => self.a.apply(id),
@@ -788,6 +797,13 @@ impl Window {
             return false;
         }
         match msg.message {
+            WM_CLOSE | TASK_CLOSE if ours && self.a.ask_install_exit() => {
+                self.render();
+                self.restore_focus();
+            }
+            TASK_CLOSE if ours => {
+                PostMessageW(self.h, WM_CLOSE, 0, 0);
+            }
             CLICKED if ours => {
                 if let Some(id) = self
                     .buttons
@@ -849,6 +865,9 @@ impl Window {
                     }
                     self.schedule_feedback();
                     self.arm();
+                }
+                if self.a.close_after_task {
+                    PostMessageW(self.h, WM_CLOSE, 0, 0);
                 }
                 if !self.a.work_pending() {
                     KillTimer(self.h, WORK_TIMER);
@@ -1174,6 +1193,7 @@ pub fn run() {
                 title: 51,
                 modal: false,
                 global_work: false,
+                task_work: false,
             }),
             transition: None,
             backdrop: None,

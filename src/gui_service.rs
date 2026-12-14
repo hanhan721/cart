@@ -8,6 +8,11 @@ pub use crate::downloads::gui_catalog::{
     OfficialPackage, RefreshReport, ReleaseCatalog, cached_official_releases,
     official_install_path, refresh_official_releases,
 };
+pub mod install {
+    pub use crate::downloads::gui_task::{
+        Completion, Event, InstallRequest, InstallTask, Item, Outcome, Stage,
+    };
+}
 
 pub fn install_root() -> std::result::Result<PathBuf, String> {
     crate::install_root().map_err(|error| display_error(&*error))

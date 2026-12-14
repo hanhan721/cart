@@ -61,7 +61,7 @@ pub fn run(target: Option<&str>) -> Result<()> {
 
 fn report(tool: &str, version: &str, install: &Installation) -> Result<bool> {
     println!("{tool}@{version}\t{}", install.exe.display());
-    let actual = detect_version(tool, version, install)?;
+    let actual = detect_version(tool, version, install, false)?;
     let matches = versions_match(tool, version, &actual);
     if chinese() {
         println!(
@@ -82,8 +82,13 @@ fn report(tool: &str, version: &str, install: &Installation) -> Result<bool> {
 }
 
 #[cfg(windows)]
-pub(crate) fn verify(tool: &str, version: &str, install: &Installation) -> Result<()> {
-    let actual = detect_version(tool, version, install)?;
+pub(crate) fn verify(
+    tool: &str,
+    version: &str,
+    install: &Installation,
+    hide_window: bool,
+) -> Result<()> {
+    let actual = detect_version(tool, version, install, hide_window)?;
     if versions_match(tool, version, &actual) {
         return Ok(());
     }
@@ -109,10 +114,15 @@ fn versions_match(tool: &str, expected: &str, actual: &str) -> bool {
             && actual != "0")
 }
 
-fn detect_version(tool: &str, expected: &str, install: &Installation) -> Result<String> {
+fn detect_version(
+    tool: &str,
+    expected: &str,
+    install: &Installation,
+    hide_window: bool,
+) -> Result<String> {
     let legacy_args =
         tool == "java" && expected.starts_with("8.") && install.version_args == ["--version"];
-    let (stdout, stderr) = probe(tool, install, legacy_args)?;
+    let (stdout, stderr) = probe(tool, install, legacy_args, hide_window)?;
     let read_version = |output: &str| {
         (tool == "java")
             .then(|| legacy_java_version(output))
@@ -181,9 +191,19 @@ fn clean_version(word: &str) -> Option<&str> {
     tools::version_parts(word).map(|_| word)
 }
 
-fn probe(tool: &str, install: &Installation, legacy_args: bool) -> Result<(String, String)> {
+fn probe(
+    tool: &str,
+    install: &Installation,
+    legacy_args: bool,
+    _hide_window: bool,
+) -> Result<(String, String)> {
     install.check_exe()?;
     let mut command = Command::new(&install.exe);
+    #[cfg(windows)]
+    if _hide_window {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
     if legacy_args {
         command.arg("-version");
     } else {

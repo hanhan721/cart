@@ -1,3 +1,4 @@
+use super::gui_task::Stage;
 use super::{ARCHIVE_RECORD, Reporter, confirm, interactive};
 use crate::{Result, choose, doctor, tools};
 use std::fs::{self, File, OpenOptions};
@@ -29,6 +30,7 @@ impl<'a> Destination<'a> {
         reinstall: bool,
         reporter: Reporter,
     ) -> Result<Preparation<'a>> {
+        reporter.phase(Stage::Preparing)?;
         let cache = root.join(".cart-downloads");
         let tool_dir = root.join(tool);
         fs::create_dir_all(&cache)?;
@@ -49,18 +51,22 @@ impl<'a> Destination<'a> {
             return Ok(Preparation::Existing);
         }
         if existing {
-            if !interactive() {
-                return Err(choose(
-                    "Reinstall requires an interactive terminal",
-                    "重新安装需要交互式终端确认",
-                )
-                .into());
-            }
-            let approved = confirm(&format!(
-                "{} {}",
-                choose("Replace", "是否替换"),
-                path.display()
-            ))?;
+            let approved = if let Some(task) = reporter.task {
+                task.confirm_replace(&path)?
+            } else {
+                if !interactive() {
+                    return Err(choose(
+                        "Reinstall requires an interactive terminal",
+                        "重新安装需要交互式终端确认",
+                    )
+                    .into());
+                }
+                confirm(&format!(
+                    "{} {}",
+                    choose("Replace", "是否替换"),
+                    path.display()
+                ))?
+            };
 
             if !approved {
                 reporter.stdout(choose("Reinstall cancelled.", "已取消重新安装。"));
@@ -86,25 +92,43 @@ impl<'a> Destination<'a> {
         probe: bool,
         reporter: Reporter,
     ) -> Result<()> {
+        reporter.phase(Stage::Extract)?;
         let rules = tools::rules(self.root)?;
         let rule = &rules[self.tool];
         remove_directory(&self.stage)?;
         fs::create_dir(&self.stage)?;
         let result = (|| -> Result<()> {
             reporter.stage(choose("Extracting ZIP…", "正在解压 ZIP…"));
-            extract(archive, &self.stage)?;
+            extract(archive, &self.stage, reporter)?;
             let home = find_home(&self.stage, &rule.exe)?;
             if probe {
+                reporter.phase(Stage::Probe)?;
                 reporter.stage(choose("Checking tool version…", "正在检查工具版本…"));
-                doctor::verify(self.tool, &self.version, &rule.installation(home.clone()))?;
+                doctor::verify(
+                    self.tool,
+                    &self.version,
+                    &rule.installation(home.clone()),
+                    reporter.task.is_some(),
+                )?;
             }
             let mut record = File::create_new(home.join(ARCHIVE_RECORD))?;
             writeln!(record, "{sha256}")?;
             record.sync_all()?;
             drop(record);
+            reporter.phase(Stage::Commit)?;
             publish(&home, &self.path, &self.backup, self.existing)
         })();
         if let Err(error) = result {
+            if reporter.task.is_some() {
+                // A failed swap may still need its backup for recovery.
+                if let Err(cleanup) = remove_directory(&self.stage) {
+                    reporter.warning(format!(
+                        "无法清理临时目录 {}：{cleanup}",
+                        self.stage.display()
+                    ));
+                }
+                return Err(error);
+            }
             return Err(format!(
                 "{} ({error}). {} {}",
                 choose("Installation failed", "安装失败"),
@@ -227,9 +251,10 @@ fn remove_directory(path: &Path) -> io::Result<()> {
     }
 }
 
-fn extract(archive: File, stage: &Path) -> Result<()> {
+fn extract(archive: File, stage: &Path, reporter: Reporter) -> Result<()> {
     let mut archive = zip::ZipArchive::new(archive)?;
     for index in 0..archive.len() {
+        reporter.checkpoint()?;
         let mut entry = archive.by_index(index)?;
         let relative = entry
             .enclosed_name()
@@ -247,7 +272,7 @@ fn extract(archive: File, stage: &Path) -> Result<()> {
             fs::create_dir_all(path)?;
         } else {
             fs::create_dir_all(path.parent().expect("entry has parent"))?;
-            io::copy(&mut entry, &mut File::create_new(path)?)?;
+            reporter.copy(&mut entry, &mut File::create_new(path)?)?;
         }
     }
     Ok(())

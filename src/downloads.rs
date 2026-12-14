@@ -14,24 +14,32 @@ use url::Url;
 mod archive;
 mod cache;
 mod download;
-mod http;
 pub(crate) mod gui_catalog;
+pub(crate) mod gui_task;
+mod http;
 mod sources;
 
 const OFFICIAL_LIMIT: u64 = 32 * 1024 * 1024;
 const ARCHIVE_RECORD: &str = ".cart-archive-sha256";
 
 #[derive(Clone, Copy)]
-struct Reporter {
+struct Reporter<'a> {
     quiet_stdout: bool,
+    task: Option<&'a gui_task::TaskControl>,
 }
 
-impl Reporter {
+impl<'a> Reporter<'a> {
     fn cli(quiet_stdout: bool) -> Self {
-        Self { quiet_stdout }
+        Self {
+            quiet_stdout,
+            task: None,
+        }
     }
 
     fn stdout(self, text: impl Into<String>) {
+        if self.task.is_some() {
+            return;
+        }
         let text = text.into();
         if self.quiet_stdout {
             eprintln!("{text}");
@@ -41,18 +49,56 @@ impl Reporter {
     }
 
     fn stderr(self, text: impl Into<String>) {
-        let text = text.into();
-        eprintln!("{text}");
+        if self.task.is_none() {
+            eprintln!("{}", text.into());
+        }
     }
 
     fn stage(self, text: impl Into<String>) {
-        let text = text.into();
-        eprintln!("{text}");
+        self.stderr(text);
     }
 
     fn warning(self, text: impl Into<String>) {
         let text = text.into();
-        eprintln!("{text}");
+        if let Some(task) = self.task {
+            let _ = task.emit(gui_task::Event::Warning { message: text });
+        } else {
+            eprintln!("{text}");
+        }
+    }
+
+    fn checkpoint(self) -> Result<()> {
+        self.task.map_or(Ok(()), gui_task::TaskControl::checkpoint)
+    }
+
+    fn phase(self, stage: gui_task::Stage) -> Result<()> {
+        self.checkpoint()?;
+        if let Some(task) = self.task {
+            task.emit(gui_task::Event::Stage { stage })?;
+        }
+        Ok(())
+    }
+
+    fn after_wait<T>(self, result: Result<T>) -> Result<T> {
+        self.checkpoint()?;
+        result
+    }
+
+    fn copy(self, reader: &mut impl Read, writer: &mut impl Write) -> Result<u64> {
+        if self.task.is_none() {
+            return Ok(io::copy(reader, writer)?);
+        }
+        let mut buffer = [0; 64 * 1024];
+        let mut size = 0;
+        loop {
+            self.checkpoint()?;
+            let count = reader.read(&mut buffer)?;
+            if count == 0 {
+                return Ok(size);
+            }
+            writer.write_all(&buffer[..count])?;
+            size += count as u64;
+        }
     }
 }
 
@@ -152,6 +198,21 @@ impl Asset {
             .as_deref()
             .expect("official checksum resolved before download")
     }
+
+    fn filename(&self) -> &str {
+        self.filename
+            .as_deref()
+            .unwrap_or_else(|| self.url.path().rsplit('/').next().unwrap_or_default())
+    }
+
+    fn same_package(&self, other: &Self) -> bool {
+        self.version == other.version
+            && self.build == other.build
+            && self.release == other.release
+            && self.url == other.url
+            && self.filename() == other.filename()
+            && self.size == other.size
+    }
 }
 
 fn valid_sha256(value: &str) -> bool {
@@ -213,11 +274,21 @@ struct Releases<'a> {
     client: &'a Client,
     cache: Option<PathBuf>,
     tool: Official,
-    reporter: Reporter,
+    reporter: Reporter<'a>,
 }
 
 fn release_cache(root: &Path) -> PathBuf {
     root.join(".cart-downloads").join("releases")
+}
+
+fn cached_node_checksum(dir: &Path, selected: &Asset) -> Option<String> {
+    cache::read(dir, &format!("node-{}", selected.version))
+        .ok()
+        .flatten()?
+        .assets
+        .into_iter()
+        .filter(|cached| selected.same_package(cached))
+        .find_map(|cached| cached.sha256.map(|sha256| sha256.to_ascii_lowercase()))
 }
 
 fn normalize_cached(tool: Official, catalog: &mut Catalog) {
@@ -244,7 +315,7 @@ impl<'a> Releases<'a> {
         }
     }
 
-    fn with_reporter(mut self, reporter: Reporter) -> Self {
+    fn with_reporter(mut self, reporter: Reporter<'a>) -> Self {
         self.reporter = reporter;
         self
     }
@@ -363,12 +434,24 @@ impl<'a> Releases<'a> {
     }
 
     fn resolve_checksum(&self, asset: &mut Asset, refresh: bool) -> Result<()> {
-        if self.tool != Official::Node || asset.sha256.is_some() {
+        if asset.sha256.is_some() {
             return Ok(());
         }
-        if !refresh && let Some((cached, _)) = self.cached_node_asset(&asset.version) {
-            asset.sha256 = cached.sha256;
-            return Ok(());
+        if self.tool != Official::Node {
+            return Err(choose("The official ZIP has no SHA-256", "官方 ZIP 缺少 SHA-256").into());
+        }
+        if !refresh {
+            asset.sha256 = if self.reporter.task.is_some() {
+                self.cache
+                    .as_deref()
+                    .and_then(|dir| cached_node_checksum(dir, asset))
+            } else {
+                self.cached_node_asset(&asset.version)
+                    .and_then(|(cached, _)| cached.sha256)
+            };
+            if asset.sha256.is_some() {
+                return Ok(());
+            }
         }
         asset.sha256 = Some(sources::node_checksum(self.client, asset)?);
         self.save(
@@ -826,20 +909,23 @@ fn install_selected(
             Preparation::Cancelled => return Ok((asset.version, InstallOutcome::Cancelled)),
         };
     let download_dir = root.join(".cart-downloads");
-    releases
-        .resolve_checksum(&mut asset, false)
-        .inspect_err(|_| {
-            offline_hint(&format!("{}@{}", tool.name(), asset.version), reporter);
-        })?;
+    if asset.sha256.is_none() {
+        reporter.phase(gui_task::Stage::Checksum)?;
+        reporter
+            .after_wait(releases.resolve_checksum(&mut asset, false))
+            .inspect_err(|_| {
+                offline_hint(&format!("{}@{}", tool.name(), asset.version), reporter);
+            })?;
+    }
     print_download(tool, &asset, reinstall, reporter);
-    let fetched = match download::fetch_with(
+    let fetched = match reporter.after_wait(download::fetch_with(
         releases.client,
         &download_dir,
         tool.name(),
         &asset,
         reporter,
-    ) {
-        Err(error) if download::stale_asset(error.as_ref()) => {
+    )) {
+        Err(error) if reporter.task.is_none() && download::stale_asset(error.as_ref()) => {
             reporter.stage(choose(
                 "Refreshing official release information…",
                 "正在重新获取官方发布信息…",
@@ -854,6 +940,9 @@ fn install_selected(
                 &asset,
                 reporter,
             )
+        }
+        Err(error) if download::stale_asset(error.as_ref()) => {
+            Err(format!("所选安装包无法使用，请刷新官方版本后重新确认。{error}").into())
         }
         result => result,
     }?;
@@ -950,7 +1039,8 @@ fn import_at(
         Preparation::Existing => return Ok(InstallOutcome::Existing),
         Preparation::Cancelled => return Ok(InstallOutcome::Cancelled),
     };
-    let (_, digest, file) = download::open_and_hash(archive)?;
+    reporter.phase(gui_task::Stage::Verify)?;
+    let (_, digest, file) = download::open_and_hash(archive, reporter)?;
     if expected.is_some_and(|expected| !expected.eq_ignore_ascii_case(&digest)) {
         return Err(choose(
             "Imported ZIP does not match the supplied SHA-256",

@@ -1,3 +1,4 @@
+use super::gui_task::{Event, Stage};
 use super::http::{Client, Response, StatusError};
 use super::{Asset, Reporter};
 use crate::{Result, choose};
@@ -17,13 +18,16 @@ pub(super) struct Downloaded {
     pub file: File,
 }
 
-pub(super) fn open_and_hash(path: &Path) -> Result<(u64, String, File)> {
-    hash_file(OpenOptions::new().read(true).share_mode(1).open(path)?) // FILE_SHARE_READ
+pub(super) fn open_and_hash(path: &Path, reporter: Reporter) -> Result<(u64, String, File)> {
+    hash_file(
+        OpenOptions::new().read(true).share_mode(1).open(path)?,
+        reporter,
+    ) // FILE_SHARE_READ
 }
 
-fn hash_file(mut file: File) -> Result<(u64, String, File)> {
+fn hash_file(mut file: File, reporter: Reporter) -> Result<(u64, String, File)> {
     let mut hash = Sha256::new();
-    let size = io::copy(&mut file, &mut hash)?;
+    let size = reporter.copy(&mut file, &mut hash)?;
     file.rewind()?;
     Ok((size, format!("{:x}", hash.finalize()), file))
 }
@@ -63,12 +67,14 @@ pub(super) fn fetch_with(
     asset: &Asset,
     reporter: Reporter,
 ) -> Result<Downloaded> {
+    reporter.checkpoint()?;
     let key = format!("{tool}-{}-{}", asset.version, asset.sha256());
     let verified_dir = cache.join("verified");
     let archive = verified_dir.join(format!("{key}.zip"));
     if archive.try_exists()? {
         if partial_size(&archive)? <= MAX_SIZE {
-            let (size, sha256, file) = open_and_hash(&archive)?;
+            reporter.phase(Stage::Verify)?;
+            let (size, sha256, file) = open_and_hash(&archive, reporter)?;
             if matches_archive(asset, size, &sha256) {
                 reporter.stderr(format!(
                     "{} {}",
@@ -99,12 +105,13 @@ pub(super) fn fetch_with(
         // Older Cart versions also kept completed downloads as .part.
         if asset.size.is_none()
             && partial_size(&part)? <= MAX_SIZE
-            && let Some(file) = verify_partial(&part, asset)?
+            && let Some(file) = verify_partial(&part, asset, reporter)?
         {
             return promote(&part, archive, file);
         }
     }
     for attempt in 1..=ATTEMPTS {
+        reporter.checkpoint()?;
         let mut offset = partial_size(&part)?;
         if offset > asset.size.unwrap_or(MAX_SIZE) {
             discard(&part)?;
@@ -113,6 +120,7 @@ pub(super) fn fetch_with(
         let result = if Some(offset) == asset.size && offset != 0 {
             Ok(())
         } else {
+            reporter.phase(Stage::Download)?;
             reporter.stage(format!(
                 "{} {tool}@{}",
                 choose("Downloading", "正在下载"),
@@ -120,10 +128,11 @@ pub(super) fn fetch_with(
             ));
             transfer(client, &part, asset, offset, reporter)
         };
-        match result {
+        match reporter.after_wait(result) {
             Ok(()) => {
+                reporter.phase(Stage::Verify)?;
                 reporter.stage(choose("Verifying SHA-256…", "正在校验 SHA-256…"));
-                if let Some(file) = verify_partial(&part, asset)? {
+                if let Some(file) = verify_partial(&part, asset, reporter)? {
                     return promote(&part, archive, file);
                 }
                 discard(&part)?;
@@ -150,10 +159,10 @@ fn matches_archive(asset: &Asset, size: u64, sha256: &str) -> bool {
     asset.size.is_none_or(|expected| size == expected) && sha256 == asset.sha256()
 }
 
-fn verify_partial(part: &Path, asset: &Asset) -> Result<Option<File>> {
+fn verify_partial(part: &Path, asset: &Asset, reporter: Reporter) -> Result<Option<File>> {
     // Keep the hashed handle open through the rename, allowing rename but denying writes.
     let file = OpenOptions::new().read(true).share_mode(1 | 4).open(part)?;
-    let (size, sha256, file) = hash_file(file)?;
+    let (size, sha256, file) = hash_file(file, reporter)?;
     Ok(matches_archive(asset, size, &sha256).then_some(file))
 }
 
@@ -207,7 +216,7 @@ fn transfer(
             headers.push_str(&format!("If-Range: {etag}\r\n"));
         }
     }
-    let mut response = client.get(&asset.url, &headers)?;
+    let mut response = reporter.after_wait(client.get(&asset.url, &headers))?;
     let status = response.status()?;
     if status == 416 && offset > 0 {
         discard(part)?;
@@ -301,7 +310,7 @@ fn transfer(
     } else {
         reporter.stderr(choose("Downloading…", "正在下载…"));
     }
-    let result = copy_response(&mut response, &mut file, start, total);
+    let result = copy_response(&mut response, &mut file, start, total, reporter);
     file.flush()?;
     result
 }
@@ -341,14 +350,19 @@ fn copy_response(
     file: &mut File,
     start: u64,
     total: Option<u64>,
+    reporter: Reporter,
 ) -> Result<()> {
-    let progress = io::stderr().is_terminal();
+    let progress = reporter.task.is_none() && io::stderr().is_terminal();
     let began = Instant::now();
     let mut last_update = began;
     let mut done = start;
+    if let Some(task) = reporter.task {
+        task.emit(Event::Progress { done, total })?;
+    }
     let mut buffer = [0; 64 * 1024];
     let result = (|| -> Result<()> {
         loop {
+            reporter.checkpoint()?;
             if began.elapsed() >= Duration::from_secs(300) {
                 return Err(io::Error::from(io::ErrorKind::TimedOut).into());
             }
@@ -367,9 +381,14 @@ fn copy_response(
             }
             file.write_all(&buffer[..count])?;
             done += count as u64;
-            if progress
+            if (progress || reporter.task.is_some())
                 && (last_update.elapsed() >= Duration::from_millis(250) || Some(done) == total)
             {
+                last_update = Instant::now();
+                if let Some(task) = reporter.task {
+                    task.emit(Event::Progress { done, total })?;
+                    continue;
+                }
                 const MIB: f64 = 1024.0 * 1024.0;
                 let speed = (done - start) as f64 / MIB / began.elapsed().as_secs_f64().max(0.001);
                 if let Some(total) = total {
@@ -381,7 +400,6 @@ fn copy_response(
                 } else {
                     eprint!("\r{:.1} MiB  {speed:.1} MiB/s    ", done as f64 / MIB);
                 }
-                last_update = Instant::now();
             }
         }
         if total.is_some_and(|total| done != total) {

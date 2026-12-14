@@ -128,8 +128,7 @@ pub(super) fn node_checksum(client: &Client, asset: &Asset) -> Result<String> {
         client.get(&url, "Accept-Encoding: identity\r\n")?,
         1024 * 1024,
     )?;
-    let filename = format!("node-v{}-win-x64.zip", asset.version);
-    checksum_entry(std::str::from_utf8(&bytes)?, &filename).ok_or_else(|| {
+    checksum_entry(std::str::from_utf8(&bytes)?, asset.filename()).ok_or_else(|| {
         choose(
             "Official Node.js checksum for the ZIP was not found",
             "未找到 Node.js ZIP 的官方 SHA-256",
