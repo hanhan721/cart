@@ -4,6 +4,8 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub mod project;
+
 pub use crate::downloads::gui_catalog::{
     OfficialPackage, RefreshReport, ReleaseCatalog, cached_official_releases,
     official_install_path, refresh_official_releases,

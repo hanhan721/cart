@@ -1,0 +1,211 @@
+use super::{LocalInstallation, OfficialPackage, cached_official_releases, exact_installation};
+use crate::downloads::{
+    gui_task::{InstallRequest, no_cached_project_package},
+    project_official, read_install_project,
+};
+use crate::{
+    Project, daemon, display_error, project_selection_with, read_project, remove_project_tool_with,
+    tools, update_project,
+};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug)]
+pub struct ProjectConfig {
+    pub file: PathBuf,
+    pub current: Result<BTreeMap<String, Option<String>>, String>,
+    pub resolved: Result<BTreeMap<String, ProjectEntry>, String>,
+}
+
+#[derive(Debug)]
+pub struct ProjectEntry {
+    pub version: Option<String>,
+    pub file: PathBuf,
+}
+
+impl ProjectConfig {
+    pub fn own(&self, tool: &str) -> Option<&Option<String>> {
+        self.current.as_ref().ok()?.get(tool)
+    }
+}
+
+pub fn directory(path: &Path) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err("请选择完整的 Windows 目录路径。".into());
+    }
+    let path = std::path::absolute(path).map_err(|error| display_error(&error))?;
+    if !fs::metadata(&path)
+        .map_err(|error| format!("{} · {}", path.display(), display_error(&error)))?
+        .is_dir()
+    {
+        return Err(format!("{} 不是目录。", path.display()));
+    }
+    Ok(path)
+}
+
+pub fn read(
+    directory_path: &Path,
+    prefer_daemon: bool,
+    force: bool,
+) -> Result<ProjectConfig, String> {
+    let directory = directory(directory_path)?;
+    let file = directory.join("cart.toml");
+    let mut current = Ok(BTreeMap::new());
+    let resolved = project_selection_with(&directory, None, |path| {
+        let project = if prefer_daemon
+            && fs::metadata(path).is_ok()
+            && let Ok(Some(project)) = daemon::project(path, force)
+        {
+            Ok(project)
+        } else {
+            read_project(path)
+        };
+        if path == file {
+            current = match &project {
+                Ok(project) => Ok(project.clone()),
+                Err(error)
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    Ok(BTreeMap::new())
+                }
+                Err(error) => Err(display_error(&**error)),
+            };
+        }
+        project.map_err(|error| {
+            if crate::chinese() && error.downcast_ref::<std::io::Error>().is_none() {
+                let message = display_error(&*error);
+                if !message.contains(path.to_string_lossy().as_ref()) {
+                    return format!("{} · {message}", path.display()).into();
+                }
+            }
+            error
+        })
+    })
+    .map(|entries| {
+        entries
+            .into_iter()
+            .map(|(tool, (version, file))| (tool, ProjectEntry { version, file }))
+            .collect()
+    })
+    .map_err(|error| display_error(&*error));
+    Ok(ProjectConfig {
+        file,
+        current,
+        resolved,
+    })
+}
+
+pub fn save(
+    directory_path: &Path,
+    root: &Path,
+    tool: &str,
+    version: &str,
+    selected: &LocalInstallation,
+) -> Result<(), String> {
+    let file = directory(directory_path)?.join("cart.toml");
+    exact_installation(root, tool, version, selected)
+        .and_then(|_| update_project(&file, tool, version))
+        .map_err(|error| format!("{} · {}", file.display(), display_error(&*error)))
+}
+
+pub fn remove(directory_path: &Path, tool: &str) -> Result<bool, String> {
+    let file = directory(directory_path)?.join("cart.toml");
+    remove_project_tool_with(&file, tool, true)
+        .map_err(|error| format!("{} · {}", file.display(), display_error(&*error)))
+}
+
+pub struct InstallPlan {
+    pub file: PathBuf,
+    pub entries: Vec<InstallEntry>,
+    requirements: Project,
+    only: Option<String>,
+}
+
+pub struct InstallEntry {
+    pub tool: String,
+    pub version: Option<String>,
+    pub package: Option<OfficialPackage>,
+    pub issue: Option<String>,
+}
+
+impl InstallPlan {
+    pub fn into_requests(self) -> Vec<InstallRequest> {
+        if self.entries.is_empty() {
+            return Vec::new();
+        }
+        vec![InstallRequest::project(
+            &self.file,
+            &self.requirements,
+            self.only.as_deref(),
+            self.entries
+                .into_iter()
+                .map(|entry| (entry.tool, entry.package)),
+        )]
+    }
+}
+
+/// Prepare the exact entries in CLI order, including any entry that would stop
+/// the sequence. This only reads the shared catalog cache.
+pub fn install_plan(
+    directory_path: &Path,
+    root: &Path,
+    only: Option<(&str, Option<&str>)>,
+) -> Result<InstallPlan, String> {
+    let file = directory(directory_path)?.join("cart.toml");
+    let plan = || -> crate::Result<InstallPlan> {
+        let mut requirements = read_install_project(&file)?;
+        if let Some((tool, expected)) = only {
+            if requirements.get(tool).map(Option::as_deref) != Some(expected) {
+                return Err("当前目录的工具要求已变化，请刷新项目后重试。".into());
+            }
+            requirements.retain(|name, _| name == tool);
+        }
+        let inventory = tools::discover(root)?;
+        let mut entries = Vec::new();
+        for (tool, version) in &requirements {
+            let mut package = None;
+            let issue = if let Some(version) = version {
+                if let Some(local) = inventory
+                    .get(tool)
+                    .and_then(|versions| versions.get(version))
+                {
+                    match local.check_exe() {
+                        Ok(()) => continue,
+                        Err(error) => Some(display_error(&*error)),
+                    }
+                } else if let Err(error) = project_official(tool, version) {
+                    Some(display_error(&*error))
+                } else {
+                    package = cached_official_releases(root, tool)
+                        .packages
+                        .into_iter()
+                        .find(|package| package.version() == version);
+                    if let Some(package) = &mut package {
+                        package.load_cached_checksum(root);
+                    }
+                    package
+                        .is_none()
+                        .then(|| no_cached_project_package(tool, version))
+                }
+            } else {
+                Some("版本配置无效。".into())
+            };
+            entries.push(InstallEntry {
+                tool: tool.clone(),
+                version: version.clone(),
+                package,
+                issue,
+            });
+        }
+        Ok(InstallPlan {
+            file: file.clone(),
+            entries,
+            requirements,
+            only: only.map(|(tool, _)| tool.to_owned()),
+        })
+    };
+    plan().map_err(|error| format!("{} · {}", file.display(), display_error(&*error)))
+}

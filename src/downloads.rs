@@ -26,6 +26,7 @@ const ARCHIVE_RECORD: &str = ".cart-archive-sha256";
 struct Reporter<'a> {
     quiet_stdout: bool,
     task: Option<&'a gui_task::TaskControl>,
+    project: Option<&'a gui_task::ProjectConfirmation>,
 }
 
 impl<'a> Reporter<'a> {
@@ -33,6 +34,7 @@ impl<'a> Reporter<'a> {
         Self {
             quiet_stdout,
             task: None,
+            project: None,
         }
     }
 
@@ -73,6 +75,14 @@ impl<'a> Reporter<'a> {
 
     fn phase(self, stage: gui_task::Stage) -> Result<()> {
         self.checkpoint()?;
+        if let Some(project) = self.project
+            && matches!(
+                stage,
+                gui_task::Stage::Checksum | gui_task::Stage::Download | gui_task::Stage::Commit
+            )
+        {
+            self.after_wait(project.validate())?;
+        }
         if let Some(task) = self.task {
             task.emit(gui_task::Event::Stage { stage })?;
         }
@@ -103,7 +113,7 @@ impl<'a> Reporter<'a> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Official {
+pub(crate) enum Official {
     Java,
     Go,
     Node,
@@ -731,15 +741,7 @@ fn install_project_at(
     reporter: Reporter,
 ) -> Result<()> {
     let path = directory.join("cart.toml");
-    let project = read_project(&path).map_err(|error| match error.downcast::<io::Error>() {
-        Ok(error) if error.kind() == io::ErrorKind::NotFound => choose(
-            "No cart.toml in the current directory. Run from the project directory or specify a tool and version.",
-            "当前目录没有 cart.toml。请切换到项目目录，或指定工具和版本。",
-        )
-        .into(),
-        Ok(error) => read_error(&path, *error).into(),
-        Err(error) => error,
-    })?;
+    let project = read_install_project(&path)?;
     if project.is_empty() {
         reporter.stdout(choose(
             "No tools configured in cart.toml.",
@@ -766,13 +768,7 @@ fn install_project_at(
             continue;
         }
 
-        let official = Official::of(&tool).ok_or_else(|| {
-            if crate::chinese() {
-                format!("{tool}@{version} 尚未安装。请先手动安装此自定义工具。")
-            } else {
-                format!("{tool}@{version} is missing. Install this custom tool manually first.")
-            }
-        })?;
+        let official = project_official(&tool, version)?;
         let progress = format!(
             "{} {tool}@{version}",
             choose("Installing missing version", "正在安装缺失版本")
@@ -783,6 +779,29 @@ fn install_project_at(
         install_selected(&root, &releases, selected.asset, false)?;
     }
     Ok(())
+}
+
+pub(crate) fn read_install_project(path: &Path) -> Result<crate::Project> {
+    read_project(path).map_err(|error| match error.downcast::<io::Error>() {
+        Ok(error) if error.kind() == io::ErrorKind::NotFound => choose(
+            "No cart.toml in the current directory. Run from the project directory or specify a tool and version.",
+            "当前目录没有 cart.toml。请切换到项目目录，或指定工具和版本。",
+        )
+        .into(),
+        Ok(error) => read_error(path, *error).into(),
+        Err(error) => error,
+    })
+}
+
+pub(crate) fn project_official(tool: &str, version: &str) -> Result<Official> {
+    Official::of(tool).ok_or_else(|| {
+        if crate::chinese() {
+            format!("{tool}@{version} 尚未安装。请先手动安装此自定义工具。")
+        } else {
+            format!("{tool}@{version} is missing. Install this custom tool manually first.")
+        }
+        .into()
+    })
 }
 
 pub fn install(raw: &str, options: &[&str]) -> Result<()> {

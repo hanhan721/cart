@@ -2,9 +2,10 @@
 use super::{
     Asset, Client, InstallOutcome, Official, Releases, Reporter, gui_catalog::OfficialPackage,
 };
-use crate::{Result, display_error};
+use crate::{Project, Result, display_error};
 use serde_json::{Value, json};
 use std::ffi::OsString;
+use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::windows::{
     ffi::{OsStrExt, OsStringExt},
@@ -27,6 +28,24 @@ impl InstallRequest {
         Self(json!({
             "source": "official", "tool": package.tool(),
             "asset": package.asset.to_cache(), "replace": replace,
+        }))
+    }
+
+    pub(crate) fn project(
+        file: &Path,
+        requirements: &Project,
+        only: Option<&str>,
+        entries: impl Iterator<Item = (String, Option<OfficialPackage>)>,
+    ) -> Self {
+        let entries: Vec<_> = entries
+            .map(|(tool, package)| {
+                json!({"tool": tool, "asset": package.map(|package| package.asset.to_cache())})
+            })
+            .collect();
+        Self(json!({
+            "source": "project",
+            "file": file.as_os_str().encode_wide().collect::<Vec<_>>(),
+            "requirements": requirements, "only": only, "entries": entries,
         }))
     }
 
@@ -391,6 +410,28 @@ impl TaskControl {
         }
     }
 
+    fn start_item(&self, tool: &str, version: &str, index: usize, total: usize) -> Result<Item> {
+        let item = Item {
+            tool: tool.to_owned(),
+            version: version.to_owned(),
+        };
+        self.emit(Event::ItemStarted {
+            item: item.clone(),
+            index: index + 1,
+            total,
+        })?;
+        Ok(item)
+    }
+
+    fn finish_item(&self, item: Item, outcome: InstallOutcome) -> Result<()> {
+        let outcome = match outcome {
+            InstallOutcome::Installed => Outcome::Installed,
+            InstallOutcome::Existing => Outcome::Existing,
+            InstallOutcome::Cancelled => return Err(Cancelled.into()),
+        };
+        self.emit(Event::ItemFinished { item, outcome })
+    }
+
     pub(super) fn confirm_replace(&self, path: &Path) -> Result<bool> {
         self.checkpoint()?;
         self.emit(Event::ConfirmReplace {
@@ -460,27 +501,22 @@ fn receive_requests() -> Result<(TaskControl, Vec<Value>)> {
     ))
 }
 
-fn run_requests(root: &Path, task: &TaskControl, requests: Vec<Value>) -> Result<()> {
+fn run_requests(root: &Path, task: &TaskControl, mut requests: Vec<Value>) -> Result<()> {
+    if let [request] = requests.as_mut_slice()
+        && request["source"] == "project"
+    {
+        return run_project(root, task, request);
+    }
     let total = requests.len();
     let client = Client::new();
     let reporter = Reporter {
         quiet_stdout: true,
         task: Some(task),
+        project: None,
     };
     for (index, mut request) in requests.into_iter().enumerate() {
         task.checkpoint()?;
-        let started = |tool: &str, version: &str| -> Result<Item> {
-            let item = Item {
-                tool: tool.to_owned(),
-                version: version.to_owned(),
-            };
-            task.emit(Event::ItemStarted {
-                item: item.clone(),
-                index: index + 1,
-                total,
-            })?;
-            Ok(item)
-        };
+        let started = |tool: &str, version: &str| task.start_item(tool, version, index, total);
         let replace = request["replace"]
             .as_bool()
             .ok_or("安装任务缺少覆盖选项。")?;
@@ -491,13 +527,7 @@ fn run_requests(root: &Path, task: &TaskControl, requests: Vec<Value>) -> Result
                     .and_then(Official::of)
                     .ok_or("不支持此工具的官方安装。")?;
                 let asset = Asset::from_cache(&request["asset"]).ok_or("官方安装包数据无效。")?;
-                if !super::gui_catalog::cached_official_releases(root, tool.name())
-                    .packages
-                    .iter()
-                    .any(|package| package.matches_confirmation(root, &asset))
-                {
-                    return Err("所选安装包已不在共享缓存中。请刷新版本后重新确认。".into());
-                }
+                check_confirmation(root, tool, &asset)?;
                 let item = started(tool.name(), &asset.version)?;
                 let releases = Releases::new(&client, Some(root), tool).with_reporter(reporter);
                 let (_, outcome) = super::install_selected(root, &releases, asset, replace)?;
@@ -531,12 +561,158 @@ fn run_requests(root: &Path, task: &TaskControl, requests: Vec<Value>) -> Result
             }
             _ => return Err("安装任务来源无效。".into()),
         };
-        let outcome = match outcome {
-            InstallOutcome::Installed => Outcome::Installed,
-            InstallOutcome::Existing => Outcome::Existing,
-            InstallOutcome::Cancelled => return Err(Cancelled.into()),
-        };
-        task.emit(Event::ItemFinished { item, outcome })?;
+        task.finish_item(item, outcome)?;
     }
     Ok(())
+}
+
+fn check_confirmation(root: &Path, tool: Official, asset: &Asset) -> Result<()> {
+    if !super::gui_catalog::cached_official_releases(root, tool.name())
+        .packages
+        .iter()
+        .any(|package| package.matches_confirmation(root, asset))
+    {
+        return Err("所选安装包已不在共享缓存中。请刷新版本后重新确认。".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn no_cached_project_package(tool: &str, version: &str) -> String {
+    format!("缓存中没有 {tool}@{version} 的精确官方 ZIP。请到该工具的官方版本页刷新后重试。")
+}
+
+pub(super) struct ProjectConfirmation {
+    file: PathBuf,
+    requirements: Project,
+    only: Option<String>,
+}
+
+impl ProjectConfirmation {
+    pub(super) fn validate(&self) -> Result<()> {
+        let read = || -> Result<Project> {
+            if !fs::metadata(&self.file)?.is_file() {
+                return Err("cart.toml 不是普通文件。".into());
+            }
+            super::read_install_project(&self.file)
+        };
+        let mut current = read().map_err(|error| {
+            format!(
+                "无法验证项目安装计划，请检查配置后重新确认。{}",
+                display_error(&*error)
+            )
+        })?;
+        if let Some(tool) = &self.only {
+            current.retain(|name, _| name == tool);
+        }
+        if current != self.requirements {
+            return Err("当前目录的工具要求已变化，安装计划已过期，请刷新项目后重新确认。".into());
+        }
+        Ok(())
+    }
+}
+
+struct ProjectInstallItem {
+    tool: String,
+    asset: Option<Asset>,
+}
+
+fn run_project(root: &Path, task: &TaskControl, request: &mut Value) -> Result<()> {
+    task.checkpoint()?;
+    let file: Vec<u16> = serde_json::from_value(request["file"].take())?;
+    let file = PathBuf::from(OsString::from_wide(&file));
+    if !file.is_absolute() || file.file_name() != Some("cart.toml".as_ref()) {
+        return Err("项目任务需要当前目录的 cart.toml。".into());
+    }
+    let project = ProjectConfirmation {
+        file,
+        requirements: serde_json::from_value(request["requirements"].take())?,
+        only: serde_json::from_value(request["only"].take())?,
+    };
+    let reporter = Reporter {
+        quiet_stdout: true,
+        task: Some(task),
+        project: Some(&project),
+    };
+    let with_file = |error: Box<dyn std::error::Error>| -> Box<dyn std::error::Error> {
+        if error.is::<Cancelled>() {
+            return error;
+        }
+        format!("{} · {}", project.file.display(), display_error(&*error)).into()
+    };
+    reporter.after_wait(project.validate()).map_err(with_file)?;
+    let entries: Vec<Value> = serde_json::from_value(request["entries"].take())?;
+    if entries.is_empty() {
+        return Err("项目安装任务没有指定版本。".into());
+    }
+    let mut items = Vec::with_capacity(entries.len());
+    for entry in entries {
+        task.checkpoint()?;
+        let tool = entry["tool"]
+            .as_str()
+            .and_then(crate::tools::tool_name)
+            .ok_or("项目任务的工具名称无效。")?;
+        let expected = project
+            .requirements
+            .get(&tool)
+            .ok_or("项目安装项不在已确认的要求中。")?;
+        let asset = if entry["asset"].is_null() {
+            None
+        } else {
+            let asset = Asset::from_cache(&entry["asset"])
+                .filter(|asset| expected.as_deref() == Some(asset.version.as_str()))
+                .ok_or("官方安装包与项目要求的精确版本不符。")?;
+            let official = super::project_official(&tool, &asset.version)?;
+            reporter
+                .after_wait(check_confirmation(root, official, &asset))
+                .map_err(with_file)?;
+            Some(asset)
+        };
+        items.push(ProjectInstallItem { tool, asset });
+    }
+
+    let client = Client::new();
+    let total = items.len();
+    for (index, item) in items.into_iter().enumerate() {
+        task.checkpoint()?;
+        reporter.after_wait(project.validate()).map_err(with_file)?;
+        let expected = project.requirements[&item.tool].as_deref();
+        let started =
+            task.start_item(&item.tool, expected.unwrap_or("版本配置无效"), index, total)?;
+        let outcome = install_project_entry(root, &client, reporter, &project.file, item, expected)
+            .map_err(with_file)?;
+        task.finish_item(started, outcome)?;
+    }
+    Ok(())
+}
+
+fn install_project_entry(
+    root: &Path,
+    client: &Client,
+    reporter: Reporter,
+    file: &Path,
+    item: ProjectInstallItem,
+    expected: Option<&str>,
+) -> Result<InstallOutcome> {
+    let tool = item.tool.as_str();
+    let version = crate::project_version(tool, expected, file)?;
+    let inventory = crate::tools::discover(root)?;
+    if let Some(local) = inventory
+        .get(tool)
+        .and_then(|versions| versions.get(version))
+    {
+        local.check_exe()?;
+        return Ok(InstallOutcome::Existing);
+    }
+    let official = super::project_official(tool, version)?;
+    let asset = item
+        .asset
+        .ok_or_else(|| no_cached_project_package(tool, version))?;
+    check_confirmation(root, official, &asset)?;
+    let releases = Releases::new(client, Some(root), official).with_reporter(reporter);
+    let (_, outcome) = super::install_selected(root, &releases, asset, false)?;
+    if matches!(outcome, InstallOutcome::Existing) {
+        let inventory = crate::tools::discover_tool(root, tool)?;
+        crate::tools::exact(&inventory, tool, version)?.check_exe()?;
+    }
+    Ok(outcome)
 }

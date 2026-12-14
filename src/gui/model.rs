@@ -12,7 +12,10 @@ use std::{
 };
 #[path = "install.rs"]
 mod install;
+#[path = "project.rs"]
+mod project;
 use install::TaskView;
+pub use project::{VersionStatus, startup_directory};
 pub const HOME_TOOLS: usize = 4;
 const SAMPLE_RULES: &str = concat!(
     "# 示例工具规则\r\n",
@@ -68,6 +71,15 @@ pub enum Action {
     Folder,
     Projects,
     FolderRow(usize),
+    ProjectUp,
+    ProjectDown,
+    InstallProject,
+    InstallProjectAll,
+    ProjectOfficial,
+    ProjectSource,
+    CopyProjectSource,
+    ProjectDiagnostic,
+    CopyProjectDiagnostic,
     Locate,
     Address,
     Zip,
@@ -93,12 +105,8 @@ pub enum Modal {
     Projects,
     Draft,
     Remove,
-}
-#[derive(Clone)]
-pub struct Project {
-    pub path: String,
-    pub own: [String; 4],
-    pub parent: [String; 4],
+    ProjectInstall,
+    ProjectDiagnostic,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum InstallField {
@@ -147,6 +155,7 @@ enum WorkResult {
     GlobalError(String),
     Cached(usize, ReleaseCatalog),
     Refreshed(usize, RefreshReport),
+    Project(project::Reply),
 }
 
 #[derive(Default)]
@@ -158,6 +167,7 @@ struct VersionView {
 
 pub struct App {
     pub page: Page,
+    pub detail_from_project: bool,
     pub modal: Option<Modal>,
     pub tool: usize,
     pub tools: Vec<demo::Tool>,
@@ -181,12 +191,9 @@ pub struct App {
     pub selected_package: Option<OfficialPackage>,
     pub selected_installation: Option<LocalInstallation>,
     selected_global_bin: Option<String>,
-    pub projects: Vec<Project>,
-    pub project: usize,
+    pub projects: project::Projects,
     pub draft: String,
     pub address: String,
-    pub location: String,
-    pub children_open: bool,
     pub tree_t: f32,
     pub settings: [bool; 2],
     pub rules: String,
@@ -229,16 +236,16 @@ pub struct App {
     pub title_h: f32,
 }
 impl App {
-    pub fn new(root: Result<PathBuf, String>) -> Self {
+    pub fn new(
+        root: Result<PathBuf, String>,
+        directory: Result<PathBuf, String>,
+        explicit: bool,
+    ) -> Self {
         let tools = demo::tools();
-        let project = Project {
-            path: r"D:\Projects\storefront".into(),
-            own: ["17.0.17".into(), "".into(), "".into(), "3.13.7".into()],
-            parent: ["".into(), "".into(), "1.25.0".into(), "".into()],
-        };
         let (sender, messages) = mpsc::channel();
         Self {
-            page: Page::Home,
+            page: if explicit { Page::Project } else { Page::Home },
+            detail_from_project: false,
             modal: None,
             tool: 0,
             local: vec![Vec::new(); tools.len()],
@@ -262,12 +269,9 @@ impl App {
             selected_package: None,
             selected_installation: None,
             selected_global_bin: None,
-            projects: vec![project],
-            project: 0,
+            projects: project::Projects::new(directory, explicit),
             draft: String::new(),
             address: String::new(),
-            location: String::new(),
-            children_open: false,
             tree_t: 1.,
             settings: [true; 2],
             rules: SAMPLE_RULES.into(),
@@ -287,7 +291,11 @@ impl App {
             saved_until: None,
             logs: vec![],
             hits: vec![],
-            focus: Some(Action::Tool(0)),
+            focus: Some(if explicit {
+                Action::Project
+            } else {
+                Action::Tool(0)
+            }),
             origin: None,
             hover: None,
             pressed: None,
@@ -312,6 +320,9 @@ impl App {
     pub fn start(&mut self) {
         self.load_local(false);
         self.read_catalogs();
+        if self.page == Page::Project {
+            self.load_project(false);
+        }
     }
 
     fn load_local(&mut self, force: bool) {
@@ -366,6 +377,7 @@ impl App {
         self.local_loading
             || self.global_work
             || self.task.is_some()
+            || self.projects.busy()
             || self.catalogs.iter().any(|catalog| catalog.work.is_some())
     }
 
@@ -407,6 +419,7 @@ impl App {
                     self.note(error);
                 }
                 WorkResult::Cached(tool, data) => self.update_catalog(tool, data),
+                WorkResult::Project(reply) => self.receive_project(reply),
                 WorkResult::Refreshed(tool, mut report) => {
                     let name = self.tools[tool].name.clone();
                     let failed = !report.failures.is_empty();
@@ -452,12 +465,6 @@ impl App {
     }
 
     fn update_local(&mut self, snapshot: LocalSnapshot) {
-        let view = self.capture_versions();
-        let current = self.tools[self.tool].id.clone();
-        let home_focus = match self.focus {
-            Some(Action::Tool(i)) => Some(self.tools[i].id.clone()),
-            _ => None,
-        };
         self.inventory_error = snapshot
             .inventory
             .as_ref()
@@ -470,6 +477,23 @@ impl App {
             .map(|error| format!("无法读取全局选择 · {error}"));
         self.inventory = snapshot.inventory.unwrap_or_default();
         self.globals = snapshot.globals.unwrap_or_default();
+        self.rebuild_tools();
+        if self.page == Page::Project && !self.project_choices().contains(&self.draft) {
+            self.reset_draft();
+        }
+    }
+
+    fn rebuild_tools(&mut self) {
+        let view = self.capture_versions();
+        let current = self.tools[self.tool].id.clone();
+        let stable_action = |action: Option<Action>| match action {
+            Some(Action::Tool(i) | Action::ProjectTool(i)) => {
+                self.tools.get(i).map(|tool| tool.id.clone())
+            }
+            _ => None,
+        };
+        let focused = stable_action(self.focus);
+        let origin = stable_action(self.origin);
         let mut names: BTreeSet<_> = self
             .inventory
             .keys()
@@ -478,6 +502,16 @@ impl App {
             .collect();
         if self.page == Page::Detail {
             names.insert(current.clone());
+        }
+        if self.page == Page::Project
+            && let Some(config) = self.projects.config()
+        {
+            if let Ok(current) = &config.current {
+                names.extend(current.keys().cloned());
+            }
+            if let Ok(resolved) = &config.resolved {
+                names.extend(resolved.keys().cloned());
+            }
         }
         self.tools.truncate(HOME_TOOLS);
         for tool in &self.tools {
@@ -504,13 +538,28 @@ impl App {
             .position(|tool| tool.id == current)
             .unwrap_or(0);
         self.home_page = self.home_page.min(self.last_home_page());
-        if let Some(name) = home_focus {
-            self.focus = Some(
-                self.tools
-                    .iter()
-                    .position(|tool| tool.id == name)
-                    .map_or(Action::Refresh, Action::Tool),
-            );
+        let remap = |action, name: Option<String>| {
+            let Some(name) = name else { return action };
+            let project = matches!(action, Some(Action::ProjectTool(_)));
+            Some(self.tools.iter().position(|tool| tool.id == name).map_or(
+                if project {
+                    Action::ProjectTool(self.tool)
+                } else {
+                    Action::Refresh
+                },
+                if project {
+                    Action::ProjectTool
+                } else {
+                    Action::Tool
+                },
+            ))
+        };
+        self.focus = remap(self.focus, focused);
+        self.origin = remap(self.origin, origin);
+        if self.page == Page::Project
+            && let Some(Action::ProjectTool(i)) = self.focus
+        {
+            self.reveal_project_tool(i);
         }
         self.restore_versions(view);
     }
@@ -689,39 +738,6 @@ impl App {
             .min(index)
             .max((index + 1).saturating_sub(self.version_rows));
     }
-    pub fn resolve(&self, i: usize) -> (&str, &str) {
-        let p = &self.projects[self.project];
-        let global = self
-            .global(i)
-            .filter(|selection| selection.available)
-            .and_then(|selection| selection.version.as_deref())
-            .unwrap_or_default();
-        for (v, src) in [
-            (p.own[i].as_str(), "当前目录"),
-            (p.parent[i].as_str(), "父目录"),
-            (global, "账户全局"),
-        ] {
-            if !v.is_empty() {
-                return (v, src);
-            }
-        }
-        ("", "未配置")
-    }
-    pub fn reset_draft(&mut self) {
-        let own = &self.projects[self.project].own[self.tool];
-        self.draft.clear();
-        if self.local[self.tool].contains(own) {
-            self.draft.push_str(own);
-        }
-    }
-    pub fn missing(&self) -> Vec<(usize, String)> {
-        (0..4)
-            .filter_map(|i| {
-                let (v, _) = self.resolve(i);
-                (!v.is_empty() && !self.local[i].iter().any(|s| s == v)).then(|| (i, v.into()))
-            })
-            .collect()
-    }
     pub fn note(&mut self, s: impl Into<String>) {
         self.status = s.into();
         self.logs.push(self.status.clone());
@@ -735,17 +751,25 @@ impl App {
         self.status_until
             .into_iter()
             .chain(self.saved_until)
+            .chain(self.projects.notice_deadline)
             .chain(self.install_feedback.as_ref().map(|(_, until)| *until))
             .min()
     }
     pub fn expire_feedback(&mut self, now: Instant) -> bool {
         let status_expired = self.status_until.is_some_and(|until| now >= until);
         let inline_expired = self.saved_until.is_some_and(|until| now >= until);
+        let project_expired = self
+            .projects
+            .notice_deadline
+            .is_some_and(|until| now >= until);
         if status_expired {
             self.clear_status();
         }
         if inline_expired {
             self.saved_until = None;
+        }
+        if project_expired {
+            self.clear_project_notice();
         }
         let install_expired = self
             .install_feedback
@@ -754,7 +778,7 @@ impl App {
         if install_expired {
             self.install_feedback = None;
         }
-        status_expired || inline_expired || install_expired
+        status_expired || inline_expired || install_expired || project_expired
     }
     fn clear_status(&mut self) {
         self.status_until = None;
@@ -786,17 +810,22 @@ impl App {
     }
     pub fn dismiss(&mut self) {
         self.modal = None;
+        self.projects.plan = None;
         self.active_edit = None;
         self.focus = self.origin.take();
         self.error.clear();
         self.copy_feedback = None;
     }
     pub fn detail(&mut self, i: usize, official: bool) {
+        self.detail_from_project = self.page == Page::Project;
         self.dismiss();
         self.clear_feedback();
         self.page = Page::Detail;
         self.tool = i;
-        self.home_page = i / HOME_TOOLS;
+        if self.detail_from_project {
+            self.rebuild_tools();
+        }
+        self.home_page = self.tool / HOME_TOOLS;
         self.official = official;
         self.rows_revision += 1;
         self.scroll = 0;
@@ -807,11 +836,14 @@ impl App {
         } else {
             Action::Local
         });
-        self.load_catalog(i, CatalogWork::Read);
+        self.load_catalog(self.tool, CatalogWork::Read);
     }
     pub fn apply(&mut self, a: Action) {
         use Action::*;
         if self.global_work && self.modal.is_some() {
+            return;
+        }
+        if self.projects.writing || self.projects.planning {
             return;
         }
         if self.task.is_some() && !matches!(a, Cancel | Ok | ScrollUp | ScrollDown) {
@@ -821,18 +853,26 @@ impl App {
             Home | Project | Settings | Back => {
                 let page = match a {
                     Project => Page::Project,
+                    Back if self.detail_from_project => Page::Project,
                     Settings => Page::Settings,
                     _ => Page::Home,
                 };
                 if self.page != page {
                     self.clear_feedback();
                     self.page = page;
+                    self.rebuild_tools();
                     if page == Page::Project {
-                        self.tool = self.tool.min(HOME_TOOLS - 1);
                         self.reset_draft();
+                        self.reveal_project_tool(self.tool);
+                        self.load_project(false);
                     }
                 }
-                self.focus = Some(if a == Back { Tool(self.tool) } else { a });
+                self.focus = Some(match (a, page) {
+                    (Back, Page::Project) => ProjectTool(self.tool),
+                    (Back, _) => Tool(self.tool),
+                    _ => a,
+                });
+                self.detail_from_project = false;
                 self.scroll = 0;
             }
             Tool(i) if i < self.tools.len() => self.detail(
@@ -910,6 +950,9 @@ impl App {
             Refresh => {
                 self.load_local(true);
                 self.read_catalogs();
+                if self.page == Page::Project {
+                    self.load_project(true);
+                }
             }
             RefreshOfficial => {
                 if self.page == Page::Detail && self.modal.is_none() && self.official {
@@ -917,113 +960,79 @@ impl App {
                 }
             }
             Log => self.open(Modal::Log),
-            ProjectTool(i) => {
+            ProjectTool(i) if i < self.tools.len() => {
                 if self.tool != i {
                     self.tool = i;
-                    self.clear_feedback();
+                    self.saved_until = None;
                     self.reset_draft();
                 }
+            }
+            ProjectTool(_) => {}
+            ProjectUp | ProjectDown => {
+                let delta = if a == ProjectUp { -1 } else { 1 };
+                self.scroll_project_tools(delta);
             }
             Draft => self.open(Modal::Draft),
             Choice(i) => {
                 if self.modal == Some(Modal::Draft) {
-                    if self.draft != self.local[self.tool][i] && self.just_saved() {
+                    if let Some(version) = self.project_choices().get(i)
+                        && self.draft != *version
+                    {
                         self.saved_until = None;
+                        self.draft.clone_from(version);
                     }
-                    self.draft = self.local[self.tool][i].clone();
-                } else if self.project != i {
-                    self.project = i;
-                    self.clear_feedback();
-                    self.reset_draft();
-                }
-                self.dismiss()
-            }
-            Save => {
-                let own = &mut self.projects[self.project].own[self.tool];
-                if *own != self.draft && self.local[self.tool].contains(&self.draft) {
-                    own.clone_from(&self.draft);
-                    self.note(format!(
-                        "已保存项目版本 · {} {}",
-                        self.tools[self.tool].name, self.draft
-                    ));
-                    self.saved_until = Some(Instant::now() + Duration::from_secs(3));
-                    self.focus = Some(Draft);
+                    self.dismiss();
+                } else if let Some(path) = self.projects.recent.get(i).cloned() {
+                    self.select_project_directory(&path);
                 }
             }
+            Save => self.change_project(false),
             Remove => self.open(Modal::Remove),
             Projects => self.open(Modal::Projects),
-            Folder => {
-                self.address = self.projects[self.project].path.clone();
-                self.location = self.address.clone();
-                self.children_open = false;
-                self.open(Modal::Folder)
-            }
-            Locate => {
-                if let Some(path) =
-                    normalize_dir(&self.address.trim().trim_matches('"').replace('/', "\\"))
-                {
-                    self.location = path.clone();
-                    self.address = path;
-                    self.children_open = false;
-                    self.tree_t = 0.;
-                    self.overlay_scroll = 0;
-                    self.error.clear();
-                } else {
-                    self.error = "请输入带盘符的完整目录".into();
-                }
-            }
+            Folder => self.show_folders(),
+            Locate => self.locate_project_folder(&self.entered_folder()),
             FolderRow(i) => {
-                if let Some(p) = self.folders().get(i) {
-                    self.children_open = self.location != *p || !self.children_open;
-                    self.location = p.clone();
-                    self.tree_t = 0.;
-                    self.error.clear();
-                    self.address = p.clone();
-                    self.overlay_scroll = 0;
+                if let Some(path) = self.projects.folders.get(i).cloned() {
+                    self.locate_project_folder(&path);
+                    self.focus = Some(Ok);
                 }
             }
+            InstallProject => self.prepare_project_install(true),
+            InstallProjectAll => self.prepare_project_install(false),
+            ProjectOfficial => self.detail(self.tool, true),
+            ProjectSource => {
+                if let Some(path) = self
+                    .projects
+                    .config()
+                    .and_then(|config| {
+                        config
+                            .resolved
+                            .as_ref()
+                            .ok()?
+                            .get(&self.tools[self.tool].id)?
+                            .file
+                            .parent()
+                    })
+                    .map(std::path::Path::to_owned)
+                {
+                    self.select_project_directory(&path);
+                    self.focus = Some(ProjectTool(self.tool));
+                }
+            }
+            ProjectDiagnostic => self.open(Modal::ProjectDiagnostic),
             ScrollUp => self.overlay_scroll = self.overlay_scroll.saturating_sub(1),
             ScrollDown => {
                 self.overlay_scroll = (self.overlay_scroll + 1).min(self.overlay_max_scroll)
             }
-            Min | Max | Close | Zip | CopyInstall(_) => {}
+            Min
+            | Max
+            | Close
+            | Zip
+            | CopyInstall(_)
+            | CopyProjectSource
+            | CopyProjectDiagnostic => {}
         }
     }
-    pub fn folders(&self) -> Vec<String> {
-        let mut v: Vec<String> = [r"C:\", r"D:\", r"E:\"].map(String::from).into();
-        let children: &[(&str, &[&str])] = &[
-            (r"C:\", &["Users", "Windows"]),
-            (r"C:\Users", &["Demo"]),
-            (r"C:\Users\Demo", &["Desktop", "Documents", "Downloads"]),
-            (r"D:\", &["Projects", "Tools"]),
-            (r"D:\Projects", &["cart", "storefront", "sandbox"]),
-            (r"D:\Projects\storefront", &["src", "tests"]),
-            (r"E:\", &["Archives"]),
-        ];
-        let mut p = std::path::Path::new(&self.location);
-        while p.is_absolute() {
-            let s = p.to_string_lossy().to_string();
-            if self.children_open
-                && s == self.location
-                && let Some((_, names)) = children
-                    .iter()
-                    .find(|(path, _)| s.eq_ignore_ascii_case(path))
-            {
-                for name in *names {
-                    v.push(p.join(name).to_string_lossy().into_owned());
-                }
-            }
-            if !v.contains(&s) {
-                v.push(s)
-            }
-            let Some(parent) = p.parent() else { break };
-            p = parent;
-        }
-        v.sort();
-        v.dedup();
-        v
-    }
-
     fn select_version(&mut self, action: Action) {
         let Some(i) = self.row_index(action) else {
             return;
@@ -1125,6 +1134,10 @@ impl App {
                 self.approve_install();
                 return;
             }
+            ProjectInstall => {
+                self.confirm_project_install();
+                return;
+            }
             Global | UndoGlobal => {
                 self.change_global(m == UndoGlobal);
                 return;
@@ -1134,40 +1147,19 @@ impl App {
                 self.note("示例 tools.toml 已保存")
             }
             Remove => {
-                self.projects[self.project].own[self.tool].clear();
-                self.reset_draft();
-                self.saved_until = None;
-                self.origin = Some(if self.local[self.tool].is_empty() {
-                    Action::ProjectTool(self.tool)
-                } else {
-                    Action::Draft
-                });
-                self.note("已移除当前目录覆盖")
+                self.change_project(true);
+                return;
             }
             Folder => {
-                let raw = self.address.trim().trim_matches('"').replace('/', "\\");
-                let Some(path) = normalize_dir(&raw) else {
-                    self.error = "请输入带盘符的完整目录".into();
-                    return;
-                };
-                let project = self
+                let path = self
                     .projects
-                    .iter()
-                    .position(|p| p.path.eq_ignore_ascii_case(&path))
-                    .unwrap_or_else(|| {
-                        self.projects.push(super::model::Project {
-                            path,
-                            own: Default::default(),
-                            parent: Default::default(),
-                        });
-                        self.projects.len() - 1
-                    });
-                if self.project != project {
-                    self.project = project;
-                    self.clear_feedback();
-                    self.reset_draft();
-                }
-                self.note("已选择项目目录")
+                    .folder_location
+                    .as_ref()
+                    .filter(|path| path.to_string_lossy() == self.address)
+                    .cloned()
+                    .unwrap_or_else(|| self.entered_folder());
+                self.select_project_directory(&path);
+                return;
             }
             _ => {}
         }
@@ -1235,6 +1227,7 @@ impl App {
             PreviousTools => "上一组工具",
             NextTools => "下一组工具",
             Pick => "安装版本",
+            Back if self.detail_from_project => "返回项目",
             Back => "返回本机工具",
             Import => "导入 ZIP",
             Local => "已安装",
@@ -1265,6 +1258,15 @@ impl App {
             Remove => "移除本目录设置",
             Folder => "选择目录",
             Projects => "我的项目",
+            InstallProject => "安装项目要求的版本",
+            InstallProjectAll => "补齐当前目录",
+            ProjectOfficial => "查看官方版本",
+            ProjectSource => "转到父配置目录",
+            CopyProjectSource => "复制解析来源路径",
+            ProjectDiagnostic => "查看项目错误详情",
+            CopyProjectDiagnostic => "复制错误详情",
+            ProjectUp => "向上滚动工具列表",
+            ProjectDown => "向下滚动工具列表",
             Address => "目录地址",
             Locate => "定位",
             Zip => "选择 ZIP 压缩包",
@@ -1283,7 +1285,7 @@ impl App {
             {
                 return format!("{}，尚未安装，查看版本", self.tools[i].name);
             }
-            Tool(i) | ProjectTool(i) => &self.tools[i].name,
+            Tool(i) | ProjectTool(i) => self.tools.get(i).map_or("", |tool| tool.name.as_str()),
             Toggle(i) => {
                 return format!(
                     "{} {}",
@@ -1322,12 +1324,23 @@ impl App {
                     },
                 );
             }
-            FolderRow(i) => return self.folders().get(i).cloned().unwrap_or_default(),
+            FolderRow(i) => {
+                return self
+                    .projects
+                    .folders
+                    .get(i)
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+            }
             Choice(i) => {
                 return if self.modal == Some(Modal::Projects) {
-                    self.projects[i].path.clone()
+                    self.projects
+                        .recent
+                        .get(i)
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .unwrap_or_default()
                 } else {
-                    self.local[self.tool][i].clone()
+                    self.project_choices().get(i).cloned().unwrap_or_default()
                 };
             }
         }
@@ -1374,40 +1387,10 @@ impl App {
             || (self.modal.is_some() && self.motion && self.start.elapsed().as_millis() < 230)
     }
 }
-fn normalize_dir(raw: &str) -> Option<String> {
-    let b = raw.as_bytes();
-    if b.len() < 2
-        || !b[0].is_ascii_alphabetic()
-        || b[1] != b':'
-        || b.get(2).is_some_and(|c| *c != b'\\')
-    {
-        return None;
-    }
-    let mut parts = vec![];
-    for name in raw[2..].split('\\') {
-        match name {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            s if s.contains(['<', '>', ':', '"', '|', '?', '*'])
-                || s.chars().any(char::is_control) =>
-            {
-                return None;
-            }
-            s => parts.push(s),
-        }
-    }
-    Some(format!(
-        "{}:\\{}",
-        (b[0] as char).to_ascii_uppercase(),
-        parts.join("\\")
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn local(versions: &[&str], selected: Option<&str>) -> LocalSnapshot {
         let inventory = versions
@@ -1446,7 +1429,11 @@ mod tests {
 
     #[test]
     fn local_update_keeps_the_exact_selection_and_ignores_stale_row_actions() {
-        let mut app = App::new(Ok(r"D:\cart-fixture".into()));
+        let mut app = App::new(
+            Ok(r"D:\cart-fixture".into()),
+            Ok(r"D:\cart-fixture".into()),
+            false,
+        );
         app.update_local(local(&["21", "21.0.9", "8"], Some("21.0.9")));
         assert_eq!(app.global_label(0), "21.0.9");
         app.detail(0, false);
@@ -1468,7 +1455,11 @@ mod tests {
 
     #[test]
     fn a_custom_tool_has_local_rows_and_no_official_tab() {
-        let mut app = App::new(Err("CART_INSTALL_ROOT is missing".into()));
+        let mut app = App::new(
+            Err("CART_INSTALL_ROOT is missing".into()),
+            Ok(r"D:\cart-fixture".into()),
+            false,
+        );
         let mut fixture = local(&[], None);
         fixture
             .inventory
@@ -1484,5 +1475,154 @@ mod tests {
         assert_eq!(app.tools[app.tool].id, "c++");
         app.apply(Action::Back);
         assert_eq!(app.home_page, 1);
+    }
+
+    #[test]
+    fn project_edit_reparses_real_sources_and_keeps_feedback_and_focus() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("gui-project-view-{}", std::process::id()));
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let parent = root.join("parent 项目");
+        let child = parent.join("child");
+        let parent_file = parent.join("cart.toml");
+        let child_file = child.join("cart.toml");
+        let tools = root.join("tools");
+        let java = tools.join("java/21/bin/java.exe");
+        let broken = tools.join("java/25");
+        fs::create_dir_all(&child).unwrap();
+        fs::create_dir_all(java.parent().unwrap()).unwrap();
+        fs::create_dir_all(&broken).unwrap();
+        fs::write(&java, b"fixture").unwrap();
+        fs::write(tools.join("tools.toml"), "[tools.'c++']\nexe = 'c++.exe'\n").unwrap();
+        let parent_text = "[tools]\nnode = { version = '22.1.0' }\n'c++' = { version = '2' }\n";
+        let child_text = "\u{feff}# retained\r\n[other]\r\nvalue = 'content'\r\n";
+        fs::write(&parent_file, parent_text).unwrap();
+        fs::write(&child_file, child_text).unwrap();
+        let (initial, explicit) =
+            startup_directory(["--project".into(), child.as_os_str().into()].into_iter());
+        assert_eq!(initial.as_ref().unwrap(), &child);
+        assert!(explicit);
+        let mut app = App::new(Ok(tools.clone()), Ok(child.clone()), false);
+        app.settings[1] = false;
+        let mut snapshot = local(&["21", "25"], Some("21"));
+        let rows = snapshot
+            .inventory
+            .as_mut()
+            .unwrap()
+            .get_mut("java")
+            .unwrap();
+        rows.get_mut("21").unwrap().home = tools.join("java/21");
+        rows.get_mut("21").unwrap().exe = java.clone();
+        rows.get_mut("25").unwrap().executable_exists = false;
+        snapshot
+            .globals
+            .as_mut()
+            .unwrap()
+            .get_mut("java")
+            .unwrap()
+            .bin = java.parent().unwrap().display().to_string();
+        app.update_local(snapshot);
+        let settle = |app: &mut App| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while app.projects.busy() && Instant::now() < deadline {
+                app.receive_work();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(!app.projects.busy());
+        };
+        app.apply(Action::Project);
+        settle(&mut app);
+        assert!(app.projects.recent.is_empty());
+        assert_eq!(app.resolution(0).source, "账户全局");
+        assert_eq!(app.resolution(1).source, "父目录");
+        assert_eq!(
+            app.resolution(1).location.unwrap(),
+            parent_file.to_string_lossy()
+        );
+        assert_eq!(app.resolution(4).status, VersionStatus::NoOfficial);
+        assert_eq!(app.project_issues(), 0);
+        assert_eq!(app.project_choices(), ["21"]);
+        assert!(app.own_project_entry().is_none());
+
+        app.apply(Action::Draft);
+        app.apply(Action::Choice(0));
+        app.apply(Action::Save);
+        settle(&mut app);
+        assert_eq!(app.resolution(0).source, "当前目录");
+        assert_eq!(app.resolution(0).status, VersionStatus::Installed);
+        assert_eq!(app.focus, Some(Action::Draft));
+        assert!(app.just_saved());
+        let written = fs::read_to_string(&child_file).unwrap();
+        assert!(written.starts_with(child_text));
+        assert!(!written.replace("\r\n", "").contains('\n'));
+        app.apply(Action::Remove);
+        app.apply(Action::Ok);
+        settle(&mut app);
+        assert_eq!(app.resolution(0).source, "账户全局");
+        assert_eq!(fs::read_to_string(&parent_file).unwrap(), parent_text);
+        let feedback = app.projects.notice.clone();
+        app.note("无关后台反馈");
+        assert_eq!(app.projects.notice, feedback);
+
+        app.focus = Some(Action::Folder);
+        app.apply(Action::Folder);
+        assert!(app.projects.folders.contains(&parent));
+        app.input(Action::Address, child.join("missing").display().to_string());
+        app.apply(Action::Ok);
+        assert!(app.projects.recent.is_empty());
+        assert!(!app.error.is_empty());
+        app.input(Action::Address, parent.display().to_string());
+        app.apply(Action::Ok);
+        settle(&mut app);
+        assert_eq!(app.focus, Some(Action::Folder));
+        assert_eq!(app.projects.recent, [parent.clone()]);
+        assert_eq!(app.resolution(1).source, "当前目录");
+
+        fs::write(&parent_file, "[invalid").unwrap();
+        app.load_project(true);
+        settle(&mut app);
+        assert!(app.project_diagnostic().contains("cart.toml"));
+        assert_eq!(app.resolution(0).status, VersionStatus::Unavailable);
+        assert!(!app.can_save_project());
+        assert_eq!(fs::read_to_string(&parent_file).unwrap(), "[invalid");
+
+        fs::write(&child_file, "[tools]\nnode = { version = '22.15.0' }\n").unwrap();
+        app.select_project_directory(&child);
+        settle(&mut app);
+        assert!(
+            app.project_diagnostic()
+                .contains(parent_file.to_str().unwrap())
+        );
+        assert_eq!(app.resolution(1).status, VersionStatus::Unavailable);
+        assert_eq!(app.project_issues(), 1);
+        app.apply(Action::ProjectTool(1));
+        assert_eq!(
+            app.own_project_entry().and_then(Option::as_deref),
+            Some("22.15.0")
+        );
+        assert!(app.project_can_install());
+        app.apply(Action::ProjectOfficial);
+        assert_eq!(app.page, Page::Detail);
+        app.apply(Action::Back);
+        settle(&mut app);
+        assert_eq!(app.focus, Some(Action::ProjectTool(1)));
+        app.apply(Action::ProjectTool(0));
+        app.apply(Action::Draft);
+        app.apply(Action::Choice(0));
+        app.apply(Action::Save);
+        settle(&mut app);
+        assert_eq!(
+            app.own_project_entry().and_then(Option::as_deref),
+            Some("21")
+        );
+        assert!(app.project_diagnostic().contains("重新解析失败"));
+        assert_eq!(fs::read_to_string(&parent_file).unwrap(), "[invalid");
     }
 }

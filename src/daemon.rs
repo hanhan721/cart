@@ -32,11 +32,28 @@ pub fn inventory(root: &Path, force: bool) -> Result<Option<Value>> {
 }
 
 fn inventory_at(root: &Path, force: bool, address: &PipeAddress) -> Result<Option<Value>> {
+    request_value(
+        address,
+        &json!({"op": "inventory", "path": root, "force": force}),
+    )
+}
+
+pub fn project(path: &Path, force: bool) -> Result<Option<crate::Project>> {
+    let Some(path) = path.to_str() else {
+        return Ok(None);
+    };
+    let request = json!({"op": "project", "path": path, "force": force});
+    request_value(&PipeAddress::new(2)?, &request)?
+        .map(|mut reply| serde_json::from_value(reply["tools"].take()).map_err(Into::into))
+        .transpose()
+}
+
+fn request_value(address: &PipeAddress, request: &Value) -> Result<Option<Value>> {
     let deadline = Instant::now() + REQUEST_TIMEOUT;
     let Some(pipe) = connect(address, deadline)? else {
         return Ok(None);
     };
-    let request = serde_json::to_vec(&json!({"op": "inventory", "path": root, "force": force}))?;
+    let request = serde_json::to_vec(request)?;
     write_frame(&pipe, &request, deadline)?;
     reply_value(serde_json::from_slice(&read_frame(&pipe, deadline)?)?).map(Some)
 }

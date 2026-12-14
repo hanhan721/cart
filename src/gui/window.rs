@@ -394,7 +394,7 @@ impl Window {
         }
     }
     unsafe fn render(&mut self) {
-        self.s.global_work = self.a.global_work;
+        self.s.global_work = self.a.global_work || self.a.projects.writing;
         self.s.task_work = self.a.task.is_some();
         let (pw, ph) = (self.s.width, self.s.height);
         let scale = self.s.dpi as f32 / 96.;
@@ -655,6 +655,11 @@ impl Window {
         MoveWindow(self.editor, at(b.x), at(b.y), at(b.w), at(b.h), 1);
     }
     unsafe fn activate(&mut self, id: Action) {
+        if (self.a.projects.writing || self.a.projects.planning)
+            && !matches!(id, Action::Min | Action::Max | Action::Close)
+        {
+            return;
+        }
         self.read_edit();
         if id == Action::Clear {
             self.end_edit();
@@ -692,6 +697,33 @@ impl Window {
             Action::CopyInstall(field) => {
                 if let Some(value) = self.a.install_value(field) {
                     self.a.copy_feedback = Some((field, copy_text(self.h, &value)));
+                }
+            }
+            Action::CopyProjectSource | Action::CopyProjectDiagnostic => {
+                let value = if id == Action::CopyProjectSource {
+                    self.a
+                        .resolution(self.a.tool)
+                        .location
+                        .map(|path| path.into_owned())
+                } else {
+                    Some(self.a.project_diagnostic())
+                };
+                if let Some(value) = value {
+                    let copied = copy_text(self.h, &value);
+                    if id == Action::CopyProjectDiagnostic {
+                        self.a.error = if copied {
+                            "已复制"
+                        } else {
+                            "复制失败，请重试"
+                        }
+                        .into();
+                    } else {
+                        self.a.note(if copied {
+                            "已复制解析来源路径"
+                        } else {
+                            "复制失败，请重试"
+                        });
+                    }
                 }
             }
             Action::Zip => {
@@ -974,6 +1006,9 @@ impl Window {
                         .saturating_add_signed(-steps as isize)
                         .min(self.a.overlay_max_scroll);
                     self.render();
+                } else if self.a.modal.is_none() && self.a.page == Page::Project {
+                    self.a.scroll_project_tools(-steps as isize);
+                    self.render();
                 }
             }
             WM_KEYDOWN => {
@@ -1042,6 +1077,24 @@ impl Window {
                         }
                         return true;
                     }
+                }
+                if !editor
+                    && self.a.modal.is_none()
+                    && self.a.page == Page::Project
+                    && let Some(Action::ProjectTool(i)) = self.a.focus
+                    && matches!(key, VK_UP | VK_DOWN | VK_HOME | VK_END)
+                {
+                    let index = match key {
+                        VK_HOME => 0,
+                        VK_END => self.a.tools.len() - 1,
+                        VK_UP => i.saturating_sub(1),
+                        _ => (i + 1).min(self.a.tools.len() - 1),
+                    };
+                    self.a.reveal_project_tool(index);
+                    self.a.focus = Some(Action::ProjectTool(index));
+                    self.render();
+                    self.restore_focus();
+                    return true;
                 }
                 if key == VK_TAB || matches!(key, VK_DOWN | VK_UP | VK_LEFT | VK_RIGHT) {
                     self.read_edit();
@@ -1170,7 +1223,8 @@ pub fn run() {
         if h.is_null() {
             return;
         }
-        let mut a = App::new(cart::gui_service::install_root());
+        let (directory, explicit) = model::startup_directory(std::env::args_os().skip(1));
+        let mut a = App::new(cart::gui_service::install_root(), directory, explicit);
         a.start();
         let mut motion = 1i32;
         SystemParametersInfoW(

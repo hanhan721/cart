@@ -1,0 +1,550 @@
+use super::{Action, App, HOME_TOOLS, Modal, WorkResult};
+use cart::gui_service::project::{self, InstallPlan, ProjectConfig};
+use std::borrow::Cow;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+pub(super) enum Reply {
+    Read(u64, Result<ProjectConfig, String>),
+    Write {
+        result: Result<String, String>,
+        snapshot: Result<ProjectConfig, String>,
+        removing: bool,
+    },
+    Plan(Result<InstallPlan, String>),
+}
+
+pub struct Projects {
+    pub directory: Result<PathBuf, String>,
+    pub recent: Vec<PathBuf>,
+    pub snapshot: Option<Result<ProjectConfig, String>>,
+    pub reading: bool,
+    pub writing: bool,
+    pub planning: bool,
+    pub plan: Option<InstallPlan>,
+    pub notice: Option<(String, bool)>,
+    pub(super) notice_deadline: Option<Instant>,
+    pub folders: Vec<PathBuf>,
+    pub folder_location: Option<PathBuf>,
+    pub row_offset: usize,
+    pub visible_rows: usize,
+    revision: u64,
+}
+
+impl Projects {
+    pub fn new(directory: Result<PathBuf, String>, explicit: bool) -> Self {
+        let recent = if explicit {
+            directory.iter().cloned().collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            directory,
+            recent,
+            snapshot: None,
+            reading: false,
+            writing: false,
+            planning: false,
+            plan: None,
+            notice: None,
+            notice_deadline: None,
+            folders: Vec::new(),
+            folder_location: None,
+            row_offset: 0,
+            visible_rows: 1,
+            revision: 0,
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        self.reading || self.writing || self.planning
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.directory
+            .as_ref()
+            .err()
+            .or_else(|| self.snapshot.as_ref()?.as_ref().err())
+            .or_else(|| self.config()?.resolved.as_ref().err())
+            .map(String::as_str)
+    }
+
+    pub fn config(&self) -> Option<&ProjectConfig> {
+        self.snapshot.as_ref()?.as_ref().ok()
+    }
+
+    pub fn current_available(&self) -> bool {
+        self.config().is_some_and(|config| config.current.is_ok())
+    }
+}
+
+pub fn startup_directory(
+    mut args: impl Iterator<Item = OsString>,
+) -> (Result<PathBuf, String>, bool) {
+    let Some(option) = args.next() else {
+        return (
+            std::env::current_dir().map_err(|error| error.to_string()),
+            false,
+        );
+    };
+    let path = if option == "--project"
+        && let Some(path) = args.next()
+        && args.next().is_none()
+    {
+        std::path::absolute(path)
+            .map_err(|error| error.to_string())
+            .and_then(|path| project::directory(&path))
+    } else {
+        Err("启动参数应为 --project <目录>。".into())
+    };
+    (path, true)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VersionStatus {
+    Installed,
+    Missing,
+    NoOfficial,
+    Broken,
+    Invalid,
+    Unavailable,
+    None,
+}
+
+impl VersionStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Installed => "已安装",
+            Self::Missing => "待安装",
+            Self::NoOfficial => "无官方下载",
+            Self::Broken => "安装失效",
+            Self::Invalid => "版本配置无效",
+            Self::Unavailable => "无法确认",
+            Self::None => "未配置",
+        }
+    }
+}
+
+pub struct Resolution<'a> {
+    pub version: Option<&'a str>,
+    pub source: &'static str,
+    pub location: Option<Cow<'a, str>>,
+    pub status: VersionStatus,
+}
+
+impl App {
+    pub fn load_project(&mut self, force: bool) {
+        let Ok(directory) = self.projects.directory.clone() else {
+            return;
+        };
+        self.projects.revision += 1;
+        let revision = self.projects.revision;
+        self.projects.reading = true;
+        let prefer_daemon = self.settings[1];
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            let result = project::read(&directory, prefer_daemon, force);
+            let _ = sender.send(WorkResult::Project(Reply::Read(revision, result)));
+        });
+    }
+
+    fn accept_project(&mut self, snapshot: Result<ProjectConfig, String>) {
+        self.projects.snapshot = Some(snapshot);
+        if let Some(error) = self.projects.error() {
+            self.logs.push(error.to_owned());
+        }
+        self.rebuild_tools();
+        if !self.project_choices().contains(&self.draft) {
+            self.reset_draft();
+        }
+    }
+
+    pub(super) fn receive_project(&mut self, reply: Reply) {
+        match reply {
+            Reply::Read(revision, snapshot) if revision == self.projects.revision => {
+                self.projects.reading = false;
+                self.accept_project(snapshot);
+            }
+            Reply::Read(..) => {}
+            Reply::Write {
+                result,
+                snapshot,
+                removing,
+            } => {
+                self.projects.writing = false;
+                if removing {
+                    self.dismiss();
+                }
+                self.accept_project(snapshot);
+                let accepted = result.is_ok();
+                let feedback = result.unwrap_or_else(|error| error);
+                let read_error = self.projects.error().map(str::to_owned);
+                self.project_note(
+                    match read_error.as_ref() {
+                        Some(error) if accepted => format!("{feedback} · 重新解析失败 · {error}"),
+                        _ => feedback,
+                    },
+                    !accepted || read_error.is_some(),
+                );
+                self.reset_draft();
+                if accepted && !removing {
+                    self.saved_until = Some(Instant::now() + Duration::from_secs(3));
+                }
+                self.focus = Some(
+                    if !self.project_choices().is_empty() && self.projects.current_available() {
+                        Action::Draft
+                    } else {
+                        Action::ProjectTool(self.tool)
+                    },
+                );
+            }
+            Reply::Plan(result) => {
+                self.projects.planning = false;
+                match result {
+                    Ok(plan) if !plan.entries.is_empty() => {
+                        self.projects.plan = Some(plan);
+                        self.open(Modal::ProjectInstall);
+                    }
+                    Ok(_) => {
+                        self.load_local(false);
+                        self.load_project(true);
+                        self.project_note("当前选择的版本已就绪。", false);
+                    }
+                    Err(error) => {
+                        self.load_project(true);
+                        self.project_note(error, true);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn select_project_directory(&mut self, path: &Path) {
+        match project::directory(path) {
+            Ok(path) => {
+                self.dismiss();
+                self.projects.recent.retain(|previous| previous != &path);
+                self.projects.recent.insert(0, path.clone());
+                if self.projects.directory.as_ref() != Ok(&path) {
+                    self.projects.directory = Ok(path);
+                    self.projects.snapshot = None;
+                    self.clear_project_notice();
+                    self.projects.row_offset = 0;
+                    self.clear_feedback();
+                    self.draft.clear();
+                    self.rebuild_tools();
+                }
+                self.load_project(false);
+            }
+            Err(error) if self.modal.is_some() => self.error = error,
+            Err(error) => self.project_note(error, true),
+        }
+    }
+
+    pub(super) fn show_folders(&mut self) {
+        self.address.clear();
+        self.projects.folders.clear();
+        self.projects.folder_location = None;
+        self.open(Modal::Folder);
+        let initial = self
+            .projects
+            .directory
+            .clone()
+            .ok()
+            .or_else(|| std::env::current_dir().ok());
+        if let Some(path) = initial {
+            self.locate_project_folder(&path);
+        }
+    }
+
+    pub(super) fn entered_folder(&self) -> PathBuf {
+        PathBuf::from(self.address.trim().trim_matches('"'))
+    }
+
+    pub(super) fn locate_project_folder(&mut self, path: &Path) {
+        let result = (|| {
+            let path = project::directory(path)?;
+            let mut children = Vec::new();
+            for entry in std::fs::read_dir(&path).map_err(|error| error.to_string())? {
+                let entry = entry.map_err(|error| error.to_string())?;
+                let kind = entry.file_type().map_err(|error| error.to_string())?;
+                if kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()) {
+                    children.push(entry.path());
+                }
+            }
+            children.sort_unstable();
+            let mut folders: Vec<_> = path.ancestors().map(Path::to_owned).collect();
+            folders.reverse();
+            folders.extend(children);
+            Ok::<_, String>((path, folders))
+        })();
+        match result {
+            Ok((path, folders)) => {
+                self.address = path.to_string_lossy().into_owned();
+                self.overlay_scroll = path.ancestors().count().saturating_sub(1);
+                self.projects.folders = folders;
+                self.projects.folder_location = Some(path);
+                self.tree_t = 0.;
+                self.error.clear();
+            }
+            Err(error) => self.error = error,
+        }
+    }
+
+    pub fn resolution(&self, i: usize) -> Resolution<'_> {
+        let tool = &self.tools[i].id;
+        if let Some(config) = self.projects.config()
+            && let Ok(entries) = &config.resolved
+        {
+            if let Some(entry) = entries.get(tool) {
+                return Resolution {
+                    version: entry.version.as_deref(),
+                    source: if entry.file == config.file {
+                        "当前目录"
+                    } else {
+                        "父目录"
+                    },
+                    location: Some(entry.file.to_string_lossy()),
+                    status: self.project_version_status(i, entry.version.as_deref()),
+                };
+            }
+            if let Some(global) = self.global(i) {
+                return Resolution {
+                    version: global.version.as_deref(),
+                    source: "账户全局",
+                    location: Some(Cow::Borrowed(&global.bin)),
+                    status: if global.available {
+                        VersionStatus::Installed
+                    } else {
+                        VersionStatus::Broken
+                    },
+                };
+            }
+        }
+        Resolution {
+            version: None,
+            source: "—",
+            location: None,
+            status: if self.projects.config().is_none()
+                || self.projects.error().is_some()
+                || self.globals_error.is_some()
+                || self.local_loading
+            {
+                VersionStatus::Unavailable
+            } else {
+                VersionStatus::None
+            },
+        }
+    }
+
+    pub fn project_version_status(&self, i: usize, version: Option<&str>) -> VersionStatus {
+        match version {
+            None => VersionStatus::Invalid,
+            Some(_) if self.inventory_error.is_some() || self.local_loading => {
+                VersionStatus::Unavailable
+            }
+            Some(version) => match self.installation(i, version) {
+                Some(row) if row.executable_exists => VersionStatus::Installed,
+                Some(_) => VersionStatus::Broken,
+                None if i >= HOME_TOOLS => VersionStatus::NoOfficial,
+                None => VersionStatus::Missing,
+            },
+        }
+    }
+
+    pub fn own_project_entry(&self) -> Option<&Option<String>> {
+        self.projects.config()?.own(&self.tools[self.tool].id)
+    }
+
+    pub fn project_choices(&self) -> Vec<String> {
+        self.local[self.tool]
+            .iter()
+            .filter(|version| self.is_installed(self.tool, version))
+            .cloned()
+            .collect()
+    }
+
+    pub(super) fn reset_draft(&mut self) {
+        self.draft = self
+            .own_project_entry()
+            .and_then(Option::as_ref)
+            .filter(|version| self.is_installed(self.tool, version))
+            .cloned()
+            .unwrap_or_default();
+    }
+
+    pub fn can_save_project(&self) -> bool {
+        self.projects.current_available()
+            && !self.projects.busy()
+            && !self.local_loading
+            && self.is_installed(self.tool, &self.draft)
+            && self.own_project_entry().and_then(Option::as_deref) != Some(&self.draft)
+    }
+
+    pub fn project_issues(&self) -> usize {
+        self.projects
+            .config()
+            .and_then(|config| config.current.as_ref().ok())
+            .into_iter()
+            .flatten()
+            .filter(|(tool, version)| {
+                version.as_ref().is_none_or(|version| {
+                    self.inventory
+                        .get(*tool)
+                        .and_then(|rows| rows.get(version))
+                        .is_none_or(|row| !row.executable_exists)
+                })
+            })
+            .count()
+    }
+
+    pub fn project_can_install(&self) -> bool {
+        self.projects.current_available()
+            && !self.projects.busy()
+            && !self.local_loading
+            && self.inventory_error.is_none()
+            && self.task.is_none()
+    }
+
+    pub(super) fn change_project(&mut self, removing: bool) {
+        if self.projects.busy()
+            || if removing {
+                self.own_project_entry().is_none()
+            } else {
+                !self.can_save_project()
+            }
+        {
+            return;
+        }
+        let Ok(path) = self.projects.directory.clone() else {
+            return;
+        };
+        let tool = self.tools[self.tool].id.clone();
+        let version = self.draft.clone();
+        let install = self.installation(self.tool, &version).cloned();
+        let root = self.root.clone();
+        let prefer_daemon = self.settings[1];
+        let sender = self.sender.clone();
+        self.projects.writing = true;
+        self.clear_project_notice();
+        self.saved_until = None;
+        std::thread::spawn(move || {
+            let result = if removing {
+                project::remove(&path, &tool).map(|removed| {
+                    if removed {
+                        "已移除当前目录覆盖"
+                    } else {
+                        "当前目录已无此覆盖"
+                    }
+                    .into()
+                })
+            } else {
+                root.and_then(|root| {
+                    project::save(
+                        &path,
+                        &root,
+                        &tool,
+                        &version,
+                        &install.expect("validated choice"),
+                    )
+                })
+                .map(|()| format!("已保存项目版本 · {tool} {version}"))
+            };
+            let snapshot = project::read(&path, prefer_daemon, true);
+            let _ = sender.send(WorkResult::Project(Reply::Write {
+                result,
+                snapshot,
+                removing,
+            }));
+        });
+    }
+
+    pub(super) fn prepare_project_install(&mut self, single: bool) {
+        if !self.project_can_install() {
+            return;
+        }
+        let only = if single {
+            let Some(entry) = self.own_project_entry() else {
+                return;
+            };
+            Some((self.tools[self.tool].id.clone(), entry.clone()))
+        } else {
+            None
+        };
+        let (Ok(directory), Ok(root)) = (self.projects.directory.clone(), self.root.clone()) else {
+            return;
+        };
+        self.projects.planning = true;
+        self.clear_project_notice();
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            let plan = project::install_plan(
+                &directory,
+                &root,
+                only.as_ref()
+                    .map(|(tool, version)| (tool.as_str(), version.as_deref())),
+            );
+            let _ = sender.send(WorkResult::Project(Reply::Plan(plan)));
+        });
+    }
+
+    pub(super) fn confirm_project_install(&mut self) {
+        let Some(plan) = self.projects.plan.take() else {
+            return;
+        };
+        let count = plan.entries.len();
+        if let Err(error) = self.start_install_task(
+            plan.into_requests(),
+            if count == 1 {
+                "安装项目版本"
+            } else {
+                "补齐当前目录"
+            },
+        ) {
+            self.dismiss();
+            self.project_note(error, true);
+        }
+    }
+
+    pub fn project_note(&mut self, message: impl Into<String>, failed: bool) {
+        let message = message.into();
+        self.projects.notice = Some((message.clone(), failed));
+        self.projects.notice_deadline = (!failed).then(|| Instant::now() + Duration::from_secs(5));
+        self.note(message);
+    }
+
+    pub(super) fn clear_project_notice(&mut self) {
+        self.projects.notice = None;
+        self.projects.notice_deadline = None;
+    }
+
+    pub fn project_diagnostic(&self) -> String {
+        self.projects
+            .notice
+            .iter()
+            .filter(|(_, failed)| *failed)
+            .map(|(message, _)| message.as_str())
+            .chain(self.projects.error())
+            .chain(self.inventory_error.as_deref())
+            .chain(self.globals_error.as_deref())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    pub fn scroll_project_tools(&mut self, delta: isize) {
+        self.projects.row_offset = self
+            .projects
+            .row_offset
+            .saturating_add_signed(delta)
+            .min(self.tools.len().saturating_sub(self.projects.visible_rows));
+    }
+
+    pub fn reveal_project_tool(&mut self, index: usize) {
+        self.projects.row_offset = self
+            .projects
+            .row_offset
+            .min(index)
+            .max((index + 1).saturating_sub(self.projects.visible_rows));
+    }
+}

@@ -1,4 +1,4 @@
-use super::{Action, App, Modal};
+use super::{Action, App, Modal, Page};
 use cart::gui_service::install::{
     Completion, Event, InstallRequest, InstallTask, Item, Outcome, Stage,
 };
@@ -221,25 +221,33 @@ impl App {
             self.install_feedback = Some((task.installed, Instant::now() + Duration::from_secs(5)));
         }
         self.load_local(false);
-        match completion {
+        let project = self.page == Page::Project;
+        if project {
+            self.load_project(true);
+            self.origin = Some(Action::ProjectTool(self.tool));
+            self.reveal_project_tool(self.tool);
+        }
+        let (feedback, failed) = match completion {
             Completion::Succeeded => {
                 self.dismiss();
-                self.note(match (installed, task.existing) {
+                let feedback = match (installed, task.existing) {
                     (0, 1) => format!("{} 已存在，已跳过", task.target),
                     (1, 0) => format!("已安装 {}", task.target),
                     (0, existing) => format!("已跳过 {existing} 个已有版本"),
                     (installed, existing) => {
                         format!("已安装 {installed} 个版本 · 跳过 {existing} 个")
                     }
-                });
+                };
+                (feedback, false)
             }
             Completion::Cancelled => {
                 self.dismiss();
-                self.note(if installed == 0 {
+                let feedback = if installed == 0 {
                     "已取消安装任务".into()
                 } else {
                     format!("已取消安装任务 · 已完成 {installed} 个版本")
-                });
+                };
+                (feedback, false)
             }
             Completion::Failed { message } => {
                 self.open(Modal::InstallError);
@@ -248,8 +256,13 @@ impl App {
                 } else {
                     format!("已完成 {installed} 个版本。\n{message}")
                 };
-                self.note(format!("安装任务失败 · {}", self.error));
+                (format!("安装任务失败 · {}", self.error), true)
             }
+        };
+        if project {
+            self.project_note(feedback, failed);
+        } else {
+            self.note(feedback);
         }
     }
 }

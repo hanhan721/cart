@@ -501,3 +501,299 @@ fn gui_launcher_requires_a_sibling_and_waits_for_the_worker_result() {
         b"gui fixture"
     );
 }
+
+#[test]
+fn project_worker_checks_the_confirmed_manifest_and_keeps_partial_results() {
+    use cart::gui_service::install::{Completion, Event, InstallTask, Outcome};
+    use cart::gui_service::project;
+    use std::path::PathBuf;
+
+    const DRIVER: &str = "CART_GUI_PROJECT_TEST_DRIVER";
+    const CONFIG: &str = "[tools]\njava = { version = '21.0.1' }\nnode = { version = '22.15.0' }\npython = { version = '3.13.0' }\nztool = { version = '2' }\n";
+    if std::env::var_os(DRIVER).is_some() {
+        let root = PathBuf::from(std::env::var_os("CART_INSTALL_ROOT").unwrap());
+        let directory = std::env::current_dir().unwrap().join("nested 项目");
+        let config = directory.join("cart.toml");
+        assert!(project::install_plan(&directory, &root, Some(("go", Some("1.25.0")))).is_err());
+        assert!(project::install_plan(&directory, &root, Some(("node", Some("22")))).is_err());
+        let added = format!("{CONFIG}go = {{ version = '1.25.0' }}\n");
+        let comment_only = format!("# harmless edit\n{CONFIG}");
+        for (edited, error) in [
+            (Some(CONFIG.replace("3.13.0", "3.13.1")), Some("要求已变化")),
+            (Some(CONFIG.replace("21.0.1", "21.0.2")), Some("要求已变化")),
+            (Some(added), Some("要求已变化")),
+            (Some("[invalid".to_owned()), Some("TOML")),
+            (None, Some("不是普通文件")),
+            (Some(comment_only), None),
+        ] {
+            let plan = project::install_plan(&directory, &root, None).unwrap();
+            assert_eq!(plan.file, config);
+            assert_eq!(
+                plan.entries
+                    .iter()
+                    .map(|entry| (entry.tool.as_str(), entry.version.as_deref()))
+                    .collect::<Vec<_>>(),
+                [
+                    ("node", Some("22.15.0")),
+                    ("python", Some("3.13.0")),
+                    ("ztool", Some("2"))
+                ],
+            );
+            assert_eq!(
+                plan.entries[0].package.as_ref().unwrap().version(),
+                "22.15.0"
+            );
+            assert!(plan.entries[1].issue.is_some());
+            assert!(plan.entries[2].issue.is_some());
+            if let Some(edited) = edited {
+                fs::write(&config, edited).unwrap();
+            } else {
+                fs::remove_file(&config).unwrap();
+                fs::create_dir(&config).unwrap();
+            }
+            let worker = InstallTask::start(root.clone(), plan.into_requests()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(15);
+            let mut started = Vec::new();
+            let mut installed = Vec::new();
+            let message = loop {
+                match worker.try_event() {
+                    Ok(Event::ItemStarted { item, .. }) => started.push(item.tool),
+                    Ok(Event::ItemFinished {
+                        item,
+                        outcome: Outcome::Installed,
+                    }) => installed.push(item.tool),
+                    Ok(Event::Finished {
+                        completion: Completion::Failed { message },
+                    }) => break message,
+                    Ok(Event::Finished { completion }) => {
+                        panic!("Unexpected outcome: {completion:?}")
+                    }
+                    Ok(_) => {}
+                    Err(mpsc::TryRecvError::Empty) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    other => panic!("The project worker did not finish: {other:?}"),
+                }
+            };
+            let home = root.join("node/22.15.0/node.exe");
+            if let Some(error) = error {
+                assert!(started.is_empty(), "{started:?}");
+                assert!(installed.is_empty());
+                assert!(message.contains(error), "{message}");
+                assert!(message.contains("重新确认"), "{message}");
+                assert!(!home.exists());
+                if config.is_dir() {
+                    fs::remove_dir(&config).unwrap();
+                }
+                fs::write(&config, CONFIG).unwrap();
+            } else {
+                assert_eq!(started, ["node", "python"]);
+                assert_eq!(installed, ["node"]);
+                assert!(message.contains("python@3.13.0"), "{message}");
+                assert!(message.contains("刷新"), "{message}");
+                assert!(home.is_file());
+                let remaining = project::install_plan(&directory, &root, None).unwrap();
+                assert_eq!(
+                    remaining
+                        .entries
+                        .iter()
+                        .map(|entry| entry.tool.as_str())
+                        .collect::<Vec<_>>(),
+                    ["python", "ztool"]
+                );
+            }
+        }
+        return;
+    }
+
+    let fixture = Fixture::new();
+    let nested = fixture.project.join("nested 项目");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(
+        fixture.project.join("cart.toml"),
+        "[tools]\ngo = { version = '1.25.0' }\n",
+    )
+    .unwrap();
+    fs::write(nested.join("cart.toml"), CONFIG).unwrap();
+    fixture.install("21.0.1");
+    let archive = fixture.project.join("offline-node.zip");
+    let probe = fs::read(support::probe()).unwrap();
+    let digest = write_zip(
+        &archive,
+        &[("node.exe", &probe), ("node.version", b"v22.15.0")],
+    );
+    let downloads = fixture.tools.join(".cart-downloads");
+    let releases = downloads.join("releases");
+    let verified = downloads.join("verified");
+    fs::create_dir_all(&releases).unwrap();
+    fs::create_dir_all(&verified).unwrap();
+    fs::copy(
+        &archive,
+        verified.join(format!("node-22.15.0-{digest}.zip")),
+    )
+    .unwrap();
+    write_release_cache(
+        &releases.join("node.bin"),
+        &json!({
+            "version": "22.15.0", "build": 0, "release": "v22.15.0",
+            "url": "https://nodejs.org/dist/v22.15.0/node-v22.15.0-win-x64.zip",
+            "filename": "node-v22.15.0-win-x64.zip", "sha256": digest, "size": fs::metadata(&archive).unwrap().len(),
+        }),
+    );
+    let driver = fixture.project.join("project-test-driver.exe");
+    fs::copy(std::env::current_exe().unwrap(), &driver).unwrap();
+    fs::copy(CART, fixture.project.join("cart.exe")).unwrap();
+    let output = fixture
+        .command(&driver)
+        .args([
+            "--exact",
+            "project_worker_checks_the_confirmed_manifest_and_keeps_partial_results",
+        ])
+        .env(DRIVER, "1")
+        .env("HTTPS_PROXY", "http://127.0.0.1:1")
+        .env("NO_PROXY", "")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
+fn project_worker_preserves_published_items_on_download_failure_or_cancel() {
+    let probe = fs::read(support::probe()).unwrap();
+    for expected in ["succeeded", "failed", "cancelled"] {
+        let fixture = Fixture::new();
+        let config = fixture.project.join("cart.toml");
+        fs::write(
+            &config,
+            "[tools]\nnode = { version = '22.15.0' }\npython = { version = '3.13.0' }\n",
+        )
+        .unwrap();
+        let releases = fixture.tools.join(".cart-downloads/releases");
+        let verified = fixture.tools.join(".cart-downloads/verified");
+        fs::create_dir_all(&releases).unwrap();
+        fs::create_dir_all(&verified).unwrap();
+        let make_entry = |tool: &str, version: &str, reported: &str, url: &str, cached: bool| {
+            let archive = fixture.project.join(format!("{tool}.zip"));
+            let digest = write_zip(
+                &archive,
+                &[
+                    (&format!("{tool}.exe"), &probe),
+                    (&format!("{tool}.version"), reported.as_bytes()),
+                ],
+            );
+            let asset = json!({
+                "version": version, "build": 0, "release": version, "url": url,
+                "sha256": digest, "size": fs::metadata(&archive).unwrap().len(),
+            });
+            write_release_cache(&releases.join(format!("{tool}.bin")), &asset);
+            if cached {
+                fs::rename(
+                    archive,
+                    verified.join(format!("{tool}-{version}-{digest}.zip")),
+                )
+                .unwrap();
+            }
+            json!({"tool": tool, "asset": asset})
+        };
+        let node = make_entry(
+            "node",
+            "22.15.0",
+            "v22.15.0",
+            "https://nodejs.org/dist/v22.15.0/node-v22.15.0-win-x64.zip",
+            true,
+        );
+        let python = make_entry(
+            "python",
+            "3.13.0",
+            "Python 3.13.0",
+            "https://www.python.org/ftp/python/3.13.0/python-3.13.0-embed-amd64.zip",
+            expected == "succeeded",
+        );
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        proxy.set_nonblocking(true).unwrap();
+        let address = format!("http://{}", proxy.local_addr().unwrap());
+        let mut command = fixture.command(CART);
+        command.env("HTTPS_PROXY", &address).env("NO_PROXY", "");
+        let mut worker = Worker::start_command(
+            &mut command,
+            json!([{
+                "source": "project",
+                "file": config.as_os_str().encode_wide().collect::<Vec<_>>(),
+                "requirements": {"node": "22.15.0", "python": "3.13.0"},
+                "only": null, "entries": [node, python],
+            }]),
+        );
+        let first = worker.read_until("item_finished");
+        assert_eq!(
+            first.last().unwrap()["item"],
+            json!(["node", "22.15.0"]),
+            "{first:?}"
+        );
+        assert_eq!(first.last().unwrap()["outcome"], "installed", "{first:?}");
+        let node = fixture.tools.join("node/22.15.0/node.exe");
+        assert!(node.is_file());
+
+        if expected != "succeeded" {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let socket = loop {
+                match proxy.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("missing Python proxy CONNECT: {error}"),
+                }
+            };
+            socket.set_nonblocking(false).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut headers = BufReader::new(socket);
+            let mut line = String::new();
+            headers.read_line(&mut line).unwrap();
+            assert!(line.starts_with("CONNECT www.python.org:443 "), "{line:?}");
+            while line != "\r\n" {
+                line.clear();
+                assert_ne!(headers.read_line(&mut line).unwrap(), 0);
+            }
+            if expected == "cancelled" {
+                worker.send(json!({"command": "cancel"}));
+                // Let the stdin reader receive cancellation while the download is blocked.
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            write!(
+                headers.get_mut(),
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"
+            )
+            .unwrap();
+        }
+        let events = worker.finish(expected);
+        let python = fixture.tools.join("python/3.13.0/python.exe");
+        match expected {
+            "succeeded" => assert!(python.is_file(), "{events:?}"),
+            "failed" => {
+                assert!(
+                    events.last().unwrap()["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("HTTP 403")
+                );
+                assert!(!python.exists());
+            }
+            _ => assert!(!python.exists()),
+        }
+        assert!(
+            matches!(proxy.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+        );
+        let output = fixture.command(node).arg("--version").output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "v22.15.0");
+    }
+}

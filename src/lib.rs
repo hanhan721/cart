@@ -144,10 +144,18 @@ fn read_project(path: &Path) -> Result<Project> {
 }
 
 fn project_selection(directory: &Path, only: Option<&str>) -> Result<ProjectSelection> {
+    project_selection_with(directory, only, read_project)
+}
+
+fn project_selection_with(
+    directory: &Path,
+    only: Option<&str>,
+    mut read: impl FnMut(&Path) -> Result<Project>,
+) -> Result<ProjectSelection> {
     let mut selection = ProjectSelection::new();
     for directory in directory.ancestors() {
         let path = directory.join("cart.toml");
-        let versions = match read_project(&path) {
+        let versions = match read(&path) {
             Ok(versions) => versions,
             Err(error)
                 if error
@@ -353,6 +361,10 @@ fn use_tool(request: &str, global: bool) -> Result<(String, Inventory)> {
 }
 
 fn remove_project_tool(path: &Path, tool: &str) -> Result<bool> {
+    remove_project_tool_with(path, tool, false)
+}
+
+fn remove_project_tool_with(path: &Path, tool: &str, validate: bool) -> Result<bool> {
     let _lock = project_lock::acquire(path)?;
     let contents = match fs::read_to_string(path) {
         Ok(contents) => contents,
@@ -360,6 +372,9 @@ fn remove_project_tool(path: &Path, tool: &str) -> Result<bool> {
         Err(error) => return Err(read_error(path, error).into()),
     };
     let mut doc = parse_project(path, &contents)?;
+    if validate {
+        project_versions(&doc)?;
+    }
     let key = {
         let Some(tools) = doc.get("tools").and_then(Item::as_table_like) else {
             return Ok(false);
