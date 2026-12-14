@@ -820,7 +820,10 @@ impl Window {
         let button = self.buttons.iter().any(|b| b.h == msg.hwnd);
         let mut routed = *msg;
         if button {
-            if matches!(msg.message, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP) {
+            if matches!(
+                msg.message,
+                WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK
+            ) {
                 let (x, y) = coord(msg.lParam);
                 let mut p = POINT { x, y };
                 MapWindowPoints(msg.hwnd, self.h, &mut p, 1);
@@ -932,7 +935,18 @@ impl Window {
                 }
                 SetCursor(LoadCursorW(
                     null_mut(),
-                    if hit.is_some() || over_track {
+                    if matches!(
+                        hit,
+                        Some(
+                            Action::Search
+                                | Action::Address
+                                | Action::Version
+                                | Action::Hash
+                                | Action::Rules
+                        )
+                    ) {
+                        IDC_IBEAM
+                    } else if hit.is_some() || over_track {
                         IDC_HAND
                     } else {
                         IDC_ARROW
@@ -950,7 +964,7 @@ impl Window {
                 self.a.hover = None;
                 self.arm();
             }
-            WM_LBUTTONDOWN if ours => {
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if ours => {
                 self.scrollbar_grab = None;
                 let (x, y) = self.client_point(msg.lParam);
                 if let Some(bar) = self
