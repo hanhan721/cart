@@ -15,7 +15,7 @@ ShowLanguageDialog=yes
 LanguageDetectionMethod=none
 UsePreviousLanguage=no
 OutputBaseFilename=cart-{#CartVersion}-windows-x64-setup
-UninstallDisplayIcon={app}\cart.exe
+UninstallDisplayIcon={app}\cart-gui.exe
 
 [Languages]
 Name: chinesesimplified; MessagesFile: "ChineseSimplified.isl"
@@ -46,8 +46,8 @@ chinesesimplified.PowerShellDescription=配置 PowerShell 中的工具版本切�
 english.PowerShellDescription=Configure tool version switching in PowerShell.
 chinesesimplified.EnablePowerShell=在 PowerShell 7 中自动切换工具版本
 english.EnablePowerShell=Switch tool versions automatically in PowerShell 7
-chinesesimplified.EnableDaemon=启用后台加速（首次激活 Cart 时启动）
-english.EnableDaemon=Use a background cache (starts when Cart first activates)
+chinesesimplified.EnableDaemon=启用后台加速（打开 Cart 或激活终端时按需启动）
+english.EnableDaemon=Use a background cache (starts on demand from Cart or PowerShell)
 chinesesimplified.PowerShellDetecting=正在检测 PowerShell…
 english.PowerShellDetecting=Checking PowerShell…
 chinesesimplified.PowerShellDetected=检测到 PowerShell %1。
@@ -96,8 +96,8 @@ chinesesimplified.UnsupportedToolDirectory=CART_INSTALL_ROOT 使用了不受支�
 english.UnsupportedToolDirectory=CART_INSTALL_ROOT has an unsupported registry type.
 chinesesimplified.CannotSetToolDirectory=无法为当前用户设置 CART_INSTALL_ROOT。
 english.CannotSetToolDirectory=Cannot set CART_INSTALL_ROOT for the current user.
-chinesesimplified.FinishNote=工具目录：%1%n重新打开终端，运行 cart list 查看可用版本。
-english.FinishNote=Tool directory: %1%nReopen your terminal and run cart list to see available versions.
+chinesesimplified.FinishNote=工具目录：%1%n从开始菜单打开 Cart，或重新打开终端后运行 cart list。
+english.FinishNote=Tool directory: %1%nOpen Cart from the Start menu, or reopen your terminal and run cart list.
 chinesesimplified.FinishPowerShellMissing=安装或升级 PowerShell 后，重新运行安装程序以启用自动切换。
 english.FinishPowerShellMissing=After installing or upgrading PowerShell, run Setup again to enable automatic switching.
 chinesesimplified.FinishPowerShellShortcut=从开始菜单打开 Cart PowerShell，即可使用自动切换。
@@ -130,6 +130,10 @@ chinesesimplified.DaemonStopTimeout=等待此安装的 Cart 后台进程退出�
 english.DaemonStopTimeout=Timed out waiting for this installation's Cart background process. Close it, then try again.
 chinesesimplified.CartExecutableInUse=Cart 正在运行，无法更新以下文件：%n%1%n%n请在任务管理器中手动结束占用该文件的 cart.exe 进程。若进程由 Codex 或 OpenCode 启动，也可以先关闭对应的 MCP 服务或客户端。
 english.CartExecutableInUse=Cart is running and Setup cannot update this file:%n%1%n%nManually end the cart.exe process using this file in Task Manager. If Codex or OpenCode launched it, you can also close the corresponding MCP server or client.
+chinesesimplified.CartGuiInUse=Cart 桌面程序正在运行，无法更新或卸载以下文件：%n%1%n%n请在 Cart 中完成或取消正在进行的安装任务，然后关闭窗口并重试。
+english.CartGuiInUse=The Cart desktop application is running. Setup cannot update or uninstall this file:%n%1%n%nFinish or cancel any active installation in Cart, close its window, and try again.
+chinesesimplified.CartGuiConflict=已有其他文件占用桌面程序路径：%n%1%n%n请移走该文件，再重试安装。
+english.CartGuiConflict=An existing file is using the Cart desktop application path:%n%1%n%nMove that file before retrying Setup.
 chinesesimplified.RetryInstallation=处理完成后，点击“重试”继续安装。
 english.RetryInstallation=When ready, click Retry to continue.
 chinesesimplified.PowerShellProbeLog=PowerShell 检测结果：%1 %2 %3
@@ -143,6 +147,7 @@ english.TempLogRecordFailed=Could not record the temporary setup log for uninsta
 Source: "{#SetupHelper}"; Flags: dontcopy
 Source: "{#CartExe}"; DestName: "cart-daemon-stop.exe"; Flags: dontcopy
 Source: "{#CartExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#CartGuiExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#CartExe}"; DestDir: "{app}"; DestName: "java.exe"; Flags: ignoreversion
 Source: "{#CartExe}"; DestDir: "{app}"; DestName: "go.exe"; Flags: ignoreversion
 Source: "{#CartExe}"; DestDir: "{app}"; DestName: "python.exe"; Flags: ignoreversion
@@ -151,6 +156,7 @@ Source: "{#SetupHelper}"; DestDir: "{app}\setup"; Flags: ignoreversion
 Source: "cart-cmd-notice.cmd"; DestDir: "{app}\setup"; Flags: ignoreversion
 
 [Icons]
+Name: "{userprograms}\cart\Cart"; Filename: "{app}\cart-gui.exe"; WorkingDir: "{%USERPROFILE}"
 Name: "{userprograms}\cart\Cart PowerShell"; Filename: "{code:PowerShellExecutable}"; Parameters: "-NoLogo -NoProfile -NoExit -Command ""{code:ActivationCode}"""; WorkingDir: "{%USERPROFILE}"; Check: WantShortcut
 
 [Registry]
@@ -534,7 +540,7 @@ end;
 
 function WantShortcut: Boolean;
 begin
-  Result := HasPowerShell and (ProbeLanguage = 'FullLanguage') and EnableProfile.Checked;
+  Result := HasPowerShell and (ProbeLanguage = 'FullLanguage');
 end;
 
 function EditProfile(const Action, Path, Code, PreviousCode: String): Boolean;
@@ -630,8 +636,9 @@ var
   Code, CorePath: String;
 begin
   CorePath := '';
-  if WantShortcut then begin
+  if WantShortcut then
     SaveNumber('ShortcutOwned', 1);
+  if WantShortcut and EnableProfile.Checked then begin
     CorePath := ProbeProfile;
     if CanEditProfile(ProbeLanguage, ProbePolicy) then begin
       if CompareText(StateText('LegacyProfilePath'), CorePath) = 0 then
@@ -643,10 +650,10 @@ begin
     end;
   end else begin
     RemoveProfile('Profile');
-    if StateNumber('ShortcutOwned') = 1 then begin
-      DeleteFile(ExpandConstant('{userprograms}\cart\Cart PowerShell.lnk'));
-      RegDeleteValue(HKCU, StateKey, 'ShortcutOwned');
-    end;
+  end;
+  if not WantShortcut and (StateNumber('ShortcutOwned') = 1) then begin
+    DeleteFile(ExpandConstant('{userprograms}\cart\Cart PowerShell.lnk'));
+    RegDeleteValue(HKCU, StateKey, 'ShortcutOwned');
   end;
   ConfigureLegacyProfile(LegacyPowerShellSection, 'LegacyProfile', CorePath);
   ConfigureLegacyProfile(DesktopPowerShellSection, 'DesktopProfile', CorePath);
@@ -729,7 +736,7 @@ var
 begin
   Exe := ExpandConstant('{app}\cart.exe');
   Loader := ExpandConstant('{app}\setup\cart-daemon-init.ps1');
-  if WantShortcut and EnableDaemon.Checked then begin
+  if EnableDaemon.Checked then begin
     if not ExecAndCaptureOutput(ExpandConstant('{app}\setup\cart-setup-helper.exe'),
       'daemon-loader "' + Exe + '" "' + Loader + '"', '', SW_HIDE, ewWaitUntilTerminated, Status, Output) or
       (Status <> 0) then begin
@@ -829,18 +836,13 @@ begin
     MsgBox(OfficialPowerShell, mbInformation, MB_OK);
 end;
 
-procedure UpdateDaemonOption(Sender: TObject);
-begin
-  EnableDaemon.Enabled := EnableProfile.Enabled and EnableProfile.Checked;
-end;
-
 procedure ShowPowerShellOptions(Page: TWizardPage);
 var
   CopyButton, HelpButton: TNewButton;
   Command: String;
 begin
   EnableProfile.Visible := HasPowerShell;
-  EnableDaemon.Visible := HasPowerShell;
+  EnableDaemon.Visible := True;
   if HasPowerShell then begin
     PowerShellStatus.Caption := FmtMessage(CustomMessage('PowerShellDetected'), [ProbeVersion]);
     if ProbeLanguage <> 'FullLanguage' then begin
@@ -848,7 +850,7 @@ begin
       EnableProfile.Enabled := False;
     end else if (ProbePolicy = 'Restricted') or (ProbePolicy = 'AllSigned') then
       PowerShellStatus.Caption := PowerShellStatus.Caption + ' ' + CustomMessage('PowerShellPolicy');
-    UpdateDaemonOption(nil);
+    EnableDaemon.SetBounds(0, ScaleY(84), PowerShellPage.SurfaceWidth, ScaleY(22));
     exit;
   end;
 
@@ -975,14 +977,13 @@ begin
   EnableDaemon := TNewCheckBox.Create(PowerShellPage);
   EnableDaemon.Parent := PowerShellPage.Surface;
   EnableDaemon.Caption := CustomMessage('EnableDaemon');
-  EnableDaemon.SetBounds(ScaleX(18), ScaleY(84), PowerShellPage.SurfaceWidth - ScaleX(18), ScaleY(22));
+  EnableDaemon.SetBounds(0, ScaleY(116), PowerShellPage.SurfaceWidth, ScaleY(22));
   EnableDaemon.Checked := not RegValueExists(HKCU, StateKey, 'DaemonRequested') or (StateNumber('DaemonRequested') <> 0);
   EnableDaemon.Visible := False;
   case ExpandConstant('{param:CARTDAEMON|}') of
     '0': EnableDaemon.Checked := False;
     '1': EnableDaemon.Checked := True;
   end;
-  EnableProfile.OnClick := @UpdateDaemonOption;
 end;
 
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
@@ -1074,6 +1075,26 @@ begin
   end;
 end;
 
+function GuiInstallProblem(const Directory: String): String;
+var
+  Filename, Hash: String;
+begin
+  Result := '';
+  Filename := AddBackslash(Directory) + 'cart-gui.exe';
+  if CartExecutableInUse(Filename) then
+    Result := FmtMessage(CustomMessage('CartGuiInUse'), [Filename])
+  else if FileExists(Filename) or DirExists(Filename) then begin
+    Hash := StateText('GuiHash');
+    try
+      if (Hash <> '') and (CompareText(Hash, GetSHA256OfFile(Filename)) = 0) then
+        exit;
+    except
+      Log('Could not verify ownership of ' + Filename);
+    end;
+    Result := FmtMessage(CustomMessage('CartGuiConflict'), [Filename]);
+  end;
+end;
+
 function CheckInstallation: String;
 var
   Directory, TestFile, CartExe: String;
@@ -1087,6 +1108,8 @@ begin
     Result := FmtMessage(CustomMessage('ReinstallProgramDirectory'), [PreviousApp]);
   if Result = '' then
     Result := BuiltInShimConflict(Directory);
+  if Result = '' then
+    Result := GuiInstallProblem(Directory);
   if Result <> '' then
     exit;
   if not IsAbsoluteDirectory(DataRoot) then
@@ -1141,7 +1164,9 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   if WizardSilent then
-    Result := CheckInstallation;
+    Result := CheckInstallation
+  else
+    Result := GuiInstallProblem(WizardDirValue);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -1156,6 +1181,7 @@ begin
   SetDataRoot(DataRoot);
   AddUserPath(ExpandConstant('{app}'));
   SaveText('AppDir', ExpandConstant('{app}'));
+  SaveText('GuiHash', GetSHA256OfFile(ExpandConstant('{app}\cart-gui.exe')));
   for Index := 0 to 3 do begin
     Tool := BuiltInShim(Index);
     SaveText(Tool + 'ShimHash', GetSHA256OfFile(ExpandConstant('{app}') + '\' + Tool + '.exe'));
@@ -1173,7 +1199,7 @@ begin
   FinishNote := FmtMessage(CustomMessage('FinishNote'), [DataRoot]);
   if not HasPowerShell then
     FinishNote := FinishNote + #13#10#13#10 + CustomMessage('FinishPowerShellMissing')
-  else if WantShortcut and not ProfileEnabled then
+  else if WantShortcut and EnableProfile.Checked and not ProfileEnabled then
     FinishNote := FinishNote + #13#10#13#10 + CustomMessage('FinishPowerShellShortcut');
   if WizardSilent then
     Log('Skipping Windows Defender exclusion in silent setup.')
@@ -1211,6 +1237,13 @@ var
   Files: TArrayOfString;
   ButtonWidth: Integer;
 begin
+  if CartExecutableInUse(ExpandConstant('{app}\cart-gui.exe')) then begin
+    Log(FmtMessage(CustomMessage('CartGuiInUse'), [ExpandConstant('{app}\cart-gui.exe')]));
+    SuppressibleMsgBox(FmtMessage(CustomMessage('CartGuiInUse'), [ExpandConstant('{app}\cart-gui.exe')]),
+      mbError, MB_OK, IDOK);
+    Result := False;
+    exit;
+  end;
   CleanPath := StateText('PathEntry') <> '';
   CleanRoot := StateText('OwnedRoot') <> '';
   CleanLogs := RegGetValueNames(HKCU, TemporaryLogsKey, Files) and (GetArrayLength(Files) > 0);

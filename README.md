@@ -1,16 +1,18 @@
 # cart
 
-cart 在 Windows 的 PowerShell 7.2+ 会话内，按当前项目的配置切换本机工具版本。内置 Java、Node.js、Go 和 Python 规则，也支持在本机添加其他工具。
+Cart 在 Windows x64 上管理 Java、Node.js、Go、Python 和自定义工具版本。可以使用桌面应用或命令行，也可以在 PowerShell 7.2+ 中按项目自动切换版本。
 
 ## 安装
 
 运行 `cart-<版本>-windows-x64-setup.exe`，选择程序目录和工具目录。两者默认分别为 `%LOCALAPPDATA%\Programs\cart` 和 `%LOCALAPPDATA%\cart\data`。安装器会将程序目录加入当前用户的 `Path`，并把工具目录设为 `CART_INSTALL_ROOT`。请重新打开终端或 IDE，使它获得新的用户环境。
 
+从开始菜单打开 **Cart**，或直接运行程序目录中的 `cart-gui.exe`。`cart.exe` 和桌面应用共用 `CART_INSTALL_ROOT`、`tools.toml` 和项目中的 `cart.toml`。可以在「项目」选择目录，或从命令行传入 `cart-gui.exe --project <目录>`。从 CLI 旧版升级会沿用已选的程序和工具目录。如果升级或卸载时 Cart 桌面应用仍在运行，请先完成或取消安装任务、关闭窗口，再重试。
+
 首次交互安装默认选中「将工具目录加入 Windows Defender 排除项」。这可以加快该目录中工具的首次启动和文件访问，应用时需要管理员授权。静默安装跳过此操作。
 
-安装器默认勾选 PowerShell 7 自动切换和后台加速。首次在 PowerShell 中激活 Cart 时启动后台，此后同一 Windows 用户和登录会话中的终端共享缓存。可在安装时取消勾选后台加速，继续使用每个终端自己的缓存。重装会保留选择，静默安装可用 `/CARTDAEMON=0` 或 `/CARTDAEMON=1` 覆盖。
+安装器默认勾选 PowerShell 7 自动切换和后台加速。打开桌面应用或首次在 PowerShell 中激活 Cart 时按需启动后台，同一 Windows 用户和登录会话共享缓存。两个设置可在桌面应用和安装器中独立调整。关闭加速后，桌面应用的日常查询回退到与 CLI 相同的本地逻辑，安装继续使用同目录的临时 `cart.exe`。更改终端设置后重新打开 PowerShell。重装会保留选择，静默安装可用 `/CARTDAEMON=0` 或 `/CARTDAEMON=1` 覆盖。
 
-遇到脚本策略限制时，可以从开始菜单打开 **Cart PowerShell**。缺少 PowerShell 7.2+ 时，向导提供可复制的 WinGet 命令和[微软官方安装页](https://learn.microsoft.com/powershell/scripting/install/install-powershell-on-windows)。更新后重新运行同一个 Setup 即可配置自动切换。
+脚本策略阻止加载 profile 时，若 PowerShell 支持完整语言模式，可以从开始菜单打开 **Cart PowerShell** 手动激活。缺少 PowerShell 7.2+ 时，向导提供可复制的 WinGet 命令和[微软官方安装页](https://learn.microsoft.com/powershell/scripting/install/install-powershell-on-windows)。桌面应用只能管理与当前安装匹配、可确认归属的 Cart 配置块。若脚本已手动修改、归属记录不完整，或 profile 受到策略保护，设置会说明原因。
 
 安装器会在 Cart 程序目录安装 `java.exe`、`go.exe`、`python.exe` 和 `node.exe` 启动器（shim）。重新打开 CMD 或 PowerShell 后，如果 `PATH` 优先找到 Cart 的启动器，直接输入工具命令就会使用当前项目选定的版本，无需加载 PowerShell 配置。可以用 `where.exe go` 等命令查看候选路径。重装沿用已选目录。
 
@@ -18,9 +20,11 @@ cart 在 Windows 的 PowerShell 7.2+ 会话内，按当前项目的配置切换�
 
 在安装向导中选择简体中文后，Cart 命令、工具启动器和 PowerShell 集成会使用中文提示。选择 English 后使用英文。安装器会在覆盖文件前自动停止当前登录会话中属于该安装的旧后台，包括早期版本手动启动的后台。
 
-从 Windows 的「已安装的应用」或程序目录中的 `unins000.exe` 启动卸载。卸载时可以分别选择移除安装器添加的用户 `PATH` 项、恢复安装前的 `CART_INSTALL_ROOT`，以及删除安装时用 `/LOG` 生成并记录的临时日志。可用选项默认勾选，静默卸载采用相同默认值。用 `/LOG=路径` 保存的诊断日志、JDK 和项目配置会保留。cart 守护进程的缓存存放在内存中。
+从 Windows 的「已安装的应用」或程序目录中的 `unins000.exe` 启动卸载。卸载移除桌面应用、CLI 和安装器创建的快捷方式。卸载时可以分别选择移除安装器添加的用户 `PATH` 项、恢复安装前的 `CART_INSTALL_ROOT`，以及删除安装时用 `/LOG` 生成并记录的临时日志。可用选项默认勾选，静默卸载采用相同默认值。工具文件、下载缓存、`tools.toml`、项目配置和用 `/LOG=路径` 保存的日志会保留。
 
 ## 使用
+
+桌面应用的「官方版本」默认只读工具目录中的共享磁盘缓存，切换工具、打开列表和搜索均可离线使用。需要查询最新发布列表时，点「刷新官方版本」或运行 `cart list <工具> --remote`。已有经过校验的 ZIP 时，可从缓存离线安装，也可从本机导入 ZIP。设置页可以编辑并验证 `tools.toml`、同步当前安装中的自定义启动器，以及使用 `cart doctor` 诊断「项目」页所选目录及其继承版本。
 
 在 Windows x64 上，Cart 可以安装 Eclipse Temurin JDK、Go 官方工具链、Node.js 官方发行版和 Python.org 的标准 CPython。安装时会先显示官方 ZIP 下载链接和 SHA-256，下载后校验再解压。
 
@@ -172,9 +176,17 @@ $env:CART_INSTALL_ROOT = 'D:\tools\cart'
 
 安装 [Rustup](https://rustup.rs/) 并确保 `cargo` 和 `rustc` 在 `PATH` 中。Rustup 会根据仓库根目录的 `rust-toolchain.toml` 选择 Rust 1.100.0 的 Windows x64 GNU 工具链。
 
-安装 Inno Setup 6.5 或更新版本后，在仓库根目录用 `pwsh -NoProfile -File installer/build.ps1` 构建安装包。可用 `-Iscc <路径>` 指定编译器。产物位于 `target/installer/`。
+安装 Inno Setup 6.5 或更新版本后，在仓库根目录用 `pwsh -NoProfile -File installer/build.ps1` 构建安装包。可用 `-Iscc <路径>` 指定编译器。正式构建的两份程序位于 `target/installer-build/x86_64-pc-windows-gnu/release/`，安装包位于 `target/installer/`。[原型截图](docs/design/cart-gui-review/README.md)保留供历史评审参考。
 
-在隔离的 Windows 用户中运行 `pwsh -NoProfile -File tests/installer.ps1 -Setup target/installer/cart-0.1.0-windows-x64-setup.exe -Work target/installer-smoke -JdkFixtures target/cart-fixtures -TempRoot "$env:LOCALAPPDATA\Temp"`，验证普通权限下使用标准临时目录的安装、重装、卸载和终端激活。`-Work` 指定尚未创建的测试目录。
+在一次性标准 Windows 用户中执行以下安装验收。`-ExpectedUserSid` 填写该隔离账户预先记录的 SID，`-Work` 必须尚未创建。提供 `-PreviousSetup` 可覆盖 CLI-only 旧包升级。脚本会安装、重装和卸载，也会写入该账户的测试 profile 和注册表。
+
+```powershell
+pwsh -NoProfile -File tests/installer.ps1 `
+  -Setup target/installer/cart-0.1.0-windows-x64-setup.exe `
+  -PreviousSetup <CLI-only-旧安装包> `
+  -Work target/installer-smoke -JdkFixtures target/cart-fixtures `
+  -ExpectedUserSid <隔离账户的SID> -TempRoot "$env:LOCALAPPDATA\Temp"
+```
 
 直接用 Cargo 构建和测试时，先在当前终端指定 Windows GNU 工具链自带的链接器。
 

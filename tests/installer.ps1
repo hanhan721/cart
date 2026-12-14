@@ -6,10 +6,25 @@ param(
     [string]$PreviousSetup,
     [string]$OldPowerShell,
     [string]$ProbeShell,
-    [string]$TempRoot
+    [string]$TempRoot,
+    [Parameter(Mandatory)][string]$ExpectedUserSid
 )
 
 $ErrorActionPreference = 'Stop'
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+if ($identity.User.Value -ne $ExpectedUserSid -or
+    $identity.User.Value -match '-500$' -or
+    ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Use the SID of a disposable, non-admin Windows account for this test.'
+}
+$profileRecord = Get-ItemPropertyValue -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$ExpectedUserSid" -Name ProfileImagePath
+$profileRoot = [Environment]::ExpandEnvironmentVariables($profileRecord).TrimEnd('\') + '\'
+$programs = [Environment]::GetFolderPath('Programs')
+foreach ($path in @($env:USERPROFILE, $env:LOCALAPPDATA, $programs, $PROFILE.CurrentUserAllHosts)) {
+    if (!$path -or !(($path.TrimEnd('\') + '\').StartsWith($profileRoot, [StringComparison]::OrdinalIgnoreCase))) {
+        throw 'The isolated account must have a loaded Windows profile and matching environment and Start menu paths.'
+    }
+}
 $Setup = (Resolve-Path -LiteralPath $Setup).Path
 $JdkFixtures = (Resolve-Path -LiteralPath $JdkFixtures).Path
 if ($PreviousSetup) { $PreviousSetup = (Resolve-Path -LiteralPath $PreviousSetup).Path }
@@ -19,17 +34,22 @@ $tempPrefix = if ($TempRoot) {
     $env:TMP = $temp
     [regex]::Escape((Join-Path $temp 'is-'))
 }
-$work = (New-Item -ItemType Directory -Path $Work).FullName
 $state = 'HKCU:\Software\cart-cli\Setup'
 $userEnv = 'HKCU:\Environment'
 $cmdSettings = 'HKCU:\Software\Microsoft\Command Processor'
 $shell = Join-Path $PSHOME 'pwsh.exe'
 $desktopPowerShell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
 $desktopProfile = & $desktopPowerShell -NoProfile -NonInteractive -Command '$PROFILE.CurrentUserAllHosts'
+if ($LASTEXITCODE -or !$desktopProfile -or !$desktopProfile.StartsWith($profileRoot, [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Windows PowerShell must use the disposable Windows profile.'
+}
+$work = (New-Item -ItemType Directory -Path $Work).FullName
 $profileFile = if ($ProbeShell) { Join-Path $work 'probe-profile.ps1' } else { $PROFILE.CurrentUserAllHosts }
-$shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'cart/Cart PowerShell.lnk'
+$shortcut = Join-Path $programs 'cart/Cart PowerShell.lnk'
+$guiShortcut = Join-Path $programs 'cart/Cart.lnk'
 if ((Test-Path $state) -or (Test-Path -LiteralPath $profileFile) -or (Test-Path -LiteralPath $desktopProfile) -or
-    (Test-Path -LiteralPath $shortcut) -or ('AutoRun' -in (Get-Item -LiteralPath $cmdSettings -ErrorAction Ignore).Property)) {
+    (Test-Path -LiteralPath $shortcut) -or (Test-Path -LiteralPath $guiShortcut) -or
+    ('AutoRun' -in (Get-Item -LiteralPath $cmdSettings -ErrorAction Ignore).Property)) {
     throw 'Run this test from an isolated Windows user account with no cart installation, PowerShell profile, or CMD AutoRun.'
 }
 
@@ -65,7 +85,7 @@ function Assert-UserSetting($Name, $Value, $Kind) {
     }
 }
 
-function Invoke-Installer([string]$Name, [string]$Installer = $Setup, [switch]$TemporaryLog, [switch]$ShimConflict, [string]$DaemonOption, [string]$Language = 'english', [string]$StartupNotice) {
+function Invoke-Installer([string]$Name, [string]$Installer = $Setup, [switch]$TemporaryLog, [switch]$ShimConflict, [string]$DaemonOption, [string]$Language = 'english', [string]$StartupNotice, [string]$ExpectedFailure) {
     $log = Join-Path $work "$Name.log"
     $logging = "/LOG=`"$log`""
     if ($TemporaryLog) {
@@ -80,6 +100,12 @@ function Invoke-Installer([string]$Name, [string]$Installer = $Setup, [switch]$T
     if ($ShimConflict) {
         if ($result.ExitCode -eq 0 -or (Get-Content -Raw -LiteralPath $log) -notmatch 'already exists and is not (the Java|a) launcher|已存在，且不是此安装管理的( Java )?启动器') {
             throw "Setup did not report the shim conflict. See $log"
+        }
+        return
+    }
+    if ($ExpectedFailure) {
+        if ($result.ExitCode -eq 0 -or (Get-Content -Raw -LiteralPath $log) -notmatch $ExpectedFailure) {
+            throw "Setup did not report the expected failure. See $log"
         }
         return
     }
@@ -107,6 +133,7 @@ function Invoke-Uninstall([string]$Name) {
         "/LOG=`"$log`"" -WindowStyle Hidden -Wait -PassThru
     if ($result.ExitCode -ne 0) { throw "Uninstall failed with exit code $($result.ExitCode). See $log" }
     if (Test-Path -LiteralPath (Join-Path $app 'cart.exe')) { throw 'Uninstall left cart.exe installed.' }
+    if (Test-Path -LiteralPath $gui) { throw 'Uninstall left cart-gui.exe installed.' }
     foreach ($launcher in $builtInShims + @($customShim)) {
         if (Test-Path -LiteralPath $launcher) { throw "Uninstall left the launcher installed: $launcher" }
     }
@@ -121,7 +148,10 @@ function Invoke-Uninstall([string]$Name) {
         throw 'Uninstall did not preserve the original profile bytes.'
     }
     if (Test-Path -LiteralPath $shortcut) { throw 'Uninstall did not remove the cart shortcut.' }
+    if (Test-Path -LiteralPath $guiShortcut) { throw 'Uninstall did not remove the Cart desktop shortcut.' }
     if (!(Test-Path -LiteralPath (Join-Path $data 'java/keep.txt'))) { throw 'Uninstall removed tool data.' }
+    if ((Get-Content -Raw -LiteralPath (Join-Path $data 'tools.toml')) -notmatch 'tools.probe' -or
+        !(Test-Path -LiteralPath (Join-Path $project 'cart.toml'))) { throw 'Uninstall removed Cart rules or project config.' }
 }
 
 function Assert-CmdAutoRun([bool]$Notice) {
@@ -163,6 +193,7 @@ function Assert-InstalledActivation([bool]$Background, [switch]$Chinese) {
 
 $env:PSExecutionPolicyPreference = 'RemoteSigned'
 $cart = Join-Path $app 'cart.exe'
+$gui = Join-Path $app 'cart-gui.exe'
 $builtInShims = @('java.exe', 'node.exe', 'go.exe', 'python.exe') | ForEach-Object { Join-Path $app $_ }
 $shim = Join-Path $app 'java.exe'
 $customShim = Join-Path $app 'cart-probe-command.exe'
@@ -181,6 +212,7 @@ Remove-Item -LiteralPath $externalNode
 
 if ($PreviousSetup) {
     Invoke-Installer previous-install -Installer $PreviousSetup | Out-Null
+    if (Test-Path -LiteralPath $gui) { throw 'PreviousSetup must be a CLI-only installer.' }
     $env:CART_TEST_PREVIOUS_EXE = $cart
     & $shell -NoLogo -NoProfile -NonInteractive -Command 'Invoke-Expression (& $env:CART_TEST_PREVIOUS_EXE init pwsh --daemon | Out-String); if ($null -eq $global:CartJavaSession.Installed) { exit 27 }'
     if ($LASTEXITCODE -ne 0 -or @(Get-InstalledDaemon).Count -ne 1) { throw 'Could not start a background process from the previous Cart installation.' }
@@ -190,6 +222,10 @@ if ($PreviousSetup) {
     $log = Invoke-Installer first-install -Language chinesesimplified
 }
 if ($log.Content -notmatch 'Skipping Windows Defender exclusion in silent setup\.') { throw 'Silent setup did not skip the Windows Defender exclusion.' }
+$link = (New-Object -ComObject WScript.Shell).CreateShortcut($guiShortcut)
+if (!(Test-Path -LiteralPath $gui) -or !(Test-Path -LiteralPath $guiShortcut) -or $link.TargetPath -ne $gui) {
+    throw 'The Cart desktop shortcut does not point to the installed GUI.'
+}
 if ($log.Content -notmatch 'PowerShell 检测结果：7\.[0-9.]+ FullLanguage RemoteSigned') { throw 'Supported PowerShell was not reported in Chinese.' }
 if ((Get-Content -Raw -LiteralPath $languageFile) -cne 'zh-CN') { throw 'Setup did not save the Chinese language choice.' }
 foreach ($launcher in $builtInShims) {
@@ -213,6 +249,37 @@ $firstDaemon = @(Get-InstalledDaemon)
 if ($firstDaemon.Count -ne 1) { throw 'The first shell did not leave exactly one background process.' }
 Assert-InstalledActivation $true -Chinese
 if ((Get-InstalledDaemon).Id -ne $firstDaemon[0].Id) { throw 'The next shell did not reuse the same Cart daemon.' }
+$runningGui = Start-Process -FilePath $guiShortcut -PassThru
+if (!$runningGui) { throw 'The shortcut did not start a test-owned Cart process.' }
+try {
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    do {
+        Start-Sleep -Milliseconds 100
+        $runningGui.Refresh()
+    } until ($runningGui.HasExited -or $runningGui.MainWindowHandle -or [DateTime]::UtcNow -ge $deadline)
+    if (!$runningGui.MainWindowHandle -or $runningGui.Path -ne $gui) { throw 'The shortcut did not open the installed GUI.' }
+    $hash = (Get-FileHash -LiteralPath $gui).Hash
+    Invoke-Installer gui-in-use -ExpectedFailure 'Cart desktop application is running'
+    if ($runningGui.HasExited -or (Get-InstalledDaemon).Id -ne $firstDaemon[0].Id -or
+        (Get-FileHash -LiteralPath $gui).Hash -ne $hash) {
+        throw 'Setup closed the running GUI or background, or replaced the GUI image.'
+    }
+    $uninstallLog = Join-Path $work 'uninstall-gui-in-use.log'
+    $uninstaller = Get-ChildItem -LiteralPath $app -Filter 'unins*.exe' -File | Select-Object -First 1
+    $refused = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', `
+        "/LOG=`"$uninstallLog`"" -WindowStyle Hidden -Wait -PassThru
+    if ($refused.ExitCode -eq 0 -or (Get-Content -Raw -LiteralPath $uninstallLog) -notmatch 'Cart desktop application is running|Cart 桌面程序正在运行') {
+        throw "Uninstaller did not report the running GUI. See $uninstallLog"
+    }
+} finally {
+    if (!$runningGui.HasExited) {
+        [void]$runningGui.CloseMainWindow()
+        if (!$runningGui.WaitForExit(8000)) {
+            $runningGui.Kill()
+            throw 'The GUI process started by this test did not close.'
+        }
+    }
+}
 Assert-CmdAutoRun $true
 $scriptOutput = & $env:ComSpec /c 'echo cmd-script-output& exit /b 37'
 if ($LASTEXITCODE -ne 37 -or ($scriptOutput -join "`n") -cne 'cmd-script-output') {
