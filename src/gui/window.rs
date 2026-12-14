@@ -1,9 +1,9 @@
 //! The Win32 message loop owns the view model. Synchronous paint requests
 //! only read the last completed frame, including during native modal loops.
 #![allow(unsafe_op_in_unsafe_fn)]
-mod demo;
 mod model;
 mod paint;
+mod tool_labels;
 mod view;
 use model::{Action, App, HOME_TOOLS, Modal, Page};
 use paint::*;
@@ -394,7 +394,8 @@ impl Window {
         }
     }
     unsafe fn render(&mut self) {
-        self.s.global_work = self.a.global_work || self.a.projects.writing;
+        self.s.global_work =
+            self.a.global_work || self.a.projects.writing || self.a.settings_writing;
         self.s.task_work = self.a.task.is_some();
         let (pw, ph) = (self.s.width, self.s.height);
         let scale = self.s.dpi as f32 / 96.;
@@ -1015,7 +1016,7 @@ impl Window {
                 let key = msg.wParam as u16;
                 self.a.keyboard = true;
                 if key == VK_ESCAPE {
-                    if self.a.global_work {
+                    if self.a.global_work || self.a.settings_writing {
                         return true;
                     }
                     if self.a.modal.is_some() {

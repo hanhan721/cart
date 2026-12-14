@@ -288,10 +288,6 @@ impl Ui<'_, '_> {
                 3,
             );
         }
-        if self.a.page == Page::Settings {
-            self.d
-                .label(r(w - 185., by, 75., 30.), "示例数据", 11, false, MUTED, 1);
-        }
         self.d.line(w - 108., by + 8., w - 108., by + 23., LINE, 1.);
         self.button(Log, r(w - 105., by + 3., 102., 25.), "操作日志", "log", 0);
     }
@@ -1314,13 +1310,45 @@ impl Ui<'_, '_> {
         let hdr = if tight { 42. } else { 58. };
         self.d
             .label(r(b.x, b.y, 180., hdr), "设置", 26, true, INK, 0);
-        self.button(
-            Refresh,
-            r(b.x + b.w - 113., b.y + 2., 113., 34.),
-            "刷新状态",
-            "refresh",
-            0,
-        );
+        let status = self
+            .a
+            .settings_status
+            .as_ref()
+            .and_then(|status| status.as_ref().ok());
+        let busy = self.a.settings_work;
+        let managed = status.is_some_and(|state| state.managed);
+        let has_cli = status.is_some_and(|state| state.cli);
+        let directory = status
+            .map(|state| state.directory.display().to_string())
+            .unwrap_or_else(|| {
+                self.a
+                    .settings_status
+                    .as_ref()
+                    .and_then(|status| status.as_ref().err())
+                    .cloned()
+                    .unwrap_or_else(|| "正在读取…".into())
+            });
+        for (index, (action, name, icon, enabled)) in [
+            (SettingsDetails, "查看详情", "", status.is_some()),
+            (Diagnose, "项目诊断", "", has_cli && self.a.root.is_ok()),
+            (
+                Refresh,
+                if busy { "处理中…" } else { "刷新状态" },
+                "refresh",
+                true,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            self.button(
+                action,
+                r(b.x + b.w - 304. + index as f32 * 103., b.y + 2., 98., 34.),
+                name,
+                icon,
+                if busy || !enabled { 5 } else { 0 },
+            );
+        }
         let mut y = b.y + hdr + 3.;
         let rh = if tight { 44. } else { 61. };
         self.d.box_(r(b.x, y, b.w, 32. + 2. * rh), 16., PAPER, LINE);
@@ -1333,27 +1361,36 @@ impl Ui<'_, '_> {
             0,
         );
         y += 31.;
-        for (i, (s, desc, ic)) in [
-            (
-                "PowerShell 自动切换",
-                "新打开的 PowerShell 会随目录切换工具版本。",
-                "terminal",
-            ),
-            (
-                "后台加速",
-                "在当前 Windows 登录会话中共享版本与配置缓存。",
-                "refresh",
-            ),
-        ]
-        .into_iter()
-        .enumerate()
+        for (i, (s, ic)) in [("PowerShell 自动切换", "terminal"), ("后台加速", "refresh")]
+            .into_iter()
+            .enumerate()
         {
             if i == 1 {
                 self.d.line(b.x + 1., y, b.x + b.w - 1., y, LINE, 1.);
             }
-            self.setting_text(b.x, y, b.w - 150., rh, s, desc, ic);
+            let setting = self.a.setting(i);
+            let editable = setting.is_some_and(|setting| setting.editable);
+            let loading = setting.is_none() && busy;
+            self.setting_text(
+                b.x,
+                y,
+                b.w - 150.,
+                rh,
+                s,
+                setting.map_or(
+                    if busy {
+                        "正在读取…"
+                    } else {
+                        "无法读取设置"
+                    },
+                    |setting| setting.detail.as_str(),
+                ),
+                ic,
+            );
             let sw = r(b.x + b.w - 60., y + (rh - 26.) / 2., 44., 26.);
-            self.hit(Toggle(i), sw.inset(-4.));
+            if editable && !busy {
+                self.hit(Toggle(i), sw.inset(-4.));
+            }
             let val = self.a.switches[i];
             self.d
                 .box_(sw.inset(-2. * self.hover(Toggle(i))), 16., SOFT, 0);
@@ -1367,7 +1404,9 @@ impl Ui<'_, '_> {
             self.ring(Toggle(i), sw.inset(-4.), 15.);
             self.d.label(
                 r(sw.x - 80., y, 70., rh),
-                if self.a.settings[i] {
+                if !editable {
+                    if loading { "读取中" } else { "不可用" }
+                } else if self.a.settings[i] {
                     "● 已启用"
                 } else {
                     "● 已关闭"
@@ -1398,12 +1437,15 @@ impl Ui<'_, '_> {
             b.w,
             path_h - 15.,
             "安装位置",
-            r"程序目录　C:\Users\Demo\AppData\Local\Programs\cart",
+            &format!("程序目录　{directory}"),
             "folder",
         );
         self.d.label(
             r(b.x + 64., y + path_h - 22., b.w - 80., 19.),
-            r"工具目录　D:\Tools\cart",
+            &self.a.root.as_ref().map_or_else(
+                |error| error.clone(),
+                |root| format!("CART_INSTALL_ROOT　{}", root.display()),
+            ),
             12,
             false,
             MUTED,
@@ -1417,7 +1459,11 @@ impl Ui<'_, '_> {
             b.w - 242.,
             rh,
             "工具规则",
-            "管理 tools.toml 和工具启动器。",
+            if managed {
+                "规则文件位于工具目录。"
+            } else {
+                "安装后可同步启动器。"
+            },
             "log",
         );
         self.button(
@@ -1425,14 +1471,18 @@ impl Ui<'_, '_> {
             r(b.x + b.w - 256., y + (rh - 32.) / 2., 128., 32.),
             "编辑 tools.toml…",
             "",
-            2,
+            if busy || self.a.root.is_err() { 5 } else { 2 },
         );
         self.button(
             Shims,
             r(b.x + b.w - 121., y + (rh - 32.) / 2., 111., 32.),
             "刷新工具启动器",
             "",
-            2,
+            if busy || !managed || self.a.root.is_err() {
+                5
+            } else {
+                2
+            },
         );
     }
     fn setting_text(&self, x: f32, y: f32, w: f32, h: f32, s: &str, desc: &str, ic: &str) {
@@ -1761,7 +1811,8 @@ impl Ui<'_, '_> {
                 true,
             ),
             Modal::Log => ("操作日志".into(), "本次会话", 335., false),
-            Modal::Rules => ("编辑 tools.toml".into(), "示例工具规则", 325., false),
+            Modal::Rules => ("编辑 tools.toml".into(), "保存前验证工具规则", 343., false),
+            Modal::SettingsReport => (self.a.settings_report_title.clone(), "", 385., false),
             Modal::Folder => (
                 "选择目录".into(),
                 "输入 Windows 路径或浏览目录",
@@ -2152,9 +2203,53 @@ impl Ui<'_, '_> {
                 ok = "导入 ZIP";
             }
             Modal::Rules => {
-                let area = r(x, y, cw, h - 160.);
-                self.field(Rules, area, "");
-                ok = "保存示例";
+                let error = self.a.error.clone();
+                let error_top = b.y + h - 110.;
+                if let Some(file) = &self.a.rules {
+                    let label = if file.exists() {
+                        file.path.display().to_string()
+                    } else {
+                        format!("尚无规则文件 · {}", file.path.display())
+                    };
+                    self.d.label(r(x, y, cw, 24.), &label, 12, false, MUTED, 0);
+                    self.field(
+                        Rules,
+                        r(
+                            x,
+                            y + 27.,
+                            cw,
+                            if error.is_empty() {
+                                b.y + h - 62.
+                            } else {
+                                error_top - 7.
+                            } - (y + 27.),
+                        ),
+                        "使用内置规则。可添加自定义工具规则。",
+                    );
+                    ok = "验证并保存";
+                } else if self.a.settings_work {
+                    self.d.label(
+                        r(x, y, cw, 27.),
+                        if self.a.settings_writing {
+                            "正在保存…"
+                        } else {
+                            "正在读取规则…"
+                        },
+                        14,
+                        false,
+                        MUTED,
+                        0,
+                    );
+                }
+                if !error.is_empty() {
+                    let top = if self.a.rules.is_some() { error_top } else { y };
+                    self.scroll_text(r(x, top, cw, b.y + h - 58. - top), &error);
+                }
+            }
+            Modal::SettingsReport => {
+                let text = self.a.settings_report.join("\n\n");
+                self.scroll_text(r(x, y, cw, b.y + h - 58. - y), &text);
+                cancel = "关闭";
             }
             Modal::Folder | Modal::Projects | Modal::Draft => unreachable!("rendered by popover"),
             Modal::Log => {
@@ -2212,7 +2307,7 @@ impl Ui<'_, '_> {
                 self.button(
                     Ok,
                     r(right - 128., by, 128., 35.),
-                    if self.a.global_work || self.a.projects.writing {
+                    if self.a.global_work || self.a.projects.writing || self.a.settings_writing {
                         "正在更新…"
                     } else {
                         ok
@@ -2230,7 +2325,7 @@ impl Ui<'_, '_> {
                     r(right - 136. - cancel_width, by, cancel_width, 35.),
                     cancel,
                     "",
-                    if self.a.global_work || self.a.projects.writing {
+                    if self.a.global_work || self.a.projects.writing || self.a.settings_writing {
                         5
                     } else {
                         2
@@ -2239,7 +2334,7 @@ impl Ui<'_, '_> {
             } else if !cancel.is_empty() {
                 self.button(Cancel, r(right - 105., by, 105., 35.), cancel, "", 2);
             }
-            if !self.a.error.is_empty() && m != Modal::InstallError {
+            if !self.a.error.is_empty() && !matches!(m, Modal::InstallError | Modal::Rules) {
                 self.d
                     .label(r(x, by - 24., cw, 22.), &self.a.error, 12, false, RED, 0);
             }

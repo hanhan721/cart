@@ -14,7 +14,7 @@ impl Tool {
     }
 }
 
-pub fn tools() -> Vec<Tool> {
+pub fn built_in_tools() -> Vec<Tool> {
     [
         ("java", "Java", "Eclipse Temurin JDK"),
         ("node", "Node.js", "Node.js 官方发行版"),

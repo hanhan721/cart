@@ -2,6 +2,7 @@ use crate::messages::choose;
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -10,6 +11,8 @@ use std::time::{Duration, Instant};
 
 const START: &str = "# >>> cart setup >>>";
 const END: &str = "# <<< cart setup <<<";
+pub(crate) const SUPPORTED: &str =
+    "$PSVersionTable.PSEdition -eq 'Core' -and $PSVersionTable.PSVersion -ge [version]'7.2'";
 const PROBE: &str = "$PSVersionTable.PSVersion.ToString(); \
     $mode = $ExecutionContext.SessionState.LanguageMode; $mode; \
     if ($mode -eq 'FullLanguage') { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) }; \
@@ -28,6 +31,45 @@ impl PowerShell {
         let mut version = self.version.split('.').map(str::parse::<u32>);
         matches!((version.next(), version.next()), (Some(Ok(major)), Some(Ok(minor))) if (major, minor) >= (7, 2))
     }
+
+    pub(crate) fn can_edit_profile(&self) -> bool {
+        self.language == "FullLanguage"
+            && !matches!(self.policy.as_str(), "Restricted" | "AllSigned")
+    }
+}
+
+pub(crate) fn profile_command(executable: &Path, startup_notice: bool) -> io::Result<String> {
+    let literal = |path: &Path| -> io::Result<String> {
+        let path = path.to_str().ok_or(io::ErrorKind::InvalidData)?;
+        let mut escaped = String::from("'");
+        for c in path.chars() {
+            if matches!(c, '\'' | '‘' | '’' | '‚' | '‛') {
+                escaped.push(c);
+            }
+            escaped.push(c);
+        }
+        escaped.push('\'');
+        Ok(escaped)
+    };
+    let setup = executable.with_file_name("setup");
+    let exe = literal(executable)?;
+    let loader = literal(&setup.join("cart-daemon-init.ps1"))?;
+    let mut code = format!(
+        "if ({SUPPORTED}) {{ & {{ if (Test-Path -LiteralPath {loader}) {{ $cartInit = Get-Content -LiteralPath {loader} \
+         -Raw -Encoding utf8 -ErrorAction SilentlyContinue; if ($cartInit) {{ Invoke-Expression $cartInit; \
+         if ($null -ne $global:CartJavaSession.Installed) {{ return }} }} }}; \
+         if (Test-Path -LiteralPath {exe}) {{ $cartInit = & {exe} init pwsh | Out-String; \
+         if ($LASTEXITCODE -eq 0 -and $cartInit) {{ Invoke-Expression $cartInit }} }} }} }}"
+    );
+    if startup_notice {
+        let helper = literal(&setup.join("cart-setup-helper.exe"))?;
+        code.push_str(&format!(
+            " else {{ if ($Host.Name -eq 'ConsoleHost') {{ & {{ $cartArgs = [Environment]::GetCommandLineArgs(); \
+             if ($cartArgs.Count -eq 1 -or ($cartArgs.Count -eq 2 -and $cartArgs[1] -match '^[-/]NoLogo$')) {{ \
+             & {helper} startup-notice }} }} }} }}"
+        ));
+    }
+    Ok(code)
 }
 
 fn candidates() -> Vec<PathBuf> {
@@ -197,10 +239,12 @@ impl Encoding {
 
 fn read_profile(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => Err(io::Error::other(choose(
-            "The PowerShell profile is a symbolic link",
-            "PowerShell 配置文件是符号链接。",
-        ))),
+        Ok(metadata) if !metadata.is_file() || metadata.file_attributes() & 0x400 != 0 => {
+            Err(io::Error::other(choose(
+                "The PowerShell profile is not a regular file",
+                "PowerShell 配置文件不是普通文件。",
+            )))
+        }
         Ok(_) => fs::read(path).map(Some),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
@@ -212,6 +256,10 @@ fn profile_block(command: &str, newline: &str) -> String {
 }
 
 fn matching_block(text: &str, command: &str) -> Option<String> {
+    let markers = |marker| text.lines().filter(|line| *line == marker).count();
+    if markers(START) != 1 || markers(END) != 1 {
+        return None;
+    }
     ["\r\n", "\n"]
         .into_iter()
         .map(|newline| profile_block(command, newline))
@@ -220,6 +268,18 @@ fn matching_block(text: &str, command: &str) -> Option<String> {
 
 fn has_markers(text: &str) -> bool {
     text.lines().any(|line| line == START || line == END)
+}
+
+pub(crate) fn profile_present(path: &Path, command: &str) -> io::Result<bool> {
+    let bytes = read_profile(path)?.unwrap_or_default();
+    let (_, text) = Encoding::decode(&bytes)?;
+    let present = matching_block(&text, command).is_some();
+    if !present && has_markers(&text) {
+        return Err(io::Error::other(
+            "PowerShell profile contains a modified Cart block",
+        ));
+    }
+    Ok(present)
 }
 
 pub(crate) fn update_profile(
@@ -315,11 +375,12 @@ pub(crate) fn update_profile(
     result
 }
 
+#[allow(dead_code)] // Used by the standalone Inno helper.
 pub(crate) fn write_daemon_loader(executable: &Path, path: &Path) -> io::Result<()> {
     write_replace(path, &daemon_loader(executable)?)
 }
 
-fn daemon_loader(executable: &Path) -> io::Result<Vec<u8>> {
+pub(crate) fn daemon_loader(executable: &Path) -> io::Result<Vec<u8>> {
     let output = Command::new(executable)
         .args(["init", "pwsh", "--daemon"])
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
@@ -336,6 +397,14 @@ fn daemon_loader(executable: &Path) -> io::Result<Vec<u8>> {
 }
 
 pub(crate) fn write_replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_with(path, bytes, |temporary| fs::rename(temporary, path))
+}
+
+pub(crate) fn write_with(
+    path: &Path,
+    bytes: &[u8],
+    replace: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     let temporary = path.with_extension(format!("cart-{}.tmp", std::process::id()));
     let mut file = OpenOptions::new()
         .write(true)
@@ -343,7 +412,7 @@ pub(crate) fn write_replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .open(&temporary)?;
     let written = file.write_all(bytes);
     drop(file);
-    let result = written.and_then(|()| fs::rename(&temporary, path));
+    let result = written.and_then(|()| replace(&temporary));
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }

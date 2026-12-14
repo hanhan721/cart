@@ -72,8 +72,13 @@ pub fn refresh() -> Result<()> {
     let application = executable.parent().expect("executable has a parent");
     let root = install_root()?;
     tools::check_root(&root)?;
+    let desired = desired_shims(&root, &executable)?;
+    refresh_shims(&executable, application, desired)
+}
+
+fn desired_shims(root: &Path, executable: &Path) -> Result<BTreeMap<String, String>> {
     let mut desired = BTreeMap::<String, String>::new();
-    for (tool, rule) in tools::rules(&root)? {
+    for (tool, rule) in tools::rules(root)? {
         if BUILT_INS.iter().any(|(_, name)| *name == tool) {
             continue;
         }
@@ -94,7 +99,14 @@ pub fn refresh() -> Result<()> {
         }
         desired.insert(name.to_owned(), tool);
     }
+    Ok(desired)
+}
 
+fn refresh_shims(
+    executable: &Path,
+    application: &Path,
+    desired: BTreeMap<String, String>,
+) -> Result<()> {
     let _lock = project_lock::acquire_shims(application)?;
     let path = application.join(MANIFEST);
     let mut manifest = read_manifest(&path)?;
@@ -115,7 +127,7 @@ pub fn refresh() -> Result<()> {
     }
 
     if !pending.is_empty() {
-        let image = fs::read(&executable)?;
+        let image = fs::read(executable)?;
         let hash = sha256(&image)?;
         for (name, tool, previous) in &pending {
             publish(&path, &mut manifest, name, tool, *previous, &image, hash)?;
@@ -134,6 +146,53 @@ pub fn refresh() -> Result<()> {
         write_manifest(&path, &manifest)?;
     }
     Ok(())
+}
+
+pub(crate) fn status(root: &Path, executable: &Path) -> Result<Vec<String>> {
+    let application = executable.parent().expect("executable has a parent");
+    let hash = sha256(&fs::read(executable)?)?;
+    let manifest = read_manifest(&application.join(MANIFEST))?;
+    let mut rows = Vec::new();
+    for (name, _) in BUILT_INS {
+        let path = application.join(name);
+        let expected = (String::new(), vec![hash]);
+        let state = match ownership(&path, Some(&expected))? {
+            Ownership::Missing => "缺失",
+            Ownership::Owned(_) => "与当前 CLI 一致",
+            Ownership::External => "与当前 CLI 不一致或由外部管理",
+        };
+        rows.push(format!("{name} · {state}"));
+    }
+    let mut desired = desired_shims(root, executable)?;
+    for (file, (tool, hashes)) in &manifest {
+        let pending = desired
+            .iter()
+            .find(|(name, _)| same_name(name, file))
+            .map(|(name, tool)| (name.clone(), tool.clone()));
+        let current = pending.is_some();
+        let state = match ownership(&application.join(file), manifest.get(file))? {
+            Ownership::Missing => "缺失",
+            Ownership::External => "同名文件由外部管理",
+            Ownership::Owned(_) if !current => "规则已移除，待同步",
+            Ownership::Owned(actual) if actual != hash || !hashes.contains(&hash) => "版本待更新",
+            Ownership::Owned(_) if pending.as_ref().is_some_and(|(_, name)| name != tool) => {
+                "规则待同步"
+            }
+            Ownership::Owned(_) => "与当前 CLI 一致",
+        };
+        if let Some((name, _)) = pending {
+            desired.remove(&name);
+        }
+        rows.push(format!("{file} · {state}"));
+    }
+    for file in desired.keys() {
+        let state = match ownership(&application.join(file), None)? {
+            Ownership::Missing => "待生成",
+            _ => "同名文件由外部管理",
+        };
+        rows.push(format!("{file} · {state}"));
+    }
+    Ok(rows)
 }
 
 pub fn maintain(remove: bool) -> Result<()> {
@@ -244,8 +303,10 @@ fn read_manifest(path: &Path) -> Result<Manifest> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Manifest::new()),
         Err(error) => return Err(crate::read_error(path, error).into()),
     };
-    let manifest: Manifest =
+    let mut manifest: Manifest =
         serde_json::from_slice(&bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+    // A CLI-only build could record this name before it became a program file.
+    manifest.retain(|name, _| !same_name(name, "cart-gui.exe"));
     if manifest
         .iter()
         .any(|(name, (tool, _))| !valid_name(name) || tools::tool_name(tool).as_ref() != Some(tool))
@@ -280,21 +341,23 @@ fn write_atomic(directory: &Path, target: &Path, data: &[u8], replace: bool) -> 
         if replace {
             fs::rename(&temporary, target)
         } else {
-            // Without MOVEFILE_REPLACE_EXISTING, a destination that appeared since
-            // preflight is preserved.
-            let temporary = wide(temporary.canonicalize()?.as_os_str());
-            let parent = target.parent().unwrap().canonicalize()?;
-            let target = wide(parent.join(target.file_name().unwrap()).as_os_str());
-            if unsafe { MoveFileExW(temporary.as_ptr(), target.as_ptr(), 0) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
+            rename_new(&temporary, target)
         }
     });
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
     Ok(result.map_err(|error| crate::read_error(target, error))?)
+}
+
+pub(crate) fn rename_new(temporary: &Path, target: &Path) -> io::Result<()> {
+    let temporary = wide(temporary.canonicalize()?.as_os_str());
+    let parent = target.parent().unwrap().canonicalize()?;
+    let target = wide(parent.join(target.file_name().unwrap()).as_os_str());
+    if unsafe { MoveFileExW(temporary.as_ptr(), target.as_ptr(), 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn wide(value: &OsStr) -> Vec<u16> {
@@ -312,9 +375,14 @@ fn reserved(name: &str) -> bool {
     BUILT_INS
         .iter()
         .any(|(file, _)| name.eq_ignore_ascii_case(file))
-        || ["cart.exe", "cart-daemon-stop.exe", "cart-setup-helper.exe"]
-            .iter()
-            .any(|file| name.eq_ignore_ascii_case(file))
+        || [
+            "cart.exe",
+            "cart-gui.exe",
+            "cart-daemon-stop.exe",
+            "cart-setup-helper.exe",
+        ]
+        .iter()
+        .any(|file| name.eq_ignore_ascii_case(file))
         || name.to_ascii_lowercase().starts_with("unins")
             && name.to_ascii_lowercase().ends_with(".exe")
 }

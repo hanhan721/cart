@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub mod project;
+pub mod settings;
 
 pub use crate::downloads::gui_catalog::{
     OfficialPackage, RefreshReport, ReleaseCatalog, cached_official_releases,

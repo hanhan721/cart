@@ -23,6 +23,8 @@ mod downloads;
 #[cfg(windows)]
 pub mod gui_service;
 #[cfg(windows)]
+mod setup_shell;
+#[cfg(windows)]
 mod shims;
 #[cfg(windows)]
 mod tool_exec;
@@ -251,6 +253,17 @@ fn write_document(path: &Path, doc: &DocumentMut, original: &str) -> Result<()> 
 }
 
 fn write_toml_text(path: &Path, text: &str, original: &str) -> Result<()> {
+    replace_toml_text(path, text, original, |temporary| {
+        fs::rename(temporary, path)
+    })
+}
+
+fn replace_toml_text(
+    path: &Path,
+    text: &str,
+    original: &str,
+    replace: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<()> {
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
     let suffix = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
     let temporary = path.with_extension(format!("toml.{}.{suffix}.tmp", std::process::id()));
@@ -275,7 +288,7 @@ fn write_toml_text(path: &Path, text: &str, original: &str) -> Result<()> {
     }
     let written = file.write_all(updated.as_bytes());
     drop(file);
-    let result = written.and_then(|()| fs::rename(&temporary, path));
+    let result = written.and_then(|()| replace(&temporary));
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }

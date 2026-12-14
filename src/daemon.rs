@@ -19,6 +19,10 @@ const MAX_CACHE: usize = 512;
 const MAX_WORKERS: usize = 4;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
 
+pub(crate) fn available() -> Result<bool> {
+    Ok(connect(&PipeAddress::new(2)?, Instant::now() + REQUEST_TIMEOUT)?.is_some())
+}
+
 pub fn refresh_inventory(root: &Path) -> Result<()> {
     refresh_inventory_at(root, &PipeAddress::new(2)?)
 }

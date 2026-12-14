@@ -14,6 +14,7 @@ const KEY_QUERY_VALUE: u32 = 1;
 const KEY_SET_VALUE: u32 = 2;
 const REG_SZ: u32 = 1;
 const REG_EXPAND_SZ: u32 = 2;
+const REG_DWORD: u32 = 4;
 const REG_OPTION_NON_VOLATILE: u32 = 0;
 const RRF_RT_REG_SZ: u32 = 0x2;
 const RRF_RT_REG_EXPAND_SZ: u32 = 0x4;
@@ -23,6 +24,7 @@ const ERROR_NO_MORE_ITEMS: i32 = 259;
 const MAX_VALUE_NAME: usize = 16_383;
 const MAX_ENV_LENGTH: usize = 32_767;
 const GLOBAL_TOOLS: &str = r"Software\cart-cli\GlobalTools";
+const SETUP: &str = r"Software\cart-cli\Setup";
 const SYSTEM_ENVIRONMENT: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
 
 #[link(name = "advapi32")]
@@ -669,9 +671,13 @@ impl Key {
     }
 
     fn open_at(root: Hkey, path: &str) -> io::Result<Option<Self>> {
+        Self::open_with(root, path, KEY_QUERY_VALUE)
+    }
+
+    fn open_with(root: Hkey, path: &str, access: u32) -> io::Result<Option<Self>> {
         let path = wide(path);
         let mut key = null_mut();
-        let status = unsafe { RegOpenKeyExW(root, path.as_ptr(), 0, KEY_QUERY_VALUE, &mut key) };
+        let status = unsafe { RegOpenKeyExW(root, path.as_ptr(), 0, access, &mut key) };
         if status == ERROR_FILE_NOT_FOUND {
             return Ok(None);
         }
@@ -773,6 +779,143 @@ impl Key {
             }
             checked(status)
         }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum SetupValue {
+    Text(String),
+    Number(u32),
+}
+
+pub(crate) struct SetupKey(Key);
+
+impl SetupKey {
+    pub(crate) fn open(write: bool) -> io::Result<Option<Self>> {
+        let access = KEY_QUERY_VALUE | if write { KEY_SET_VALUE } else { 0 };
+        Ok(Key::open_with(HKEY_CURRENT_USER, SETUP, access)?.map(Self))
+    }
+
+    pub(crate) fn text(&self, name: &str) -> io::Result<Option<String>> {
+        Ok(self.0.get(name)?.map(|value| value.text))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn isolated(path: &Path) -> io::Result<Self> {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "advapi32")]
+        unsafe extern "system" {
+            fn RegLoadAppKeyW(
+                path: *const u16,
+                key: *mut Hkey,
+                access: u32,
+                options: u32,
+                reserved: u32,
+            ) -> i32;
+        }
+        let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut key = null_mut();
+        checked(unsafe {
+            RegLoadAppKeyW(
+                path.as_ptr(),
+                &mut key,
+                KEY_QUERY_VALUE | KEY_SET_VALUE,
+                1,
+                0,
+            )
+        })?;
+        Ok(Self(Key(key)))
+    }
+
+    pub(crate) fn number(&self, name: &str) -> io::Result<Option<u32>> {
+        let name = wide(name);
+        let (mut kind, mut value) = (0, 0u32);
+        let mut size = size_of::<u32>() as u32;
+        let status = unsafe {
+            RegQueryValueExW(
+                self.0.0,
+                name.as_ptr(),
+                null_mut(),
+                &mut kind,
+                (&mut value as *mut u32).cast(),
+                &mut size,
+            )
+        };
+        if status == ERROR_FILE_NOT_FOUND {
+            return Ok(None);
+        }
+        checked(status)?;
+        if kind != REG_DWORD || size != size_of::<u32>() as u32 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(Some(value))
+    }
+
+    fn write(&self, name: &str, value: Option<&SetupValue>) -> Result<()> {
+        match value {
+            Some(SetupValue::Number(value)) => {
+                let name = wide(name);
+                checked(unsafe {
+                    RegSetValueExW(
+                        self.0.0,
+                        name.as_ptr(),
+                        0,
+                        REG_DWORD,
+                        (value as *const u32).cast(),
+                        size_of_val(value) as u32,
+                    )
+                })?;
+            }
+            Some(SetupValue::Text(text)) => self
+                .0
+                .write(name, Some(&RegistryValue::new(text, REG_SZ)?))?,
+            None => self.0.write(name, None)?,
+        }
+        Ok(())
+    }
+
+    pub(crate) fn apply(
+        &self,
+        changes: &[(&str, SetupValue)],
+        update: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let before = changes
+            .iter()
+            .map(|(name, value)| match value {
+                SetupValue::Number(_) => {
+                    self.number(name).map(|value| value.map(SetupValue::Number))
+                }
+                SetupValue::Text(_) => self.text(name).map(|value| value.map(SetupValue::Text)),
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let mut written = 0;
+        let result = (|| {
+            for (name, value) in changes {
+                self.write(name, Some(value))?;
+                written += 1;
+            }
+            update()
+        })();
+        if let Err(error) = result {
+            let restore_errors = changes
+                .iter()
+                .take(written)
+                .zip(before)
+                .rev()
+                .filter_map(|((name, _), value)| self.write(name, value.as_ref()).err())
+                .map(|error| crate::display_error(&*error))
+                .collect::<Vec<_>>();
+            if !restore_errors.is_empty() {
+                return Err(format!(
+                    "{}；无法恢复安装设置：{}",
+                    crate::display_error(&*error),
+                    restore_errors.join("；")
+                )
+                .into());
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 }
 

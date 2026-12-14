@@ -210,6 +210,14 @@ fn refresh_and_uninstall_preserve_conflicting_external_files() {
         fixture.command(&cart).arg("refresh").output().unwrap(),
         &["example", "cannot be used as a Cart shim name"],
     );
+    let gui = fixture.shims.join("cart-gui.exe");
+    fs::write(&gui, b"desktop application").unwrap();
+    fs::write(&rules, "[tools.example]\nexe = 'bin/Cart-GUI.exe'\n").unwrap();
+    assert_error(
+        fixture.command(&cart).arg("refresh").output().unwrap(),
+        &["example", "cannot be used as a Cart shim name"],
+    );
+    assert_eq!(fs::read(gui).unwrap(), b"desktop application");
     fs::write(
         &rules,
         "[tools.alpha]\nexe = 'bin/demo.exe'\n[tools.beta]\nexe = 'DEMO.exe'\n",

@@ -49,6 +49,10 @@ mod platform {
         )
     }
 
+    pub fn acquire_rules(directory: &Path) -> crate::Result<NamedLock> {
+        acquire_in(directory, "rules", "等待更新 tools.toml 超时。")
+    }
+
     fn acquire_in(directory: &Path, kind: &str, timeout: &str) -> crate::Result<NamedLock> {
         let path = directory.canonicalize()?;
         let mut hash = DefaultHasher::new();
@@ -78,7 +82,7 @@ mod platform {
 }
 
 #[cfg(windows)]
-pub use platform::{acquire, acquire_named, acquire_shims};
+pub use platform::{acquire, acquire_named, acquire_rules, acquire_shims};
 
 #[cfg(not(windows))]
 pub fn acquire(_path: &std::path::Path) -> crate::Result<std::sync::MutexGuard<'static, ()>> {

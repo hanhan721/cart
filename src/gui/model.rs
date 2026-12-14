@@ -1,4 +1,4 @@
-use super::{demo, paint::R};
+use super::{paint::R, tool_labels};
 use cart::gui_service::{
     self as service, GlobalSelection, LocalInstallation, LocalInventory, LocalSnapshot,
     OfficialPackage, RefreshReport, ReleaseCatalog,
@@ -14,15 +14,12 @@ use std::{
 mod install;
 #[path = "project.rs"]
 mod project;
+#[path = "settings.rs"]
+mod settings;
 use install::TaskView;
 pub use project::{VersionStatus, startup_directory};
+use service::settings as settings_service;
 pub const HOME_TOOLS: usize = 4;
-const SAMPLE_RULES: &str = concat!(
-    "# 示例工具规则\r\n",
-    "[tools.\"c++\"]\r\n",
-    "exe = 'bin\\c++.exe'\r\n",
-    "version_args = [\"--version\"]"
-);
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     Home,
@@ -63,6 +60,8 @@ pub enum Action {
     Toggle(usize),
     Rules,
     Shims,
+    SettingsDetails,
+    Diagnose,
     ProjectTool(usize),
     Draft,
     Choice(usize),
@@ -101,6 +100,7 @@ pub enum Modal {
     Import,
     Log,
     Rules,
+    SettingsReport,
     Folder,
     Projects,
     Draft,
@@ -156,6 +156,7 @@ enum WorkResult {
     Cached(usize, ReleaseCatalog),
     Refreshed(usize, RefreshReport),
     Project(project::Reply),
+    Settings(settings::Reply),
 }
 
 #[derive(Default)]
@@ -170,7 +171,7 @@ pub struct App {
     pub detail_from_project: bool,
     pub modal: Option<Modal>,
     pub tool: usize,
-    pub tools: Vec<demo::Tool>,
+    pub tools: Vec<tool_labels::Tool>,
     pub local: Vec<Vec<String>>,
     pub home_page: usize,
     pub root: Result<PathBuf, String>,
@@ -196,8 +197,13 @@ pub struct App {
     pub address: String,
     pub tree_t: f32,
     pub settings: [bool; 2],
-    pub rules: String,
+    pub settings_status: Option<Result<settings_service::Status, String>>,
+    pub settings_work: bool,
+    pub settings_writing: bool,
+    pub rules: Option<settings_service::RulesFile>,
     pub rule_edit: String,
+    pub settings_report: Vec<String>,
+    pub settings_report_title: String,
     pub zip: PathBuf,
     pub import_version: String,
     pub hash: String,
@@ -241,7 +247,7 @@ impl App {
         directory: Result<PathBuf, String>,
         explicit: bool,
     ) -> Self {
-        let tools = demo::tools();
+        let tools = tool_labels::built_in_tools();
         let (sender, messages) = mpsc::channel();
         Self {
             page: if explicit { Page::Project } else { Page::Home },
@@ -273,9 +279,14 @@ impl App {
             draft: String::new(),
             address: String::new(),
             tree_t: 1.,
-            settings: [true; 2],
-            rules: SAMPLE_RULES.into(),
+            settings: [false; 2],
+            settings_status: None,
+            settings_work: false,
+            settings_writing: false,
+            rules: None,
             rule_edit: String::new(),
+            settings_report: Vec::new(),
+            settings_report_title: String::new(),
             zip: PathBuf::new(),
             import_version: String::new(),
             hash: String::new(),
@@ -302,7 +313,7 @@ impl App {
             keyboard: false,
             hover_anim: HashMap::new(),
             press_anim: HashMap::new(),
-            switches: [1.; 2],
+            switches: [0.; 2],
             scroll: 0,
             version_rows: 1,
             version_scrollbar: None,
@@ -319,6 +330,7 @@ impl App {
     }
     pub fn start(&mut self) {
         self.load_local(false);
+        self.load_settings();
         self.read_catalogs();
         if self.page == Page::Project {
             self.load_project(false);
@@ -375,6 +387,7 @@ impl App {
 
     pub fn work_pending(&self) -> bool {
         self.local_loading
+            || self.settings_work
             || self.global_work
             || self.task.is_some()
             || self.projects.busy()
@@ -420,6 +433,7 @@ impl App {
                 }
                 WorkResult::Cached(tool, data) => self.update_catalog(tool, data),
                 WorkResult::Project(reply) => self.receive_project(reply),
+                WorkResult::Settings(reply) => self.receive_settings(reply),
                 WorkResult::Refreshed(tool, mut report) => {
                     let name = self.tools[tool].name.clone();
                     let failed = !report.failures.is_empty();
@@ -517,7 +531,8 @@ impl App {
         for tool in &self.tools {
             names.remove(&tool.id);
         }
-        self.tools.extend(names.into_iter().map(demo::Tool::custom));
+        self.tools
+            .extend(names.into_iter().map(tool_labels::Tool::custom));
         self.local = self
             .tools
             .iter()
@@ -840,7 +855,7 @@ impl App {
     }
     pub fn apply(&mut self, a: Action) {
         use Action::*;
-        if self.global_work && self.modal.is_some() {
+        if (self.global_work || self.settings_writing) && self.modal.is_some() {
             return;
         }
         if self.projects.writing || self.projects.planning {
@@ -865,6 +880,8 @@ impl App {
                         self.reset_draft();
                         self.reveal_project_tool(self.tool);
                         self.load_project(false);
+                    } else if page == Page::Settings {
+                        self.load_settings();
                     }
                 }
                 self.focus = Some(match (a, page) {
@@ -933,23 +950,18 @@ impl App {
             Cancel if self.task.is_some() => self.cancel_install(),
             Cancel => self.dismiss(),
             Ok => self.confirm(),
-            Toggle(i) => {
-                self.settings[i] = !self.settings[i];
-                self.note(format!(
-                    "{}已{}",
-                    ["PowerShell 自动切换", "后台加速"][i],
-                    if self.settings[i] { "启用" } else { "关闭" }
-                ));
-            }
-            Rules => {
-                self.rule_edit = self.rules.clone();
-                self.open(Modal::Rules);
-                self.active_edit = Some(Rules)
-            }
-            Shims => self.note("工具启动器已模拟刷新"),
+            Toggle(i) => self.toggle_terminal(i),
+            Rules if self.modal == Some(Modal::Rules) => self.active_edit = Some(Rules),
+            Rules => self.open_rules(),
+            Shims => self.refresh_launchers(),
+            SettingsDetails => self.show_settings_details(),
+            Diagnose => self.run_diagnosis(),
             Refresh => {
                 self.load_local(true);
                 self.read_catalogs();
+                if self.page == Page::Settings {
+                    self.load_settings();
+                }
                 if self.page == Page::Project {
                     self.load_project(true);
                 }
@@ -1143,8 +1155,8 @@ impl App {
                 return;
             }
             Rules => {
-                self.rules = self.rule_edit.clone();
-                self.note("示例 tools.toml 已保存")
+                self.save_rules();
+                return;
             }
             Remove => {
                 self.change_project(true);
@@ -1253,6 +1265,8 @@ impl App {
             UndoGlobal => "撤销全局设置",
             Rules => "编辑 tools.toml",
             Shims => "刷新工具启动器",
+            SettingsDetails => "查看设置详情",
+            Diagnose => "诊断当前项目",
             Draft => "改用本机版本",
             Save => "保存项目版本",
             Remove => "移除本目录设置",
@@ -1290,7 +1304,9 @@ impl App {
                 return format!(
                     "{} {}",
                     ["PowerShell 自动切换", "后台加速"][i],
-                    if self.settings[i] {
+                    if self.setting(i).is_none_or(|setting| !setting.editable) {
+                        "不可用"
+                    } else if self.settings[i] {
                         "已启用"
                     } else {
                         "已关闭"
