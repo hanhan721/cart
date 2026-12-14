@@ -1,5 +1,9 @@
 use super::{demo, paint::R};
-use std::{collections::HashMap, time::Instant};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 const SAMPLE_RULES: &str = concat!(
     "# 示例工具规则\r\n",
     "[tools.\"c++\"]\r\n",
@@ -38,6 +42,7 @@ pub enum Action {
     Cancel,
     Ok,
     Expand,
+    CopyInstall(InstallField),
     Diagnose,
     UndoGlobal,
     Toggle(usize),
@@ -48,7 +53,7 @@ pub enum Action {
     Choice(usize),
     Save,
     Remove,
-    Find,
+    InstallRequired,
     Complete,
     Folder,
     Projects,
@@ -86,7 +91,42 @@ pub struct Project {
     pub own: [String; 4],
     pub parent: [String; 4],
 }
-pub const DIGEST: &str = "430b9afba6cf14ca66ea94e762af818fd3b13004f6abda64924fc85ebb77e894a";
+const DIGEST: &str = "430b9afba6cf14ca66ea94e762af818fd3b13004f6abda64924fc85ebb77e894";
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum InstallField {
+    Path,
+    Package,
+    Digest,
+}
+
+impl InstallField {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Path => "安装路径",
+            Self::Package => "文件名",
+            Self::Digest => "SHA-256",
+        }
+    }
+}
+
+pub struct VersionScrollbar {
+    pub track: R,
+    pub thumb: R,
+    pub max_offset: usize,
+}
+impl VersionScrollbar {
+    pub fn offset_at(&self, y: f32, grab: f32) -> usize {
+        let fraction = (y - self.track.y - grab) / (self.track.h - self.thumb.h);
+        (fraction.clamp(0., 1.) * self.max_offset as f32).round() as usize
+    }
+}
+
+enum Feedback {
+    Installed(Vec<(usize, String)>),
+    Saved,
+}
+
 pub struct App {
     pub page: Page,
     pub modal: Option<Modal>,
@@ -114,7 +154,10 @@ pub struct App {
     pub overwrite: bool,
     pub error: String,
     pub expanded: bool,
+    pub copy_feedback: Option<(InstallField, bool)>,
     pub status: String,
+    status_until: Option<Instant>,
+    feedback: Option<(Feedback, Instant)>,
     pub logs: Vec<String>,
     pub jobs: Vec<(usize, String)>,
     pub busy: Option<Instant>,
@@ -128,9 +171,10 @@ pub struct App {
     pub press_anim: HashMap<Action, f32>,
     pub switches: [f32; 2],
     pub scroll: usize,
+    pub version_rows: usize,
+    pub version_scrollbar: Option<VersionScrollbar>,
     pub overlay_scroll: usize,
-    pub max_scroll: usize,
-    pub list_area: R,
+    pub overlay_max_scroll: usize,
     pub edit: Option<(Action, R)>,
     pub active_edit: Option<Action>,
     pub start: Instant,
@@ -191,7 +235,10 @@ impl App {
             overwrite: false,
             error: String::new(),
             expanded: false,
+            copy_feedback: None,
             status: "就绪".into(),
+            status_until: None,
+            feedback: None,
             logs: vec![],
             jobs: vec![],
             busy: None,
@@ -205,9 +252,10 @@ impl App {
             press_anim: HashMap::new(),
             switches: [1.; 2],
             scroll: 0,
+            version_rows: 1,
+            version_scrollbar: None,
             overlay_scroll: 0,
-            max_scroll: 0,
-            list_area: R::default(),
+            overlay_max_scroll: 0,
             edit: None,
             active_edit: None,
             start: Instant::now(),
@@ -239,6 +287,12 @@ impl App {
             self.local[self.tool].clone()
         }
     }
+    pub fn reveal_version(&mut self, index: usize) {
+        self.scroll = self
+            .scroll
+            .min(index)
+            .max((index + 1).saturating_sub(self.version_rows));
+    }
     pub fn resolve(&self, i: usize) -> (&str, &str) {
         let p = &self.projects[self.project];
         for (v, src) in [
@@ -253,12 +307,11 @@ impl App {
         ("", "未配置")
     }
     pub fn reset_draft(&mut self) {
-        let (v, _) = self.resolve(self.tool);
-        self.draft = if self.local[self.tool].iter().any(|x| x == v) {
-            v.into()
-        } else {
-            self.local[self.tool].first().cloned().unwrap_or_default()
-        };
+        let own = &self.projects[self.project].own[self.tool];
+        self.draft.clear();
+        if self.local[self.tool].contains(own) {
+            self.draft.push_str(own);
+        }
     }
     pub fn missing(&self) -> Vec<(usize, String)> {
         (0..4)
@@ -271,7 +324,47 @@ impl App {
     pub fn note(&mut self, s: impl Into<String>) {
         self.status = s.into();
         self.logs.push(self.status.clone());
+        self.status_until = Some(Instant::now() + Duration::from_secs(5));
         self.status_t = 0.;
+    }
+    fn show_feedback(&mut self, feedback: Feedback) {
+        self.feedback = Some((feedback, Instant::now() + Duration::from_secs(3)));
+    }
+    pub fn just_installed(&self, tool: usize, version: &str) -> bool {
+        matches!(&self.feedback, Some((Feedback::Installed(versions), _))
+            if versions.iter().any(|(i, v)| *i == tool && v == version))
+    }
+    pub fn just_saved(&self) -> bool {
+        matches!(self.feedback, Some((Feedback::Saved, _)))
+    }
+    pub fn feedback_deadline(&self) -> Option<Instant> {
+        self.status_until
+            .into_iter()
+            .chain(self.feedback.as_ref().map(|(_, until)| *until))
+            .min()
+    }
+    pub fn expire_feedback(&mut self, now: Instant) -> bool {
+        let status_expired = self.status_until.is_some_and(|until| now >= until);
+        let inline_expired = self
+            .feedback
+            .as_ref()
+            .is_some_and(|(_, until)| now >= *until);
+        if status_expired {
+            self.clear_status();
+        }
+        if inline_expired {
+            self.feedback = None;
+        }
+        status_expired || inline_expired
+    }
+    fn clear_status(&mut self) {
+        self.status_until = None;
+        self.status = "就绪".into();
+        self.status_t = 1.;
+    }
+    fn clear_feedback(&mut self) {
+        self.clear_status();
+        self.feedback = None;
     }
     pub fn open(&mut self, m: Modal) {
         if self.modal.is_none() {
@@ -280,8 +373,10 @@ impl App {
         self.modal = Some(m);
         self.active_edit = None;
         self.overlay_scroll = 0;
+        self.overlay_max_scroll = 0;
         self.error.clear();
         self.expanded = false;
+        self.copy_feedback = None;
         self.focus = Some(if m == Modal::Pick {
             Action::Tool(0)
         } else {
@@ -294,9 +389,11 @@ impl App {
         self.active_edit = None;
         self.focus = self.origin.take();
         self.error.clear();
+        self.copy_feedback = None;
     }
     pub fn detail(&mut self, i: usize, official: bool) {
         self.dismiss();
+        self.clear_feedback();
         self.page = Page::Detail;
         self.tool = i;
         self.official = official;
@@ -316,14 +413,18 @@ impl App {
         }
         match a {
             Home | Project | Settings | Back => {
-                self.page = match a {
+                let page = match a {
                     Project => Page::Project,
                     Settings => Page::Settings,
                     _ => Page::Home,
                 };
+                if self.page != page {
+                    self.clear_feedback();
+                    self.page = page;
+                    self.reset_draft();
+                }
                 self.focus = Some(if a == Back { Tool(self.tool) } else { a });
                 self.scroll = 0;
-                self.reset_draft();
             }
             Tool(i) => self.detail(
                 i,
@@ -389,29 +490,45 @@ impl App {
             Refresh => self.note("已刷新示例数据"),
             Log => self.open(Modal::Log),
             ProjectTool(i) => {
-                self.tool = i;
-                self.reset_draft()
+                if self.tool != i {
+                    self.tool = i;
+                    self.clear_feedback();
+                    self.reset_draft();
+                }
             }
             Draft => self.open(Modal::Draft),
             Choice(i) => {
                 if self.modal == Some(Modal::Draft) {
-                    self.draft = self.local[self.tool][i].clone()
-                } else {
+                    if self.draft != self.local[self.tool][i] && self.just_saved() {
+                        self.feedback = None;
+                    }
+                    self.draft = self.local[self.tool][i].clone();
+                } else if self.project != i {
                     self.project = i;
-                    self.reset_draft()
+                    self.clear_feedback();
+                    self.reset_draft();
                 }
                 self.dismiss()
             }
             Save => {
-                self.projects[self.project].own[self.tool] = self.draft.clone();
-                self.note("已保存本次预览的项目版本")
+                let own = &mut self.projects[self.project].own[self.tool];
+                if *own != self.draft && self.local[self.tool].contains(&self.draft) {
+                    own.clone_from(&self.draft);
+                    self.note(format!(
+                        "已保存项目版本 · {} {}",
+                        self.tools[self.tool].name, self.draft
+                    ));
+                    self.show_feedback(Feedback::Saved);
+                    self.focus = Some(Draft);
+                }
             }
             Remove => self.open(Modal::Remove),
-            Find => {
-                let v = self.resolve(self.tool).0.to_owned();
-                self.detail(self.tool, true);
-                self.filter = v;
-                self.exact = true
+            InstallRequired => {
+                let (version, _) = self.resolve(self.tool);
+                if !version.is_empty() && !self.local[self.tool].iter().any(|v| v == version) {
+                    self.selected = version.to_owned();
+                    self.open(Modal::Install);
+                }
             }
             Complete => self.open(Modal::Complete),
             Projects => self.open(Modal::Projects),
@@ -445,23 +562,11 @@ impl App {
                     self.overlay_scroll = 0;
                 }
             }
-            ScrollUp => {
-                let off = if self.modal.is_some() {
-                    &mut self.overlay_scroll
-                } else {
-                    &mut self.scroll
-                };
-                *off = off.saturating_sub(1)
-            }
+            ScrollUp => self.overlay_scroll = self.overlay_scroll.saturating_sub(1),
             ScrollDown => {
-                let off = if self.modal.is_some() {
-                    &mut self.overlay_scroll
-                } else {
-                    &mut self.scroll
-                };
-                *off = (*off + 1).min(self.max_scroll)
+                self.overlay_scroll = (self.overlay_scroll + 1).min(self.overlay_max_scroll)
             }
-            Min | Max | Close | Zip => {}
+            Min | Max | Close | Zip | CopyInstall(_) => {}
         }
     }
     pub fn folders(&self) -> Vec<String> {
@@ -548,6 +653,12 @@ impl App {
             Remove => {
                 self.projects[self.project].own[self.tool].clear();
                 self.reset_draft();
+                self.feedback = None;
+                self.origin = Some(if self.local[self.tool].is_empty() {
+                    Action::ProjectTool(self.tool)
+                } else {
+                    Action::Draft
+                });
                 self.note("已移除当前目录覆盖")
             }
             Folder => {
@@ -556,7 +667,7 @@ impl App {
                     self.error = "请输入带盘符的完整目录".into();
                     return;
                 };
-                self.project = self
+                let project = self
                     .projects
                     .iter()
                     .position(|p| p.path.eq_ignore_ascii_case(&path))
@@ -568,7 +679,11 @@ impl App {
                         });
                         self.projects.len() - 1
                     });
-                self.reset_draft();
+                if self.project != project {
+                    self.project = project;
+                    self.clear_feedback();
+                    self.reset_draft();
+                }
                 self.note("已选择项目目录")
             }
             _ => {}
@@ -577,22 +692,26 @@ impl App {
     }
     pub fn finish(&mut self) {
         if self.busy.is_some_and(|s| s.elapsed().as_millis() >= 850) {
-            let mut names = vec![];
-            for (i, v) in self.jobs.drain(..) {
-                names.push(format!("{} {v}", self.tools[i].name));
-                if !self.local[i].contains(&v) {
-                    self.local[i].insert(0, v);
+            let jobs = std::mem::take(&mut self.jobs);
+            let mut names = Vec::with_capacity(jobs.len());
+            for (i, v) in &jobs {
+                names.push(format!("{} {v}", self.tools[*i].name));
+                if !self.local[*i].contains(v) {
+                    self.local[*i].insert(0, v.clone());
                 }
             }
             self.busy = None;
             self.dismiss();
-            self.reset_draft();
+            if matches!(self.focus, Some(Action::InstallRequired | Action::Complete)) {
+                self.focus = Some(Action::ProjectTool(self.tool));
+            }
             self.note(format!("模拟安装完成 · {}", names.join("、")));
+            self.show_feedback(Feedback::Installed(jobs));
         }
     }
     pub fn input(&mut self, a: Action, s: String) {
         match a {
-            Action::Search => {
+            Action::Search if self.filter != s => {
                 self.filter = s;
                 self.scroll = 0
             }
@@ -611,6 +730,15 @@ impl App {
             Action::Version => &self.import_version,
             Action::Hash => &self.hash,
             _ => "",
+        }
+    }
+    pub fn install_value(&self, field: InstallField) -> Cow<'static, str> {
+        let folder = self.tools[self.tool].folder;
+        let version = &self.selected;
+        match field {
+            InstallField::Path => format!("D:\\Tools\\cart\\{folder}\\{version}").into(),
+            InstallField::Package => format!("{folder}-{version}-windows-x64.zip").into(),
+            InstallField::Digest => DIGEST.into(),
         }
     }
     pub fn control_name(&self, id: Action) -> String {
@@ -635,14 +763,21 @@ impl App {
             Cancel => "关闭或取消",
             Ok => "确认",
             Expand => "安装包及校验值",
+            CopyInstall(field) => return format!("复制{}", field.label()),
             Diagnose => "运行诊断",
             UndoGlobal => "撤销全局设置",
             Rules => "编辑 tools.toml",
             Shims => "刷新工具启动器",
-            Draft => "使用本机版本",
+            Draft => "改用本机版本",
             Save => "保存项目版本",
             Remove => "移除本目录设置",
-            Find => "查找缺失版本",
+            InstallRequired => {
+                return format!(
+                    "安装 {} {}",
+                    self.tools[self.tool].name,
+                    self.resolve(self.tool).0
+                );
+            }
             Complete => "补齐缺失版本",
             Folder => "选择目录",
             Projects => "我的项目",
@@ -654,6 +789,11 @@ impl App {
             Overwrite => "同版本已安装时重新安装",
             ScrollUp => "向上滚动",
             ScrollDown => "向下滚动",
+            Tool(i)
+                if self.page == Page::Home && self.modal.is_none() && self.local[i].is_empty() =>
+            {
+                return format!("{}，尚未安装，查看版本", self.tools[i].name);
+            }
             Tool(i) | ProjectTool(i) => self.tools[i].name,
             Toggle(i) => {
                 return format!(
@@ -667,15 +807,24 @@ impl App {
                 );
             }
             Install(i) | Info(i) | Global(i) => {
+                let versions = self.versions();
+                let version = versions.get(i).map(String::as_str).unwrap_or("");
+                let tool = self.tools[self.tool].name;
+                if matches!(id, Install(_)) && self.local[self.tool].iter().any(|v| v == version) {
+                    let status = if self.global[self.tool] == version {
+                        "全局使用中"
+                    } else {
+                        "已安装"
+                    };
+                    return format!("重新安装 {tool} {version} · {status}");
+                }
                 return format!(
-                    "{} {} {}",
+                    "{} {tool} {version}",
                     match id {
                         Install(_) => "安装",
                         Info(_) => "安装详情",
                         _ => "设为全局",
                     },
-                    self.tools[self.tool].name,
-                    self.versions().get(i).map(String::as_str).unwrap_or("")
                 );
             }
             FolderRow(i) => return self.folders().get(i).cloned().unwrap_or_default(),

@@ -16,7 +16,12 @@ use view::Ui;
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
-    System::LibraryLoader::GetModuleHandleW,
+    System::{
+        DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
+        LibraryLoader::GetModuleHandleW,
+        Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+        Ole::CF_UNICODETEXT,
+    },
     UI::{
         Controls::{DRAWITEMSTRUCT, Dialogs::*, EM_SETSEL},
         HiDpi::*,
@@ -28,6 +33,8 @@ use windows_sys::Win32::{
 const REFLOW: u32 = WM_APP + 1;
 const EDITED: u32 = WM_APP + 2;
 const CLICKED: u32 = WM_APP + 3;
+const ANIMATION_TIMER: usize = 1;
+const FEEDBACK_TIMER: usize = 2;
 struct Surface {
     frame: Option<Image>,
     dc: HDC,
@@ -73,6 +80,34 @@ impl Drop for Surface {
 }
 fn coord(l: isize) -> (i32, i32) {
     ((l as u16 as i16) as i32, ((l >> 16) as u16 as i16) as i32)
+}
+fn copy_text(owner: HWND, text: &str) -> bool {
+    let text = wide(text);
+    unsafe {
+        let memory = GlobalAlloc(GMEM_MOVEABLE, size_of_val(text.as_slice()));
+        if memory.is_null() {
+            return false;
+        }
+        let buffer = GlobalLock(memory).cast::<u16>();
+        if buffer.is_null() {
+            GlobalFree(memory);
+            return false;
+        }
+        buffer.copy_from_nonoverlapping(text.as_ptr(), text.len());
+        GlobalUnlock(memory);
+        let copied = if OpenClipboard(owner) != 0 {
+            let copied = EmptyClipboard() != 0
+                && !SetClipboardData(u32::from(CF_UNICODETEXT), memory).is_null();
+            CloseClipboard();
+            copied
+        } else {
+            false
+        };
+        if !copied {
+            GlobalFree(memory);
+        }
+        copied
+    }
 }
 unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
     let p = GetWindowLongPtrW(h, GWLP_USERDATA) as *const Surface;
@@ -216,6 +251,8 @@ struct Window {
     last: Instant,
     epoch: Instant,
     armed: bool,
+    scrollbar_grab: Option<f32>,
+    wheel_delta: i32,
     assets: Assets,
 }
 // Keep a real Win32 BUTTON for each action. The parent paints their shared
@@ -318,15 +355,27 @@ impl Window {
                 DeleteObject(region);
             }
         }
+        let focused = !GetFocus().is_null();
         self.render();
+        if focused {
+            self.restore_focus();
+        }
     }
     fn arm(&mut self) {
         if !self.armed {
             unsafe {
-                SetTimer(self.h, 1, 16, None);
+                SetTimer(self.h, ANIMATION_TIMER, 16, None);
             }
             self.armed = true;
             self.last = Instant::now();
+        }
+    }
+    unsafe fn schedule_feedback(&self) {
+        if let Some(until) = self.a.feedback_deadline() {
+            let millis = until.saturating_duration_since(Instant::now()).as_millis() as u32;
+            SetTimer(self.h, FEEDBACK_TIMER, millis + 1, None);
+        } else {
+            KillTimer(self.h, FEEDBACK_TIMER);
         }
     }
     unsafe fn render(&mut self) {
@@ -343,6 +392,7 @@ impl Window {
         d.g.scale(scale, scale);
         self.a.hits.clear();
         self.a.edit = None;
+        self.a.version_scrollbar = None;
         let modal = self.a.modal;
         let popup = matches!(modal, Some(Modal::Draft | Modal::Projects | Modal::Folder));
         let mut ui = Ui {
@@ -600,6 +650,7 @@ impl Window {
         }
         let old = self.a.page;
         let modal = self.a.modal;
+        let official = self.a.official;
         self.a.focus = Some(id);
         match id {
             Action::Min => {
@@ -620,6 +671,10 @@ impl Window {
             Action::Close => {
                 PostMessageW(self.h, WM_CLOSE, 0, 0);
                 return;
+            }
+            Action::CopyInstall(field) => {
+                let value = self.a.install_value(field);
+                self.a.copy_feedback = Some((field, copy_text(self.h, &value)));
             }
             Action::Zip => {
                 let mut filename = [0u16; 32768];
@@ -656,19 +711,53 @@ impl Window {
             self.a.pressed = None;
             self.backdrop = None;
         }
+        if old != self.a.page || modal != self.a.modal || official != self.a.official {
+            self.wheel_delta = 0;
+        }
         self.render();
         self.restore_focus();
         self.arm();
+        self.schedule_feedback();
     }
-    fn hit(&self, l: isize) -> Option<Action> {
+    fn client_point(&self, l: isize) -> (f32, f32) {
         let (x, y) = coord(l);
         let f = self.s.dpi as f32 / 96.;
+        (x as f32 / f, y as f32 / f)
+    }
+    fn hit(&self, l: isize) -> Option<Action> {
+        let (x, y) = self.client_point(l);
         self.a
             .hits
             .iter()
             .rev()
-            .find(|(_, b)| b.contains(x as f32 / f, y as f32 / f))
+            .find(|(_, b)| b.contains(x, y))
             .map(|(a, _)| *a)
+    }
+    fn focused_version(&self) -> Option<usize> {
+        if self.a.modal.is_none() && self.a.page == Page::Detail {
+            match self.a.focus {
+                Some(Action::Install(i) | Action::Info(i) | Action::Global(i)) => Some(i),
+                _ => None,
+            }
+        } else {
+            None
+        }
+    }
+    unsafe fn scroll_versions(&mut self, offset: usize) {
+        if self.a.scroll != offset {
+            let focused = !GetFocus().is_null();
+            self.a.scroll = offset;
+            self.a.hover = None;
+            self.render();
+            if focused {
+                self.restore_focus();
+            }
+        }
+    }
+    unsafe fn drag_scrollbar(&mut self, y: f32) {
+        if let (Some(grab), Some(bar)) = (self.scrollbar_grab, &self.a.version_scrollbar) {
+            self.scroll_versions(bar.offset_at(y, grab));
+        }
     }
     unsafe fn handle(&mut self, msg: &MSG) -> bool {
         let source = msg.hwnd;
@@ -707,7 +796,7 @@ impl Window {
                     self.render();
                 }
             }
-            WM_TIMER if ours => {
+            WM_TIMER if ours && msg.wParam == ANIMATION_TIMER => {
                 let now = Instant::now();
                 let dt = (now - self.last).as_secs_f32();
                 self.last = now;
@@ -716,22 +805,48 @@ impl Window {
                 let active = self.a.tick(dt);
                 self.render();
                 if modal != self.a.modal {
+                    self.wheel_delta = 0;
                     self.restore_focus();
+                    self.schedule_feedback();
                 }
                 if !active && self.transition.is_none() {
-                    KillTimer(self.h, 1);
+                    KillTimer(self.h, ANIMATION_TIMER);
                     self.armed = false;
                 }
             }
+            WM_TIMER if ours && msg.wParam == FEEDBACK_TIMER => {
+                if self.a.expire_feedback(Instant::now()) {
+                    self.backdrop = None;
+                    self.render();
+                }
+                self.schedule_feedback();
+            }
             WM_MOUSEMOVE if ours => {
+                let (x, y) = self.client_point(msg.lParam);
+                if self.scrollbar_grab.is_some() {
+                    if GetCapture() == self.h {
+                        self.drag_scrollbar(y);
+                        return true;
+                    }
+                    self.scrollbar_grab = None;
+                }
                 let hit = self.hit(msg.lParam);
+                let over_track = self
+                    .a
+                    .version_scrollbar
+                    .as_ref()
+                    .is_some_and(|bar| bar.track.contains(x, y));
                 if hit != self.a.hover {
                     self.a.hover = hit;
                     self.arm();
                 }
                 SetCursor(LoadCursorW(
                     null_mut(),
-                    if hit.is_some() { IDC_HAND } else { IDC_ARROW },
+                    if hit.is_some() || over_track {
+                        IDC_HAND
+                    } else {
+                        IDC_ARROW
+                    },
                 ));
                 let mut track = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -746,6 +861,25 @@ impl Window {
                 self.arm();
             }
             WM_LBUTTONDOWN if ours => {
+                self.scrollbar_grab = None;
+                let (x, y) = self.client_point(msg.lParam);
+                if let Some(bar) = self
+                    .a
+                    .version_scrollbar
+                    .as_ref()
+                    .filter(|bar| bar.track.contains(x, y))
+                {
+                    let grab = if bar.thumb.contains(x, y) {
+                        y - bar.thumb.y
+                    } else {
+                        bar.thumb.h / 2.
+                    };
+                    self.scrollbar_grab = Some(grab);
+                    self.a.pressed = None;
+                    SetCapture(self.h);
+                    self.drag_scrollbar(y);
+                    return true;
+                }
                 self.a.keyboard = false;
                 self.a.pressed = self.hit(msg.lParam);
                 self.a.focus = self.a.pressed;
@@ -753,6 +887,14 @@ impl Window {
                 self.arm();
             }
             WM_LBUTTONUP if ours => {
+                if self.scrollbar_grab.is_some() {
+                    if GetCapture() == self.h {
+                        self.drag_scrollbar(self.client_point(msg.lParam).1);
+                        ReleaseCapture();
+                    }
+                    self.scrollbar_grab = None;
+                    return true;
+                }
                 ReleaseCapture();
                 let hit = self.hit(msg.lParam);
                 let press = self.a.pressed.take();
@@ -763,14 +905,24 @@ impl Window {
                 }
             }
             WM_MOUSEWHEEL => {
-                let delta = (msg.wParam >> 16) as i16;
-                let id = if delta > 0 {
-                    Action::ScrollUp
-                } else {
-                    Action::ScrollDown
-                };
-                self.a.apply(id);
-                self.render();
+                const WHEEL_STEP: i32 = 120;
+                self.wheel_delta += (msg.wParam >> 16) as i16 as i32;
+                let steps = self.wheel_delta / WHEEL_STEP;
+                self.wheel_delta %= WHEEL_STEP;
+                if steps == 0 {
+                    return true;
+                }
+                if let Some(bar) = &self.a.version_scrollbar {
+                    let offset = self.a.scroll.saturating_add_signed(-steps as isize);
+                    self.scroll_versions(offset.min(bar.max_offset));
+                } else if self.a.modal.is_some() && self.a.overlay_max_scroll != 0 {
+                    self.a.overlay_scroll = self
+                        .a
+                        .overlay_scroll
+                        .saturating_add_signed(-steps as isize)
+                        .min(self.a.overlay_max_scroll);
+                    self.render();
+                }
             }
             WM_KEYDOWN => {
                 let key = msg.wParam as u16;
@@ -818,33 +970,28 @@ impl Window {
                         });
                         return true;
                     }
-                    if let Some(Action::Install(i) | Action::Info(i) | Action::Global(i)) =
-                        self.a.focus
+                    if let Some(i) = self.focused_version()
+                        && matches!(key, VK_UP | VK_DOWN | VK_HOME | VK_END)
                     {
-                        if matches!(key, VK_UP | VK_DOWN | VK_HOME | VK_END) {
-                            let len = self.a.versions().len();
-                            if len > 0 {
-                                let index = match key {
-                                    VK_HOME => 0,
-                                    VK_END => len - 1,
-                                    VK_UP => i.saturating_sub(1),
-                                    _ => (i + 1).min(len - 1),
-                                };
-                                let visible = len - self.a.max_scroll;
-                                self.a.scroll = self
-                                    .a
-                                    .scroll
-                                    .min(index)
-                                    .max((index + 1).saturating_sub(visible));
-                                self.a.focus = Some(if self.a.official {
-                                    Action::Install(index)
-                                } else {
-                                    Action::Info(index)
-                                });
-                                self.render();
+                        let len = self.a.versions().len();
+                        if len > 0 {
+                            let index = match key {
+                                VK_HOME => 0,
+                                VK_END => len - 1,
+                                VK_UP => i.saturating_sub(1),
+                                _ => i + 1,
                             }
-                            return true;
+                            .min(len - 1);
+                            self.a.reveal_version(index);
+                            self.a.focus = Some(if self.a.official {
+                                Action::Install(index)
+                            } else {
+                                Action::Info(index)
+                            });
+                            self.render();
+                            self.restore_focus();
                         }
+                        return true;
                     }
                 }
                 if key == VK_TAB || matches!(key, VK_DOWN | VK_UP | VK_LEFT | VK_RIGHT) {
@@ -895,6 +1042,13 @@ impl Window {
                         self.restore_focus();
                     }
                 } else if key == VK_RETURN || key == VK_SPACE {
+                    if let Some(index) = self.focused_version()
+                        && index < self.a.versions().len()
+                        && !self.a.hits.iter().any(|(id, _)| Some(*id) == self.a.focus)
+                    {
+                        self.a.reveal_version(index);
+                        self.render();
+                    }
                     if let Some(id) = self
                         .a
                         .focus
@@ -982,6 +1136,8 @@ pub fn run() {
             last: Instant::now(),
             epoch: Instant::now(),
             armed: false,
+            scrollbar_grab: None,
+            wheel_delta: 0,
             assets,
         };
         SetWindowLongPtrW(h, GWLP_USERDATA, &*win.s as *const Surface as isize);

@@ -194,6 +194,8 @@ impl Drop for Graphics {
 pub struct Assets {
     family: *mut GpFontFamily,
     fonts: RefCell<HashMap<(i32, bool), *mut GpFont>>,
+    mono_font: *mut GpFont,
+    mono_format: *mut GpStringFormat,
     art: Image,
     token: usize,
 }
@@ -217,12 +219,31 @@ impl Assets {
             if family.is_null() {
                 GdipGetGenericFontFamilySansSerif(&mut family);
             }
+            let mut mono_family = null_mut();
+            GdipCreateFontFamilyFromName(wide("Consolas").as_ptr(), null_mut(), &mut mono_family);
+            if mono_family.is_null() {
+                GdipGetGenericFontFamilyMonospace(&mut mono_family);
+            }
+            let mut mono_font = null_mut();
+            GdipCreateFont(
+                mono_family,
+                13.,
+                FontStyleRegular,
+                UnitPixel,
+                &mut mono_font,
+            );
+            GdipDeleteFontFamily(mono_family);
+            let mut mono_format = null_mut();
+            GdipCreateStringFormat(StringFormatFlagsLineLimit, 0, &mut mono_format);
+            GdipSetStringFormatTrimming(mono_format, StringTrimmingEllipsisCharacter);
             let mut b = null_mut();
             let art = include_bytes!("tool-art.bgra");
             GdipCreateBitmapFromScan0(320, 320, 1280, 0x26200a, art.as_ptr(), &mut b);
             Self {
                 family,
                 fonts: Default::default(),
+                mono_font,
+                mono_format,
                 art: Image(b),
                 token,
             }
@@ -236,6 +257,8 @@ impl Drop for Assets {
                 GdipDeleteFont(f);
             }
             GdipDeleteFontFamily(self.family);
+            GdipDeleteFont(self.mono_font);
+            GdipDeleteStringFormat(self.mono_format);
             GdipDisposeImage(self.art.0.cast());
             self.art.0 = null_mut();
             GdiplusShutdown(self.token);
@@ -334,6 +357,39 @@ impl Draw<'_> {
             );
             GdipDeleteBrush(brush.cast());
             GdipDeleteStringFormat(fmt);
+        }
+    }
+    pub fn mono_height(&self, width: f32, s: &str) -> f32 {
+        unsafe {
+            let mut bounds = r(0., 0., 0., 0.).raw();
+            GdipMeasureString(
+                self.g.0,
+                wide(s).as_ptr(),
+                -1,
+                self.assets.mono_font,
+                &r(0., 0., width, 0.).raw(),
+                self.assets.mono_format,
+                &mut bounds,
+                null_mut(),
+                null_mut(),
+            );
+            bounds.Height.ceil() + 2.
+        }
+    }
+    pub fn mono_label(&self, b: R, s: &str) {
+        unsafe {
+            let mut brush = null_mut();
+            GdipCreateSolidFill(INK, &mut brush);
+            GdipDrawString(
+                self.g.0,
+                wide(s).as_ptr(),
+                -1,
+                self.assets.mono_font,
+                &b.raw(),
+                self.assets.mono_format,
+                brush.cast(),
+            );
+            GdipDeleteBrush(brush.cast());
         }
     }
     pub fn art(&self, i: usize, b: R, angle: f32) {
