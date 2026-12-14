@@ -5,6 +5,35 @@ use std::{
 };
 use windows_sys::Win32::Graphics::GdiPlus::*;
 
+#[path = "text.rs"]
+mod text;
+
+pub const FONT_FACE: &str = "Microsoft YaHei UI";
+#[derive(Clone, Copy, Hash, Eq, PartialEq)]
+pub struct Text {
+    pub size: i32,
+    bold: bool,
+}
+impl Text {
+    const fn regular(size: i32) -> Self {
+        Self { size, bold: false }
+    }
+    const fn strong(size: i32) -> Self {
+        Self { size, bold: true }
+    }
+    pub const CAPTION: Self = Self::regular(12);
+    pub const NOTE: Self = Self::regular(13);
+    pub const BODY: Self = Self::regular(14);
+    pub const NAV: Self = Self::regular(15);
+    pub const ITEM: Self = Self::regular(16);
+    pub const SECTION: Self = Self::strong(16);
+    pub const VERSION: Self = Self::strong(18);
+    pub const DIALOG: Self = Self::strong(20);
+    pub const HEADLINE: Self = Self::strong(22);
+    pub const TOOL: Self = Self::strong(24);
+    pub const PAGE: Self = Self::strong(26);
+}
+
 pub const BG: u32 = 0xfffcfbf8;
 pub const PAPER: u32 = 0xffffffff;
 pub const SIDE: u32 = 0xfff2f0eb;
@@ -198,6 +227,7 @@ impl Drop for Graphics {
     }
 }
 pub struct Assets {
+    text: Option<RefCell<text::Renderer>>,
     family: *mut GpFontFamily,
     fonts: RefCell<HashMap<(i32, bool), *mut GpFont>>,
     mono_font: *mut GpFont,
@@ -217,11 +247,7 @@ impl Assets {
             };
             assert_eq!(GdiplusStartup(&mut token, &input, null_mut()), 0);
             let mut family = null_mut();
-            GdipCreateFontFamilyFromName(
-                wide("Microsoft YaHei UI").as_ptr(),
-                null_mut(),
-                &mut family,
-            );
+            GdipCreateFontFamilyFromName(wide(FONT_FACE).as_ptr(), null_mut(), &mut family);
             if family.is_null() {
                 GdipGetGenericFontFamilySansSerif(&mut family);
             }
@@ -246,6 +272,7 @@ impl Assets {
             let art = include_bytes!("tool-art.bgra");
             GdipCreateBitmapFromScan0(320, 320, 1280, 0x26200a, art.as_ptr(), &mut b);
             Self {
+                text: text::Renderer::new().ok().map(RefCell::new),
                 family,
                 fonts: Default::default(),
                 mono_font,
@@ -259,6 +286,7 @@ impl Assets {
 impl Drop for Assets {
     fn drop(&mut self) {
         unsafe {
+            drop(self.text.take());
             for (_, f) in self.fonts.get_mut().drain() {
                 GdipDeleteFont(f);
             }
@@ -348,7 +376,13 @@ impl Draw<'_> {
             })
     }
     /// Natural width of a single line, so layouts can size label columns from the text.
-    pub fn text_width(&self, s: &str, size: i32, bold: bool) -> f32 {
+    pub fn text_width(&self, s: &str, style: Text) -> f32 {
+        if let Some(renderer) = &self.assets.text
+            && let Result::Ok(width) = renderer.borrow_mut().width(s, style)
+        {
+            return width;
+        }
+        let Text { size, bold } = style;
         unsafe {
             let mut fmt = null_mut();
             GdipCreateStringFormat(StringFormatFlagsNoWrap, 0, &mut fmt);
@@ -368,7 +402,17 @@ impl Draw<'_> {
             bounds.Width
         }
     }
-    pub fn label(&self, b: R, s: &str, size: i32, bold: bool, c: u32, align: i32) {
+    pub fn label(&self, b: R, s: &str, style: Text, c: u32, align: i32) {
+        if s.is_empty() || b.w <= 0. || b.h <= 0. {
+            return;
+        }
+        if let Some(renderer) = &self.assets.text
+            && renderer.borrow_mut().paint(&self.g, b, s, style, c, align)
+        {
+            return;
+        }
+        // Retain GDI+ if the native text renderer is unavailable.
+        let Text { size, bold } = style;
         unsafe {
             let font = self.font(size, bold);
             let mut fmt = null_mut();

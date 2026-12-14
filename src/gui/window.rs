@@ -23,7 +23,7 @@ use windows_sys::Win32::{
         Ole::CF_UNICODETEXT,
     },
     UI::{
-        Controls::{DRAWITEMSTRUCT, Dialogs::*, EM_SETSEL},
+        Controls::{DRAWITEMSTRUCT, Dialogs::*, EM_SETMARGINS, EM_SETSEL},
         HiDpi::*,
         Input::KeyboardAndMouse::*,
         WindowsAndMessaging::*,
@@ -633,7 +633,7 @@ impl Window {
             self.editing = Some(id);
             if self.font.is_null() {
                 self.font = CreateFontW(
-                    -at(14.),
+                    -at(Text::BODY.size as f32),
                     0,
                     0,
                     0,
@@ -646,14 +646,43 @@ impl Window {
                     0,
                     CLEARTYPE_QUALITY as u32,
                     0,
-                    wide("Microsoft YaHei UI").as_ptr(),
+                    wide(FONT_FACE).as_ptr(),
                 );
             }
             SendMessageW(self.editor, WM_SETFONT, self.font as usize, 1);
+            if !multi {
+                SendMessageW(
+                    self.editor,
+                    EM_SETMARGINS,
+                    (EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize,
+                    0,
+                );
+            }
             SendMessageW(self.editor, EM_SETSEL as u32, 0, -1);
             SetFocus(self.editor);
         }
-        MoveWindow(self.editor, at(b.x), at(b.y), at(b.w), at(b.h), 1);
+        // Borderless single-line EDIT starts at the top of its client rectangle.
+        let mut height = at(b.h);
+        if id != Action::Rules {
+            let dc = GetDC(self.editor);
+            if !dc.is_null() {
+                let old = SelectObject(dc, self.font);
+                let mut metrics: TEXTMETRICW = zeroed();
+                if GetTextMetricsW(dc, &mut metrics) != 0 {
+                    height = metrics.tmHeight.min(height);
+                }
+                SelectObject(dc, old);
+                ReleaseDC(self.editor, dc);
+            }
+        }
+        MoveWindow(
+            self.editor,
+            at(b.x),
+            at(b.y) + (at(b.h) - height) / 2,
+            at(b.w),
+            height,
+            1,
+        );
     }
     unsafe fn activate(&mut self, id: Action) {
         if (self.a.projects.writing || self.a.projects.planning)

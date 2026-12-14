@@ -9,6 +9,15 @@ fn project_status_color(status: VersionStatus) -> u32 {
         _ => MUTED,
     }
 }
+#[derive(Clone, Copy, PartialEq)]
+enum Button {
+    Quiet,
+    Primary,
+    Secondary,
+    Accent,
+    Soft,
+    Disabled,
+}
 pub struct Ui<'a, 'b> {
     pub a: &'a mut App,
     pub d: &'a Draw<'b>,
@@ -45,35 +54,46 @@ impl Ui<'_, '_> {
             );
         }
     }
-    fn button(&mut self, id: Action, b: R, s: &str, icon: &str, kind: u8) {
-        let disabled = kind == 5;
+    fn button(&mut self, id: Action, b: R, s: &str, icon: &str, kind: Button) {
+        let disabled = kind == Button::Disabled;
         if !disabled {
             self.hit(id, b);
         }
         let h = if disabled { 0. } else { self.hover(id) };
         let p = if disabled { 0. } else { self.press(id) };
-        let b = b.inset(p * 1.4).shift(0., if kind == 1 { -h } else { 0. });
         let (bg, ink, border) = match kind {
-            1 => (mix(RED, 0xff942d1b, h), PAPER, 0xffa4361e),
-            2 => (mix(PAPER, SOFT, h), INK, 0xffd1cfc7),
-            3 => (mix(PEACH, 0xfff5d9c9, h), RED, 0),
-            4 => (mix(SOFT, LINE, h), MUTED, 0),
-            5 => (SOFT, if s.is_empty() { 0xffaaa69d } else { MUTED }, LINE),
-            _ => (mix(0x00f4f1ec, 0xfff4f1ec, h), MUTED, 0),
+            Button::Primary => (mix(RED, 0xff922913, h), PAPER, 0),
+            Button::Secondary => (mix(PAPER, SOFT, h), INK, 0xffdedbd5),
+            Button::Accent => (mix(PEACH, 0xfff5d9c9, h), RED, 0),
+            Button::Soft => (mix(SOFT, LINE, h), INK, 0),
+            Button::Disabled => (SOFT, 0xff89867f, 0),
+            Button::Quiet => (mix(0x00eeeae4, 0xffeeeae4, h), MUTED, 0),
         };
-        if kind == 1 || kind == 2 {
-            self.shadow(b, b.h / 2., 0.4 + h * 0.4);
-        }
-        self.d.box_(b, b.h / 2., bg, border);
+        let radius = if b.h <= 32. { 6. } else { 8. };
+        self.d.box_(
+            b,
+            radius,
+            mix(
+                bg,
+                if kind == Button::Primary {
+                    0xff78200f
+                } else {
+                    LINE
+                },
+                p,
+            ),
+            border,
+        );
         if icon.is_empty() {
-            self.d.label(b, s, 13, !disabled, ink, 1)
+            self.d.label(b, s, Text::BODY, ink, 1)
         } else {
             let size = 16.;
-            let x = if s.is_empty() {
-                b.x + (b.w - size) / 2.
+            let group = if s.is_empty() {
+                size
             } else {
-                b.x + 10.
+                (size + 6. + self.d.text_width(s, Text::BODY).ceil()).min(b.w - 8.)
             };
+            let x = b.x + (b.w - group) / 2.;
             let y = b.y + (b.h - size) / 2.;
             let saved = self.d.g.save();
             self.d.g.translate(x + 8., y + 8.);
@@ -101,17 +121,18 @@ impl Ui<'_, '_> {
                 ink,
             );
             self.d.g.restore(saved);
-            self.d.label(
-                r(x + 20., b.y, b.w - (x - b.x) - 24., b.h),
-                s,
-                13,
-                !disabled,
-                ink,
-                0,
-            );
+            if !s.is_empty() {
+                self.d.label(
+                    r(x + 22., b.y, b.x + b.w - x - 25., b.h),
+                    s,
+                    Text::BODY,
+                    ink,
+                    0,
+                );
+            }
         }
         if !disabled {
-            self.ring(id, b, b.h / 2.);
+            self.ring(id, b, radius);
         }
     }
     fn field(&mut self, id: Action, b: R, placeholder: &str) {
@@ -141,8 +162,7 @@ impl Ui<'_, '_> {
             self.d.label(
                 inner,
                 if text.is_empty() { placeholder } else { text },
-                14,
-                false,
+                Text::BODY,
                 if text.is_empty() { MUTED } else { INK },
                 0,
             );
@@ -162,7 +182,7 @@ impl Ui<'_, '_> {
         self.d.icon("package", r(-10., -10., 20., 20.), PAPER);
         self.d.g.restore(saved);
         self.d
-            .label(r(51., 0., 100., title), "Cart", 22, true, INK, 0);
+            .label(r(51., 0., 100., title), "Cart", Text::HEADLINE, INK, 0);
         for (i, (id, icon)) in [(Min, "min"), (Max, "max"), (Close, "close")]
             .into_iter()
             .enumerate()
@@ -217,34 +237,30 @@ impl Ui<'_, '_> {
                     | (Settings, Page::Settings)
             );
             self.hit(id, b);
-            let hov = self.hover(id);
-            let b = b
-                .shift(
-                    if side { 2. * hov } else { 0. },
-                    if side { 0. } else { -hov },
-                )
-                .inset(self.press(id));
-            if active {
-                self.shadow(b, 15., 0.8);
-            }
+            let hov = self.hover(id).max(self.press(id));
             self.d.box_(
                 b,
-                15.,
+                9.,
                 if active {
                     PAPER
                 } else {
                     mix(SIDE, 0xffe9e6e0, hov)
                 },
-                if active { 0x14393123 } else { 0 },
+                0,
             );
             self.d.icon(
                 ic,
                 r(b.x + 13., b.y + (b.h - 18.) / 2., 18., 18.),
                 if active { RED } else { MUTED },
             );
-            self.d
-                .label(r(b.x + 42., b.y, b.w - 43., b.h), s, 15, active, INK, 0);
-            self.ring(id, b, 14.);
+            self.d.label(
+                r(b.x + 42., b.y, b.w - 43., b.h),
+                s,
+                Text::NAV,
+                if active { RED } else { INK },
+                0,
+            );
+            self.ring(id, b, 9.);
         }
         let by = h - 31.;
         self.d.box_(r(0., by, w, 31.), 0., 0xfff7f6f2, 0);
@@ -274,8 +290,7 @@ impl Ui<'_, '_> {
                 30.,
             ),
             status,
-            12,
-            false,
+            Text::CAPTION,
             if project_error.is_some() { RED } else { MUTED },
             0,
         );
@@ -285,11 +300,17 @@ impl Ui<'_, '_> {
                 r(w - 165., by + 3., 50., 25.),
                 "详情",
                 "",
-                3,
+                Button::Accent,
             );
         }
         self.d.line(w - 108., by + 8., w - 108., by + 23., LINE, 1.);
-        self.button(Log, r(w - 105., by + 3., 102., 25.), "操作日志", "log", 0);
+        self.button(
+            Log,
+            r(w - 105., by + 3., 102., 25.),
+            "操作日志",
+            "log",
+            Button::Quiet,
+        );
     }
     pub fn content(&self) -> R {
         if self.w >= 790. {
@@ -326,8 +347,7 @@ impl Ui<'_, '_> {
         self.d.label(
             r(b.x, b.y, b.w - 170., if compact { 39. } else { 42. }),
             "本机工具",
-            if compact { 22 } else { 28 },
-            true,
+            if compact { Text::HEADLINE } else { Text::PAGE },
             INK,
             0,
         );
@@ -355,29 +375,28 @@ impl Ui<'_, '_> {
             self.d.label(
                 r(b.x, b.y + 40., b.w - if pager { 155. } else { 0. }, 24.),
                 &status,
-                13,
-                false,
+                Text::NOTE,
                 MUTED,
                 0,
             );
         }
         self.button(
             Refresh,
-            r(b.x + b.w - 153., b.y + 7., 35., 35.),
+            r(b.x + b.w - 154., b.y + 6., 36., 36.),
             "",
             "refresh",
             if self.a.local_loading || self.a.global_work {
-                5
+                Button::Disabled
             } else {
-                4
+                Button::Soft
             },
         );
         self.button(
             Pick,
-            r(b.x + b.w - 110., b.y + 6., 110., 37.),
+            r(b.x + b.w - 110., b.y + 6., 110., 36.),
             "安装版本",
             "download",
-            1,
+            Button::Primary,
         );
         if pager {
             let x = b.x + b.w - 127.;
@@ -386,13 +405,16 @@ impl Ui<'_, '_> {
                 r(x, b.y + 43., 28., 26.),
                 "",
                 "back",
-                if self.a.home_page > 0 { 2 } else { 5 },
+                if self.a.home_page > 0 {
+                    Button::Secondary
+                } else {
+                    Button::Disabled
+                },
             );
             self.d.label(
                 r(x + 31., b.y + 43., 65., 26.),
                 &format!("{} / {}", self.a.home_page + 1, self.a.last_home_page() + 1),
-                12,
-                false,
+                Text::NOTE,
                 MUTED,
                 1,
             );
@@ -402,9 +424,9 @@ impl Ui<'_, '_> {
                 "",
                 "next",
                 if self.a.home_page < self.a.last_home_page() {
-                    2
+                    Button::Secondary
                 } else {
-                    5
+                    Button::Disabled
                 },
             );
         }
@@ -448,8 +470,7 @@ impl Ui<'_, '_> {
             self.d.label(
                 r(tx, ty, tw, if compact { 31. } else { 34. }),
                 &self.a.tools[i].name,
-                if compact { 22 } else { 26 },
-                true,
+                if compact { Text::HEADLINE } else { Text::TOOL },
                 tone,
                 0,
             );
@@ -457,8 +478,7 @@ impl Ui<'_, '_> {
                 self.d.label(
                     r(tx, ty + 34., tw, 19.),
                     self.a.tools[i].source,
-                    12,
-                    false,
+                    Text::NOTE,
                     tone,
                     0,
                 );
@@ -468,19 +488,22 @@ impl Ui<'_, '_> {
             let current = self.a.is_current(i, &global);
             let placeholder = !current && !global.chars().any(|c| c.is_ascii_digit());
             self.d
-                .label(r(tx, gy, tw, 17.), "全局版本", 12, false, tone, 0);
+                .label(r(tx, gy, tw, 17.), "全局版本", Text::NOTE, tone, 0);
             self.d.label(
                 r(tx, gy + 17., tw, 28.),
                 &global,
                 if current {
-                    23
+                    Text::HEADLINE
                 } else if placeholder {
-                    14
+                    Text::BODY
                 } else {
-                    16
+                    Text::ITEM
                 },
-                !placeholder,
-                if placeholder { mix(tone, wash, 0.5) } else { tone },
+                if placeholder {
+                    mix(tone, wash, 0.25)
+                } else {
+                    tone
+                },
                 0,
             );
             let s = self.d.g.save();
@@ -512,8 +535,7 @@ impl Ui<'_, '_> {
                         format!("{count} 个已安装 · {unavailable} 个失效")
                     }
                 },
-                13,
-                false,
+                Text::NOTE,
                 INK,
                 0,
             );
@@ -540,7 +562,7 @@ impl Ui<'_, '_> {
                 "本机工具"
             },
             "back",
-            0,
+            Button::Quiet,
         );
         if i < HOME_TOOLS {
             self.button(
@@ -548,16 +570,16 @@ impl Ui<'_, '_> {
                 r(b.x + b.w - 103., b.y, 103., bar),
                 "导入 ZIP",
                 "plus",
-                0,
+                Button::Quiet,
             );
         }
         if self.a.global(i).is_some() {
             self.button(
                 UndoGlobal,
-                r(b.x + b.w - 242., b.y, 126., bar),
+                r(b.x + b.w - 277., b.y, 126., bar),
                 "撤销全局设置",
                 "",
-                0,
+                Button::Quiet,
             );
         }
         let hh = if compact { 61. } else { 99. };
@@ -584,8 +606,7 @@ impl Ui<'_, '_> {
                 hh * 0.46,
             ),
             &self.a.tools[i].name,
-            if compact { 23 } else { 31 },
-            true,
+            if compact { Text::HEADLINE } else { Text::TOOL },
             tone,
             0,
         );
@@ -597,8 +618,7 @@ impl Ui<'_, '_> {
                 hh * 0.33,
             ),
             self.a.tools[i].source,
-            13,
-            false,
+            Text::NOTE,
             tone,
             0,
         );
@@ -608,8 +628,7 @@ impl Ui<'_, '_> {
         self.d.label(
             r(gx + 16., hero.y + hh * 0.12, 133., hh * 0.33),
             "账户全局版本",
-            12,
-            false,
+            Text::NOTE,
             tone,
             0,
         );
@@ -620,15 +639,14 @@ impl Ui<'_, '_> {
             r(gx + 16., hero.y + hh * 0.4, 133., hh * 0.5),
             &gv,
             if gv_current {
-                22
+                Text::HEADLINE
             } else if gv_placeholder {
-                14
+                Text::BODY
             } else {
-                16
+                Text::ITEM
             },
-            !gv_placeholder,
             if gv_placeholder {
-                mix(tone, wash, 0.5)
+                mix(tone, wash, 0.25)
             } else {
                 tone
             },
@@ -649,8 +667,7 @@ impl Ui<'_, '_> {
             self.d.label(
                 if id == Local { r(x, tabs, 66., th) } else { t },
                 s,
-                15,
-                selected,
+                Text::NAV,
                 if selected { INK } else { MUTED },
                 1,
             );
@@ -665,8 +682,7 @@ impl Ui<'_, '_> {
                         .filter(|v| self.a.is_installed(i, v))
                         .count()
                         .to_string(),
-                    12,
-                    true,
+                    Text::NOTE,
                     if selected { RED } else { MUTED },
                     1,
                 );
@@ -743,28 +759,30 @@ impl Ui<'_, '_> {
                 r(b.x + b.w - 155., tabs + 1., 155., th - 3.),
                 refresh_label,
                 "refresh",
-                if can_refresh { 2 } else { 5 },
+                if can_refresh {
+                    Button::Secondary
+                } else {
+                    Button::Disabled
+                },
             );
             self.d.label(
                 r(b.x + 220., tabs, b.w - 387., th),
                 &cache_status,
-                12,
-                false,
+                Text::NOTE,
                 if failed { RED } else { MUTED },
                 2,
             );
-            self.field(Search, r(b.x, y, b.w - 302., 32.), "搜索版本号或系列");
+            self.field(Search, r(b.x, y, b.w - 348., 32.), "搜索版本号或系列");
             self.switch(
                 Exact,
-                r(b.x + b.w - 292., y, 112., 32.),
+                r(b.x + b.w - 336., y, 112., 32.),
                 "精确匹配",
                 self.a.exact,
             );
             self.d.label(
-                r(b.x + b.w - 176., y, 176., 32.),
+                r(b.x + b.w - 204., y, 204., 32.),
                 &format!("{} 个版本 · Windows x64 · ZIP", v.len()),
-                12,
-                false,
+                Text::NOTE,
                 MUTED,
                 2,
             );
@@ -803,7 +821,7 @@ impl Ui<'_, '_> {
         self.d.g.clip(area);
         if v.is_empty() {
             self.d
-                .label(r(b.x, y + 3., b.w, 32.), empty_message, 15, true, INK, 1);
+                .label(r(b.x, y + 3., b.w, 32.), empty_message, Text::NAV, INK, 1);
             if clear_search || (!self.a.official && i < HOME_TOOLS) {
                 self.button(
                     if clear_search { Clear } else { Official },
@@ -814,7 +832,7 @@ impl Ui<'_, '_> {
                         "浏览官方版本"
                     },
                     "",
-                    2,
+                    Button::Secondary,
                 );
             }
         }
@@ -845,14 +863,11 @@ impl Ui<'_, '_> {
                     .line(b.x + 1., yy, b.x + b.w - 1. - gutter, yy, LINE, 1.);
             }
             if current {
-                self.d.icon(
-                    "check",
-                    r(b.x + 16., yy + (rh - 16.) / 2., 16., 16.),
-                    GREEN,
-                );
+                self.d
+                    .icon("check", r(b.x + 16., yy + (rh - 16.) / 2., 16., 16.), GREEN);
             }
             self.d
-                .label(r(b.x + 40., yy, 150., rh), ver, 18, true, INK, 0);
+                .label(r(b.x + 40., yy, 150., rh), ver, Text::VERSION, INK, 0);
             let right = b.x + b.w - 12. - gutter;
             if current {
                 let badge = if self.a.official {
@@ -863,8 +878,7 @@ impl Ui<'_, '_> {
                 self.d.label(
                     badge,
                     "全局使用中",
-                    13,
-                    false,
+                    Text::NOTE,
                     GREEN,
                     if self.a.official { 0 } else { 2 },
                 );
@@ -879,8 +893,7 @@ impl Ui<'_, '_> {
                     } else {
                         "缺少可执行文件"
                     },
-                    12,
-                    false,
+                    Text::NOTE,
                     if installed { GREEN } else { RED },
                     0,
                 );
@@ -892,7 +905,11 @@ impl Ui<'_, '_> {
                     r(right - 96., yy + (rh - 31.) / 2., 96., 31.),
                     if replace { "重新安装" } else { "安装" },
                     if replace { "" } else { "download" },
-                    if replace { 0 } else { 2 },
+                    if replace {
+                        Button::Quiet
+                    } else {
+                        Button::Secondary
+                    },
                 );
             } else {
                 if installed && !current && !self.a.local_loading {
@@ -901,7 +918,7 @@ impl Ui<'_, '_> {
                         r(right - 138., yy + (rh - 30.) / 2., 89., 30.),
                         "设为全局",
                         "",
-                        2,
+                        Button::Secondary,
                     );
                 }
                 // The row itself opens the details; the chevron only signals that.
@@ -942,8 +959,14 @@ impl Ui<'_, '_> {
     }
     fn overlay_arrows(&mut self, b: R) {
         let x = b.x + b.w - 20.;
-        self.button(ScrollUp, r(x, b.y + 4., 17., 20.), "⌃", "", 4);
-        self.button(ScrollDown, r(x, b.y + b.h - 24., 17., 20.), "⌄", "", 4);
+        self.button(ScrollUp, r(x, b.y + 4., 17., 20.), "⌃", "", Button::Soft);
+        self.button(
+            ScrollDown,
+            r(x, b.y + b.h - 24., 17., 20.),
+            "⌄",
+            "",
+            Button::Soft,
+        );
     }
     fn switch(&mut self, id: Action, b: R, s: &str, on: bool) {
         self.hit(id, b);
@@ -960,8 +983,7 @@ impl Ui<'_, '_> {
         self.d.label(
             r(b.x, b.y, b.w - 42., b.h),
             s,
-            12,
-            false,
+            Text::NOTE,
             if on { INK } else { MUTED },
             2,
         );
@@ -980,34 +1002,35 @@ impl Ui<'_, '_> {
             self.d.icon("check", box_.inset(2.), PAPER);
         }
         self.d
-            .label(r(b.x + 22., b.y, b.w - 22., b.h), s, 12, false, MUTED, 0);
+            .label(r(b.x + 22., b.y, b.w - 22., b.h), s, Text::NOTE, MUTED, 0);
         self.ring(id, b, 5.);
     }
     fn project(&mut self, b: R) {
         let tight = b.h < 405.;
         let header = if tight { 36. } else { 48. };
+        let top = b.y + (header - 36.) / 2.;
         self.d
-            .label(r(b.x, b.y, 100., header), "项目", 26, true, INK, 0);
+            .label(r(b.x, b.y, 100., header), "项目", Text::PAGE, INK, 0);
         self.button(
             Refresh,
-            r(b.x + b.w - 263., b.y, 35., 35.),
+            r(b.x + b.w - 264., top, 36., 36.),
             "",
             "refresh",
-            4,
+            Button::Soft,
         );
         self.button(
             Projects,
-            r(b.x + b.w - 220., b.y, 106., 35.),
+            r(b.x + b.w - 220., top, 106., 36.),
             "我的项目",
             "down",
-            4,
+            Button::Soft,
         );
         self.button(
             Folder,
-            r(b.x + b.w - 106., b.y, 106., 35.),
+            r(b.x + b.w - 106., top, 106., 36.),
             "选择目录",
             "folder",
-            1,
+            Button::Primary,
         );
 
         let hh = if tight { 64. } else { 85. };
@@ -1039,8 +1062,7 @@ impl Ui<'_, '_> {
         self.d.label(
             r(b.x + 72., hero.y + 6., b.w - 244., hh * 0.5),
             &name,
-            23,
-            true,
+            Text::HEADLINE,
             0xff493d2a,
             0,
         );
@@ -1050,8 +1072,7 @@ impl Ui<'_, '_> {
         self.d.label(
             r(b.x + 72., hero.y + hh * 0.49, b.w - 244., hh * 0.42),
             &path,
-            12,
-            false,
+            Text::NOTE,
             MUTED,
             0,
         );
@@ -1065,19 +1086,19 @@ impl Ui<'_, '_> {
             } else {
                 "正在读取…"
             };
-            self.d.label(cb, label, 13, true, MUTED, 1);
+            self.d.label(cb, label, Text::NOTE, MUTED, 1);
         } else if count > 0 && self.a.project_can_install() {
             self.button(
                 InstallProjectAll,
                 cb,
                 &format!("补齐本目录 ({count})"),
                 "download",
-                1,
+                Button::Primary,
             );
         } else if !self.a.projects.current_available() || self.a.inventory_error.is_some() {
-            self.d.label(cb, "本目录安装状态不可用", 13, true, RED, 1);
+            self.d.label(cb, "本目录安装状态不可用", Text::NOTE, RED, 1);
         } else {
-            self.d.label(cb, "本目录无需补齐", 13, true, GREEN, 1);
+            self.d.label(cb, "本目录无需补齐", Text::NOTE, GREEN, 1);
         }
         let y = hero.y + hh + 12.;
         let lw = b.w * 0.51;
@@ -1088,10 +1109,22 @@ impl Ui<'_, '_> {
         let max_offset = self.a.tools.len().saturating_sub(rows);
         self.a.projects.row_offset = self.a.projects.row_offset.min(max_offset);
         self.d
-            .label(r(b.x, y, lw - 60., 26.), "项目工具", 16, true, INK, 0);
+            .label(r(b.x, y, lw - 60., 26.), "项目工具", Text::ITEM, INK, 0);
         if max_offset > 0 {
-            self.button(ProjectUp, r(b.x + lw - 54., y, 24., 24.), "⌃", "", 4);
-            self.button(ProjectDown, r(b.x + lw - 26., y, 24., 24.), "⌄", "", 4);
+            self.button(
+                ProjectUp,
+                r(b.x + lw - 54., y, 24., 24.),
+                "⌃",
+                "",
+                Button::Soft,
+            );
+            self.button(
+                ProjectDown,
+                r(b.x + lw - 26., y, 24., 24.),
+                "⌄",
+                "",
+                Button::Soft,
+            );
         }
         self.d
             .box_(r(b.x, y + 30., lw, rh * rows as f32 + 8.), 16., PAPER, LINE);
@@ -1118,8 +1151,7 @@ impl Ui<'_, '_> {
             self.d.label(
                 r(row.x + 44., row.y + 1., row.w * 0.57 - 45., rh * 0.56),
                 &self.a.tools[i].name,
-                16,
-                true,
+                Text::SECTION,
                 INK,
                 0,
             );
@@ -1131,16 +1163,14 @@ impl Ui<'_, '_> {
                     rh * 0.45,
                 ),
                 result.source,
-                11,
-                false,
+                Text::CAPTION,
                 MUTED,
                 0,
             );
             self.d.label(
                 r(row.x + row.w * 0.57, row.y + 1., row.w * 0.40, rh * 0.55),
                 result.version.unwrap_or("—"),
-                15,
-                true,
+                Text::NAV,
                 INK,
                 2,
             );
@@ -1156,8 +1186,7 @@ impl Ui<'_, '_> {
                 } else {
                     result.status.label()
                 },
-                12,
-                false,
+                Text::NOTE,
                 project_status_color(result.status),
                 2,
             );
@@ -1196,13 +1225,14 @@ impl Ui<'_, '_> {
             "当前目录未设置覆盖".into()
         };
         let inherited_install = source == "父目录" && status == VersionStatus::Missing;
-        let controls = y + 60.;
-        let card_h = controls - b.y
-            + if project_install || inherited_install {
-                77.
-            } else {
-                51.
-            };
+        let controls = y + if tight { 60. } else { 68. };
+        let step = if tight { 34. } else { 38. };
+        let rows = if project_install || inherited_install {
+            3.
+        } else {
+            2.
+        };
+        let card_h = controls - b.y + rows * step + if tight { 2. } else { 4. };
         self.d.box_(r(b.x, b.y, b.w, card_h), 15., PAPER, LINE);
         self.d
             .box_(r(b.x + 1., b.y + 1., b.w - 2., head), 14., tool_wash(i), 0);
@@ -1211,16 +1241,14 @@ impl Ui<'_, '_> {
         self.d.label(
             r(b.x + head + 10., b.y, b.w - head - 20., head),
             &self.a.tools[i].name,
-            18,
-            true,
+            Text::VERSION,
             tool_tone(i),
             0,
         );
         self.d.label(
             r(x, y, w - 91., 22.),
             &format!("{version} · {source}"),
-            15,
-            true,
+            Text::NAV,
             INK,
             0,
         );
@@ -1231,37 +1259,40 @@ impl Ui<'_, '_> {
             } else {
                 status.label()
             },
-            12,
-            true,
+            Text::NOTE,
             project_status_color(status),
             2,
         );
         if let Some(path) = location {
             self.d
-                .label(r(x, y + 22., w - 28., 18.), &path, 11, false, MUTED, 0);
+                .label(r(x, y + 22., w - 28., 18.), &path, Text::CAPTION, MUTED, 0);
             self.button(
                 CopyProjectSource,
                 r(x + w - 23., y + 21., 23., 20.),
                 "",
                 "copy",
-                0,
+                Button::Quiet,
             );
         }
-        self.d
-            .label(r(x, y + 41., w, 18.), &override_label, 11, false, MUTED, 0);
-        let btn = r(x, controls, 118., 24.);
+        self.d.label(
+            r(x, y + 41., w, 18.),
+            &override_label,
+            Text::CAPTION,
+            MUTED,
+            0,
+        );
+        let btn = r(x, controls, 126., 30.);
         let draft = self.a.draft.clone();
         if self.a.modal == Some(Modal::Draft) || (ready && !self.a.project_choices().is_empty()) {
-            self.button(Draft, btn, "改用本机版本", "down", 2);
+            self.button(Draft, btn, "改用本机版本", "down", Button::Secondary);
             self.d.label(
-                r(x + 124., btn.y, w - 124., btn.h),
+                r(x + 134., btn.y, w - 134., btn.h),
                 if draft.is_empty() {
                     "请选择"
                 } else {
                     &draft
                 },
-                13,
-                !draft.is_empty(),
+                Text::NOTE,
                 INK,
                 0,
             );
@@ -1273,26 +1304,28 @@ impl Ui<'_, '_> {
                 } else {
                     "本机版本选择不可用"
                 },
-                12,
-                false,
+                Text::NOTE,
                 MUTED,
                 0,
             );
         }
-        let save = r(x, controls + 25., 100., 24.);
+        let save = r(x, controls + step, 108., 30.);
         self.button(
             Save,
             save,
             "保存项目版本",
             "",
-            if self.a.can_save_project() { 1 } else { 5 },
+            if self.a.can_save_project() {
+                Button::Primary
+            } else {
+                Button::Disabled
+            },
         );
         if self.a.just_saved() {
             self.d.label(
-                r(x + 104., save.y, 45., save.h),
+                r(x + 114., save.y, 45., save.h),
                 "已保存",
-                12,
-                true,
+                Text::NOTE,
                 GREEN,
                 0,
             );
@@ -1300,27 +1333,35 @@ impl Ui<'_, '_> {
         if has_override {
             self.button(
                 Remove,
-                r(x + w - 80., save.y, 80., 24.),
+                r(x + w - 80., save.y, 80., 30.),
                 "移除覆盖",
                 "",
-                if ready { 0 } else { 5 },
+                if ready {
+                    Button::Quiet
+                } else {
+                    Button::Disabled
+                },
             );
         }
-        let install = r(x, controls + 50., 114., 24.);
+        let install = r(x, controls + 2. * step, 122., 30.);
         if project_install {
             self.button(
                 InstallProject,
                 install,
                 "安装所需版本",
                 "",
-                if self.a.project_can_install() { 1 } else { 5 },
+                if self.a.project_can_install() {
+                    Button::Primary
+                } else {
+                    Button::Disabled
+                },
             );
             self.button(
                 ProjectOfficial,
-                r(x + 119., install.y, 81., 24.),
+                r(x + 130., install.y, 81., 30.),
                 "官方版本",
                 "",
-                0,
+                Button::Quiet,
             );
         } else if inherited_install {
             self.button(
@@ -1328,7 +1369,11 @@ impl Ui<'_, '_> {
                 install,
                 "转到父配置目录",
                 "",
-                if ready { 2 } else { 5 },
+                if ready {
+                    Button::Secondary
+                } else {
+                    Button::Disabled
+                },
             );
         }
     }
@@ -1336,7 +1381,7 @@ impl Ui<'_, '_> {
         let tight = b.h < 390.;
         let hdr = if tight { 42. } else { 58. };
         self.d
-            .label(r(b.x, b.y, 180., hdr), "设置", 26, true, INK, 0);
+            .label(r(b.x, b.y, 180., hdr), "设置", Text::PAGE, INK, 0);
         let status = self
             .a
             .settings_status
@@ -1370,10 +1415,19 @@ impl Ui<'_, '_> {
         {
             self.button(
                 action,
-                r(b.x + b.w - 304. + index as f32 * 103., b.y + 2., 98., 34.),
+                r(
+                    b.x + b.w - 304. + index as f32 * 103.,
+                    b.y + (hdr - 36.) / 2.,
+                    98.,
+                    36.,
+                ),
                 name,
                 icon,
-                if busy || !enabled { 5 } else { 0 },
+                if busy || !enabled {
+                    Button::Disabled
+                } else {
+                    Button::Quiet
+                },
             );
         }
         let mut y = b.y + hdr + 3.;
@@ -1382,8 +1436,7 @@ impl Ui<'_, '_> {
         self.d.label(
             r(b.x + 15., y + 3., 180., 27.),
             "终端集成",
-            13,
-            true,
+            Text::NOTE,
             MUTED,
             0,
         );
@@ -1438,8 +1491,7 @@ impl Ui<'_, '_> {
                 } else {
                     "● 已关闭"
                 },
-                12,
-                false,
+                Text::NOTE,
                 if self.a.settings[i] { GREEN } else { MUTED },
                 2,
             );
@@ -1452,8 +1504,7 @@ impl Ui<'_, '_> {
         self.d.label(
             r(b.x + 15., y + 3., 200., 27.),
             "安装与工具规则",
-            13,
-            true,
+            Text::NOTE,
             MUTED,
             0,
         );
@@ -1473,8 +1524,7 @@ impl Ui<'_, '_> {
                 |error| error.clone(),
                 |root| format!("CART_INSTALL_ROOT　{}", root.display()),
             ),
-            12,
-            false,
+            Text::NOTE,
             MUTED,
             0,
         );
@@ -1495,20 +1545,24 @@ impl Ui<'_, '_> {
         );
         self.button(
             Rules,
-            r(b.x + b.w - 256., y + (rh - 32.) / 2., 128., 32.),
+            r(b.x + b.w - 277., y + (rh - 32.) / 2., 133., 32.),
             "编辑 tools.toml…",
             "",
-            if busy || self.a.root.is_err() { 5 } else { 2 },
+            if busy || self.a.root.is_err() {
+                Button::Disabled
+            } else {
+                Button::Secondary
+            },
         );
         self.button(
             Shims,
-            r(b.x + b.w - 121., y + (rh - 32.) / 2., 111., 32.),
+            r(b.x + b.w - 136., y + (rh - 32.) / 2., 120., 32.),
             "刷新工具启动器",
             "",
             if busy || !managed || self.a.root.is_err() {
-                5
+                Button::Disabled
             } else {
-                2
+                Button::Secondary
             },
         );
     }
@@ -1517,12 +1571,11 @@ impl Ui<'_, '_> {
         self.d.box_(box_, 12., SOFT, 0);
         self.d.icon(ic, box_.inset(8.), MUTED);
         self.d
-            .label(r(x + 63., y + 1., w - 66., h * 0.55), s, 16, true, INK, 0);
+            .label(r(x + 63., y + 1., w - 66., h * 0.55), s, Text::ITEM, INK, 0);
         self.d.label(
             r(x + 63., y + h * 0.53, w - 66., h * 0.42),
             desc,
-            12,
-            false,
+            Text::NOTE,
             MUTED,
             0,
         );
@@ -1608,15 +1661,14 @@ impl Ui<'_, '_> {
                 r(x + width - 73., panel.y + 8., 64., 33.),
                 "定位",
                 "",
-                2,
+                Button::Secondary,
             );
         }
         if items.is_empty() && m == Modal::Projects {
             self.d.label(
                 r(x + 8., yy, width - 16., rh),
                 "尚未选择目录",
-                13,
-                false,
+                Text::NOTE,
                 MUTED,
                 1,
             );
@@ -1706,14 +1758,18 @@ impl Ui<'_, '_> {
                     if m == Modal::Projects { 26. } else { rh },
                 ),
                 label,
-                14,
-                on,
+                Text::BODY,
                 INK,
                 0,
             );
             if m == Modal::Projects {
-                self.d
-                    .label(r(tx, row.y + 23., row.w - 44., 21.), s, 11, false, MUTED, 0);
+                self.d.label(
+                    r(tx, row.y + 23., row.w - 44., 21.),
+                    s,
+                    Text::CAPTION,
+                    MUTED,
+                    0,
+                );
             }
             if on {
                 self.d.icon(
@@ -1731,8 +1787,7 @@ impl Ui<'_, '_> {
             self.d.label(
                 r(x + 8., panel.y + height - 27., width - 16., 24.),
                 &self.a.error,
-                12,
-                false,
+                Text::NOTE,
                 RED,
                 0,
             );
@@ -1742,8 +1797,7 @@ impl Ui<'_, '_> {
                 self.d.label(
                     r(x + 10., panel.y + height - 66., width - 20., 24.),
                     &self.a.error,
-                    12,
-                    false,
+                    Text::NOTE,
                     RED,
                     0,
                 );
@@ -1753,7 +1807,7 @@ impl Ui<'_, '_> {
                 r(x + 9., panel.y + height - 40., width - 18., 32.),
                 "选择此目录",
                 "",
-                1,
+                Button::Primary,
             );
         }
     }
@@ -1829,16 +1883,20 @@ impl Ui<'_, '_> {
             }
             Modal::InstallError => ("安装任务失败".into(), "", 330., true),
             Modal::Info => {
-                let height = self.a.selected_installation.as_ref().map_or(220., |install| {
-                    let home = install.home.to_string_lossy();
-                    let exe = install.exe.to_string_lossy();
-                    body_top
-                        + self.copy_field_height(cw, &home)
-                        + 6.
-                        + self.copy_field_height(cw, &exe)
-                        + 50.
-                        + if self.a.is_current(i, &v) { 39. } else { 0. }
-                });
+                let height = self
+                    .a
+                    .selected_installation
+                    .as_ref()
+                    .map_or(220., |install| {
+                        let home = install.home.to_string_lossy();
+                        let exe = install.exe.to_string_lossy();
+                        body_top
+                            + self.copy_field_height(cw, &home)
+                            + 6.
+                            + self.copy_field_height(cw, &exe)
+                            + 50.
+                            + if self.a.is_current(i, &v) { 39. } else { 0. }
+                    });
                 (format!("{tool} {v} 安装详情"), "本机安装记录", height, true)
             }
             Modal::Global => ("切换全局版本".into(), &tool, 256., true),
@@ -1910,13 +1968,12 @@ impl Ui<'_, '_> {
                 if sub.is_empty() { 46. } else { 37. },
             ),
             &title,
-            21,
-            true,
+            Text::DIALOG,
             INK,
             0,
         );
         self.d
-            .label(r(tx, b.y + 44., w - 126., 25.), sub, 13, false, MUTED, 0);
+            .label(r(tx, b.y + 44., w - 126., 25.), sub, Text::NOTE, MUTED, 0);
         if !self.a.global_work
             && !self.a.projects.writing
             && self
@@ -1930,7 +1987,7 @@ impl Ui<'_, '_> {
                 r(b.x + w - 41., b.y + 12., 28., 28.),
                 "",
                 "close",
-                2,
+                Button::Secondary,
             );
         }
         let x = b.x + 21.;
@@ -1959,16 +2016,14 @@ impl Ui<'_, '_> {
                     self.d.label(
                         r(row.x + 55., row.y + 7., row.w - 78., 29.),
                         &self.a.tools[k].name,
-                        17,
-                        true,
+                        Text::SECTION,
                         TONE[k],
                         0,
                     );
                     self.d.label(
                         r(row.x + 55., row.y + 35., row.w - 75., 21.),
                         &format!("已安装 {} 个版本", self.a.local[k].len()),
-                        12,
-                        false,
+                        Text::NOTE,
                         MUTED,
                         0,
                     );
@@ -1990,7 +2045,7 @@ impl Ui<'_, '_> {
                             "查看安装包及校验值"
                         },
                         if self.a.expanded { "down" } else { "next" },
-                        0,
+                        Button::Quiet,
                     );
                     yy += path_height + 37.;
                 }
@@ -2015,8 +2070,7 @@ impl Ui<'_, '_> {
                         } else {
                             "确认后校验压缩包并安装。"
                         },
-                        13,
-                        false,
+                        Text::NOTE,
                         MUTED,
                         0,
                     );
@@ -2033,8 +2087,7 @@ impl Ui<'_, '_> {
                     self.d.label(
                         r(x, y, cw, 40.),
                         "安装任务正在运行。可以继续任务，或取消任务后退出。",
-                        14,
-                        false,
+                        Text::BODY,
                         INK,
                         0,
                     );
@@ -2050,8 +2103,7 @@ impl Ui<'_, '_> {
                     self.d.label(
                         r(x, y, cw, 26.),
                         "同版本已存在。继续将替换以下目录。",
-                        14,
-                        false,
+                        Text::BODY,
                         INK,
                         0,
                     );
@@ -2059,8 +2111,13 @@ impl Ui<'_, '_> {
                     ok = "覆盖安装";
                 } else {
                     self.a.overlay_max_scroll = 0;
-                    self.d
-                        .label(r(x, y + 12., cw, 31.), task.phase_label(), 16, true, INK, 0);
+                    self.d.label(
+                        r(x, y + 12., cw, 31.),
+                        task.phase_label(),
+                        Text::ITEM,
+                        INK,
+                        0,
+                    );
                     if let Some((done, total)) = task.bytes {
                         let mib = |bytes| bytes as f64 / (1024. * 1024.);
                         let label = if let Some(total) = total {
@@ -2073,7 +2130,7 @@ impl Ui<'_, '_> {
                             format!("{:.1} MiB", mib(done))
                         };
                         self.d
-                            .label(r(x, y + 69., cw, 25.), &label, 13, false, MUTED, 0);
+                            .label(r(x, y + 69., cw, 25.), &label, Text::NOTE, MUTED, 0);
                     }
                     cancel = if task.committing() || task.cancelling {
                         ""
@@ -2115,8 +2172,7 @@ impl Ui<'_, '_> {
                 self.d.label(
                     r(x, y, cw, 25.),
                     "按下列顺序安装，遇到失败时保留已完成版本。",
-                    13,
-                    false,
+                    Text::NOTE,
                     MUTED,
                     0,
                 );
@@ -2127,10 +2183,10 @@ impl Ui<'_, '_> {
                 self.scroll_text(r(x, y, cw, b.y + h - 60. - y), &text);
                 self.button(
                     CopyProjectDiagnostic,
-                    r(x, b.y + h - 50., 100., 35.),
+                    r(x, b.y + h - 50., 100., 36.),
                     "复制详情",
                     "",
-                    0,
+                    Button::Quiet,
                 );
                 cancel = "关闭";
             }
@@ -2174,7 +2230,7 @@ impl Ui<'_, '_> {
                             r(x + 108., y + first + 6. + second + 6., 120., 33.),
                             "撤销全局设置",
                             "",
-                            0,
+                            Button::Quiet,
                         );
                     }
                 }
@@ -2189,8 +2245,7 @@ impl Ui<'_, '_> {
                 self.d.label(
                     r(x, y + 64., cw, 31.),
                     "新打开的终端和 IDE 会加载更新后的账户环境。",
-                    13,
-                    false,
+                    Text::NOTE,
                     MUTED,
                     0,
                 );
@@ -2204,8 +2259,7 @@ impl Ui<'_, '_> {
                     } else {
                         "撤销此工具的账户全局版本选择。"
                     },
-                    14,
-                    false,
+                    Text::BODY,
                     INK,
                     0,
                 );
@@ -2221,27 +2275,25 @@ impl Ui<'_, '_> {
                         "重新选择 ZIP 压缩包…"
                     },
                     "folder",
-                    2,
+                    Button::Secondary,
                 );
                 self.d.label(
                     r(x, y + 35., cw, 21.),
                     &self.a.zip.to_string_lossy(),
-                    12,
-                    false,
+                    Text::NOTE,
                     MUTED,
                     0,
                 );
                 let label_w = self
                     .d
-                    .text_width("SHA-256（可选）", 13, false)
-                    .max(self.d.text_width("精确版本", 13, false))
+                    .text_width("SHA-256（可选）", Text::NOTE)
+                    .max(self.d.text_width("精确版本", Text::NOTE))
                     .ceil()
                     + 16.;
                 self.d.label(
                     r(x, y + 60., label_w - 10., 32.),
                     "精确版本",
-                    13,
-                    false,
+                    Text::NOTE,
                     MUTED,
                     0,
                 );
@@ -2253,8 +2305,7 @@ impl Ui<'_, '_> {
                 self.d.label(
                     r(x, y + 100., label_w - 10., 32.),
                     "SHA-256（可选）",
-                    13,
-                    false,
+                    Text::NOTE,
                     MUTED,
                     0,
                 );
@@ -2271,7 +2322,7 @@ impl Ui<'_, '_> {
                 );
                 if let Err(error) = &self.a.root {
                     self.d
-                        .label(r(x, y + 178., cw, 26.), error, 12, false, RED, 0);
+                        .label(r(x, y + 178., cw, 26.), error, Text::NOTE, RED, 0);
                 }
                 ok = "导入 ZIP";
             }
@@ -2284,7 +2335,7 @@ impl Ui<'_, '_> {
                     } else {
                         format!("尚无规则文件 · {}", file.path.display())
                     };
-                    self.d.label(r(x, y, cw, 24.), &label, 12, false, MUTED, 0);
+                    self.d.label(r(x, y, cw, 24.), &label, Text::NOTE, MUTED, 0);
                     self.field(
                         Rules,
                         r(
@@ -2308,8 +2359,7 @@ impl Ui<'_, '_> {
                         } else {
                             "正在读取规则…"
                         },
-                        14,
-                        false,
+                        Text::BODY,
                         MUTED,
                         0,
                     );
@@ -2335,7 +2385,7 @@ impl Ui<'_, '_> {
                 self.a.overlay_scroll = self.a.overlay_scroll.min(self.a.overlay_max_scroll);
                 self.d.box_(area, 12., SOFT, 0);
                 if items.is_empty() {
-                    self.d.label(area, "暂无操作记录", 14, false, MUTED, 1);
+                    self.d.label(area, "暂无操作记录", Text::BODY, MUTED, 1);
                 }
                 for (j, item) in items
                     .iter()
@@ -2355,8 +2405,13 @@ impl Ui<'_, '_> {
                         rh - 2.,
                     );
 
-                    self.d
-                        .label(r(row.x + 29., yy, row.w - 35., rh), item, 13, false, INK, 0);
+                    self.d.label(
+                        r(row.x + 29., yy, row.w - 35., rh),
+                        item,
+                        Text::NOTE,
+                        INK,
+                        0,
+                    );
                 }
                 if self.a.overlay_max_scroll > 0 {
                     self.overlay_arrows(area);
@@ -2379,14 +2434,18 @@ impl Ui<'_, '_> {
                     pending || matches!(m, Modal::Install | Modal::Import) && self.a.root.is_err();
                 self.button(
                     Ok,
-                    r(right - 128., by, 128., 35.),
+                    r(right - 128., by, 128., 36.),
                     if self.a.global_work || self.a.projects.writing || self.a.settings_writing {
                         "正在更新…"
                     } else {
                         ok
                     },
                     "",
-                    if disabled { 5 } else { 1 },
+                    if disabled {
+                        Button::Disabled
+                    } else {
+                        Button::Primary
+                    },
                 );
                 let cancel_width = if m == Modal::InstallProgress {
                     105.
@@ -2395,21 +2454,27 @@ impl Ui<'_, '_> {
                 };
                 self.button(
                     Cancel,
-                    r(right - 136. - cancel_width, by, cancel_width, 35.),
+                    r(right - 136. - cancel_width, by, cancel_width, 36.),
                     cancel,
                     "",
                     if self.a.global_work || self.a.projects.writing || self.a.settings_writing {
-                        5
+                        Button::Disabled
                     } else {
-                        2
+                        Button::Secondary
                     },
                 );
             } else if !cancel.is_empty() {
-                self.button(Cancel, r(right - 105., by, 105., 35.), cancel, "", 2);
+                self.button(
+                    Cancel,
+                    r(right - 105., by, 105., 36.),
+                    cancel,
+                    "",
+                    Button::Secondary,
+                );
             }
             if !self.a.error.is_empty() && !matches!(m, Modal::InstallError | Modal::Rules) {
                 self.d
-                    .label(r(x, by - 24., cw, 22.), &self.a.error, 12, false, RED, 0);
+                    .label(r(x, by - 24., cw, 22.), &self.a.error, Text::NOTE, RED, 0);
             }
         }
         self.d.g.restore(state);
@@ -2419,16 +2484,15 @@ impl Ui<'_, '_> {
             .d
             .mono_height(width - 20., &self.d.wrap_mono(width - 43., value))
     }
-    fn copy_block(
-        &mut self,
-        b: R,
-        label: &str,
-        value: &str,
-        copy: Option<(Action, Option<bool>)>,
-    ) {
+    fn copy_block(&mut self, b: R, label: &str, value: &str, copy: Option<(Action, Option<bool>)>) {
         self.d.box_(b, 10., SOFT, 0);
-        self.d
-            .label(r(b.x + 10., b.y + 3., b.w - 80., 23.), label, 12, false, MUTED, 0);
+        self.d.label(
+            r(b.x + 10., b.y + 3., b.w - 80., 23.),
+            label,
+            Text::NOTE,
+            MUTED,
+            0,
+        );
         if let Some((_, Some(copied))) = copy {
             self.d.label(
                 r(b.x + b.w - 187., b.y + 3., 116., 23.),
@@ -2437,14 +2501,19 @@ impl Ui<'_, '_> {
                 } else {
                     "复制失败，请重试"
                 },
-                12,
-                false,
+                Text::NOTE,
                 if copied { GREEN } else { RED },
                 2,
             );
         }
         if let Some((action, _)) = copy {
-            self.button(action, r(b.x + b.w - 65., b.y + 3., 59., 23.), "复制", "", 2);
+            self.button(
+                action,
+                r(b.x + b.w - 65., b.y + 3., 59., 23.),
+                "复制",
+                "",
+                Button::Secondary,
+            );
         }
         let area = r(b.x + 10., b.y + 27., b.w - 20., b.h - 31.);
         let wrapped = self.d.wrap_mono(area.w - 23., value);
@@ -2487,13 +2556,17 @@ impl Ui<'_, '_> {
     fn meta(&self, b: R, label: &str, value: &str) {
         self.d.box_(b, 10., SOFT, 0);
         let lw = if b.w < 220. { 69. } else { 92. };
-        self.d
-            .label(r(b.x + 10., b.y, lw - 10., b.h), label, 12, false, MUTED, 0);
+        self.d.label(
+            r(b.x + 10., b.y, lw - 10., b.h),
+            label,
+            Text::NOTE,
+            MUTED,
+            0,
+        );
         self.d.label(
             r(b.x + lw, b.y, b.w - lw - 8., b.h),
             value,
-            14,
-            false,
+            Text::BODY,
             INK,
             0,
         );
