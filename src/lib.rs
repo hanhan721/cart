@@ -21,6 +21,8 @@ mod daemon;
 #[cfg(windows)]
 mod downloads;
 #[cfg(windows)]
+pub mod gui_service;
+#[cfg(windows)]
 mod shims;
 #[cfg(windows)]
 mod tool_exec;
@@ -429,15 +431,8 @@ fn unuse_tool(tool: &str, global: bool) -> Result<String> {
     if global {
         #[cfg(windows)]
         {
-            let home_env = tools::rules(&install_root()?)
-                .map(|rules| {
-                    rules
-                        .get(&tool)
-                        .map(|rule| rule.home_env.clone())
-                        .unwrap_or_default()
-                })
-                .unwrap_or_default();
-            let removed = user_env::unset(&tool, &home_env)?;
+            install_root()?;
+            let removed = user_env::unset(&tool, None)?;
             return Ok(if removed {
                 if chinese() {
                     format!(

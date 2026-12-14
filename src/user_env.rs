@@ -1,6 +1,7 @@
 use crate::Result;
 use crate::messages::{choose, io_error};
 use crate::tools::{self, Installation};
+use serde_json::{Value, json};
 use std::ffi::c_void;
 use std::io;
 use std::path::Path;
@@ -37,7 +38,13 @@ unsafe extern "system" {
         key: *mut Hkey,
         disposition: *mut u32,
     ) -> i32;
-    fn RegOpenKeyExW(root: Hkey, name: *const u16, options: u32, access: u32, key: *mut Hkey) -> i32;
+    fn RegOpenKeyExW(
+        root: Hkey,
+        name: *const u16,
+        options: u32,
+        access: u32,
+        key: *mut Hkey,
+    ) -> i32;
     fn RegCloseKey(key: Hkey) -> i32;
     fn RegEnumValueW(
         key: Hkey,
@@ -256,7 +263,11 @@ pub fn installation_at_bin(tool: &str, bin: &str) -> Result<Installation> {
             )
         }
     };
-    // The saved bin can be below the version directory, including for custom tools.
+    installation_for_bin(tool, bin, true)?.ok_or_else(|| unavailable().into())
+}
+
+fn installation_for_bin(tool: &str, bin: &str, require_exe: bool) -> Result<Option<Installation>> {
+    let mut resolved = None;
     for (home, _) in selection_homes(tool, bin) {
         let Some(root) = home.parent().and_then(Path::parent) else {
             continue;
@@ -266,11 +277,22 @@ pub fn installation_at_bin(tool: &str, bin: &str) -> Result<Installation> {
         };
         let installation = rule.installation(home.to_owned());
         let executable_bin = installation.exe.parent().and_then(Path::to_str);
-        if executable_bin.is_some_and(|path| same_path(path, bin)) && installation.exe.is_file() {
-            return Ok(installation);
+        if !executable_bin.is_some_and(|path| same_path(path, bin)) {
+            continue;
         }
+        if require_exe {
+            if !installation.exe.is_file() {
+                continue;
+            }
+            return Ok(Some(installation));
+        }
+        // A legacy record with several matching version roots cannot identify the Home it wrote.
+        if resolved.is_some() {
+            return Ok(None);
+        }
+        resolved = Some(installation);
     }
-    Err(unavailable().into())
+    Ok(resolved)
 }
 
 fn broadcast() {
@@ -291,7 +313,7 @@ fn broadcast() {
     }
 }
 
-pub fn unset(tool: &str, home_env: &[String]) -> Result<bool> {
+pub fn unset(tool: &str, expected_bin: Option<&str>) -> Result<bool> {
     let (sid, _) = crate::daemon::identity()?;
     let removed = {
         let _lock = crate::project_lock::acquire_named(
@@ -303,7 +325,7 @@ pub fn unset(tool: &str, home_env: &[String]) -> Result<bool> {
         )?;
         let environment = Key::create("Environment", REG_OPTION_NON_VOLATILE)?;
         let selections = Key::create(GLOBAL_TOOLS, REG_OPTION_NON_VOLATILE)?;
-        unset_selection(&environment, &selections, tool, home_env)?
+        unset_selection(&environment, &selections, tool, expected_bin)?
     };
     if removed {
         broadcast();
@@ -311,36 +333,131 @@ pub fn unset(tool: &str, home_env: &[String]) -> Result<bool> {
     Ok(removed)
 }
 
+fn home_record_name(tool: &str) -> String {
+    // This prefix is outside the tool-name grammar, so old readers skip the value.
+    format!(":home:{tool}")
+}
+
+fn recorded_home(tool: &str, bin: &str, data: &Value) -> Option<(String, Vec<String>)> {
+    let home = data["home"].as_str()?;
+    if !selection_homes(tool, bin)
+        .any(|(candidate, _)| candidate.to_str().is_some_and(|path| same_path(path, home)))
+    {
+        return None;
+    }
+    let names = data["names"]
+        .as_array()?
+        .iter()
+        .map(|name| {
+            name.as_str()
+                .filter(|name| tools::valid_home_env_name(name))
+                .map(str::to_owned)
+        })
+        .collect::<Option<_>>()?;
+    Some((home.to_owned(), names))
+}
+
+fn selection_home(
+    tool: &str,
+    bin: &str,
+    record: Option<&RegistryValue>,
+) -> Option<(String, Vec<String>)> {
+    if let Some(record) = record {
+        if record.kind != REG_SZ {
+            return None;
+        }
+        let data: Value = serde_json::from_slice(record.text.as_bytes()).ok()?;
+        let recorded_bin = data["bin"].as_str()?;
+        if same_path(recorded_bin, bin) {
+            return recorded_home(tool, bin, &data);
+        }
+        // An older Cart can replace the bin without updating the companion record.
+    }
+    // Legacy selections only stored the bin. Resolve the rule from that installation's root.
+    let installation = installation_for_bin(tool, bin, false).ok()??;
+    Some((
+        installation.home.to_str()?.to_owned(),
+        installation.home_env,
+    ))
+}
+
+fn remove_home_values<'a>(
+    environment: &'a Key,
+    previous: Option<&'a (String, Vec<String>)>,
+    active_names: &[String],
+) -> Result<Vec<Change<'a>>> {
+    let mut changes = Vec::new();
+    if let Some((home, names)) = previous {
+        for name in names {
+            if active_names
+                .iter()
+                .any(|active| equal_ignore_case(active, name))
+            {
+                continue;
+            }
+            let Some(value) = environment.get(name)? else {
+                continue;
+            };
+            if value.kind == REG_SZ && same_path(&value.text, home) {
+                changes.push(Change {
+                    key: environment,
+                    name,
+                    before: Some(value),
+                    after: None,
+                });
+            }
+        }
+    }
+    Ok(changes)
+}
+
 fn unset_selection(
     environment: &Key,
     selections: &Key,
     tool: &str,
-    home_env: &[String],
+    expected_bin: Option<&str>,
 ) -> Result<bool> {
     let Some(previous) = selections.get(tool)? else {
         return Ok(false);
     };
-    let bin = previous.text;
+    let bin = &previous.text;
+    if expected_bin.is_some_and(|expected| !same_path(bin, expected)) {
+        return Err(choose(
+            "The global selection has changed. Refresh and try again.",
+            "全局选择已变化，请刷新后重试。",
+        )
+        .into());
+    }
+    let record_name = home_record_name(tool);
+    let record = selections.get(&record_name)?;
+    let home = selection_home(tool, bin, record.as_ref());
+    let mut changes = remove_home_values(environment, home.as_ref(), &[])?;
     if let Some(old_path) = environment.get("Path")? {
-        let cleaned = remove_path(&old_path.text, &bin);
+        let cleaned = remove_path(&old_path.text, bin);
         if cleaned != old_path.text {
-            environment.write("Path", Some(&RegistryValue::new(&cleaned, old_path.kind)?))?;
+            changes.push(Change {
+                key: environment,
+                name: "Path",
+                after: Some(RegistryValue::new(&cleaned, old_path.kind)?),
+                before: Some(old_path),
+            });
         }
     }
-    let home = Path::new(&bin).parent();
-    for name in home_env {
-        let Some(value) = environment.get(name)? else {
-            continue;
-        };
-        let matches_home = home.is_some_and(|home| {
-            home.to_str()
-                .is_some_and(|text| same_path(&value.text, text))
+    if record.is_some() {
+        changes.push(Change {
+            key: selections,
+            name: &record_name,
+            before: record,
+            after: None,
         });
-        if same_path(&value.text, &bin) || matches_home {
-            environment.write(name, None)?;
-        }
     }
-    selections.write(tool, None)?;
+    changes.push(Change {
+        key: selections,
+        name: tool,
+        before: Some(previous),
+        after: None,
+    });
+    commit_changes(changes)?;
     Ok(true)
 }
 
@@ -375,30 +492,69 @@ fn apply(environment: &Key, selections: &Key, tool: &str, install: &Installation
         previous_bin.as_ref().map(|value| value.text.as_str()),
         bin,
     );
-    let mut changes = Vec::with_capacity(install.home_env.len() + 2);
+    let record_name = home_record_name(tool);
+    let previous_record = selections.get(&record_name)?;
+    let previous_home = previous_bin
+        .as_ref()
+        .and_then(|previous| selection_home(tool, &previous.text, previous_record.as_ref()));
+    let retained_names = previous_home
+        .as_ref()
+        .filter(|(path, _)| same_path(path, home))
+        .map(|(_, names)| names.as_slice())
+        .unwrap_or_default();
+    let mut names = Vec::new();
+    let mut changes = remove_home_values(environment, previous_home.as_ref(), &install.home_env)?;
+    changes.reserve(install.home_env.len() + 3);
     for name in &install.home_env {
+        let before = environment.get(name)?;
+        let same_home = before
+            .as_ref()
+            .is_some_and(|value| value.kind == REG_SZ && same_path(&value.text, home));
+        if !same_home
+            || retained_names
+                .iter()
+                .any(|old| equal_ignore_case(old, name))
+        {
+            names.push(name);
+        }
+        if same_home {
+            continue;
+        }
         changes.push(Change {
             key: environment,
             name,
-            before: environment.get(name)?,
-            after: RegistryValue::new(home, REG_SZ)?,
+            before,
+            after: Some(RegistryValue::new(home, REG_SZ)?),
         });
     }
     changes.push(Change {
         key: environment,
         name: "Path",
         before: old_path,
-        after: RegistryValue::new(&path, path_kind)?,
+        after: Some(RegistryValue::new(&path, path_kind)?),
     });
     changes.push(Change {
         key: selections,
         name: tool,
         before: previous_bin,
-        after: RegistryValue::new(bin, REG_SZ)?,
+        after: Some(RegistryValue::new(bin, REG_SZ)?),
     });
-    changes.retain(|change| change.before.as_ref() != Some(&change.after));
+    changes.push(Change {
+        key: selections,
+        name: &record_name,
+        before: previous_record,
+        after: Some(RegistryValue::new(
+            &json!({ "bin": bin, "home": home, "names": names }).to_string(),
+            REG_SZ,
+        )?),
+    });
+    commit_changes(changes)
+}
+
+fn commit_changes(mut changes: Vec<Change<'_>>) -> Result<()> {
+    changes.retain(|change| change.before != change.after);
     for (i, change) in changes.iter().enumerate() {
-        if let Err(error) = change.key.write(change.name, Some(&change.after)) {
+        if let Err(error) = change.key.write(change.name, change.after.as_ref()) {
             let mut failed = Vec::new();
             for change in changes[..i].iter().rev() {
                 if change
@@ -461,15 +617,19 @@ fn new_path(path: &str, previous: Option<&str>, bin: &str) -> String {
 }
 
 pub fn same_path(entry: &str, bin: &str) -> bool {
-    const CSTR_EQUAL: i32 = 2;
     let normalized = |path: &str| {
         path.trim_matches('"')
             .trim_end_matches(['\\', '/'])
             .replace('/', "\\")
     };
-    let entry = wide(&normalized(entry));
-    let bin = wide(&normalized(bin));
-    unsafe { CompareStringOrdinal(entry.as_ptr(), -1, bin.as_ptr(), -1, 1) == CSTR_EQUAL }
+    equal_ignore_case(&normalized(entry), &normalized(bin))
+}
+
+fn equal_ignore_case(left: &str, right: &str) -> bool {
+    const CSTR_EQUAL: i32 = 2;
+    let left = wide(left);
+    let right = wide(right);
+    unsafe { CompareStringOrdinal(left.as_ptr(), -1, right.as_ptr(), -1, 1) == CSTR_EQUAL }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -498,7 +658,7 @@ struct Change<'a> {
     key: &'a Key,
     name: &'a str,
     before: Option<RegistryValue>,
-    after: RegistryValue,
+    after: Option<RegistryValue>,
 }
 
 struct Key(Hkey);
@@ -511,9 +671,7 @@ impl Key {
     fn open_at(root: Hkey, path: &str) -> io::Result<Option<Self>> {
         let path = wide(path);
         let mut key = null_mut();
-        let status = unsafe {
-            RegOpenKeyExW(root, path.as_ptr(), 0, KEY_QUERY_VALUE, &mut key)
-        };
+        let status = unsafe { RegOpenKeyExW(root, path.as_ptr(), 0, KEY_QUERY_VALUE, &mut key) };
         if status == ERROR_FILE_NOT_FOUND {
             return Ok(None);
         }
@@ -639,6 +797,8 @@ fn checked(status: i32) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
     const REG_OPTION_VOLATILE: u32 = 1;
 
@@ -665,6 +825,25 @@ mod tests {
     impl Drop for TestKey {
         fn drop(&mut self) {
             unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, wide(&self.0).as_ptr()) };
+        }
+    }
+
+    struct TestTools(PathBuf);
+
+    impl TestTools {
+        fn new(suffix: &str, rules: &str) -> Self {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("target")
+                .join(format!("test-global-{}-{suffix}", std::process::id()));
+            fs::create_dir_all(&root).unwrap();
+            fs::write(root.join("tools.toml"), rules).unwrap();
+            Self(root)
+        }
+    }
+
+    impl Drop for TestTools {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
@@ -765,6 +944,114 @@ mod tests {
     }
 
     #[test]
+    fn switching_rules_retires_old_homes_and_keeps_manual_and_other_tool_values() {
+        let environment = &TestKey::new("switch-env").1;
+        let selections = &TestKey::new("switch-selections").1;
+        let original = r#"%USERPROFILE%\fixture;"C:\one;two";D:\Tools\ccqa\2.7\launcher\bin-keep"#;
+        let value = |text, kind| RegistryValue::new(text, kind).unwrap();
+        let old_home = r"D:\Tools\ccqa\2.7";
+        let selected_home = r"D:\Tools\ccqa\2.8";
+        let third_home = r"D:\Tools\ccqa\2.9";
+        let java_home = r"D:\Tools\java\21";
+        let initial = installation(
+            old_home,
+            r"launcher\bin\ccqa.exe",
+            &[
+                "CCQA_HOME",
+                "SHARED_HOME",
+                "MANUAL_SAME",
+                "MANUAL_EDIT",
+                "EXPAND_EDIT",
+                "JAVA_HOME",
+            ],
+        );
+        environment
+            .write("Path", Some(&value(original, REG_EXPAND_SZ)))
+            .unwrap();
+        environment
+            .write("MANUAL_SAME", Some(&value(old_home, REG_SZ)))
+            .unwrap();
+        apply(environment, selections, "ccqa", &initial).unwrap();
+        environment
+            .write("MANUAL_EDIT", Some(&value(r"D:\Manual", REG_SZ)))
+            .unwrap();
+        environment
+            .write("EXPAND_EDIT", Some(&value(old_home, REG_EXPAND_SZ)))
+            .unwrap();
+        let java = installation(java_home, r"bin\java.exe", &["JAVA_HOME"]);
+        apply(environment, selections, "java", &java).unwrap();
+
+        let next = installation(
+            selected_home,
+            r"current\bin\ccqa.exe",
+            &["NEW_HOME", "shared_home"],
+        );
+        apply(environment, selections, "ccqa", &next).unwrap();
+        assert_eq!(environment.get("CCQA_HOME").unwrap(), None);
+        for name in ["NEW_HOME", "SHARED_HOME"] {
+            assert_eq!(
+                environment.get(name).unwrap(),
+                Some(value(selected_home, REG_SZ))
+            );
+        }
+        let third = installation(
+            third_home,
+            r"dist\ccqa.exe",
+            &["LAST_HOME", "OLD_LAYOUT_HOME"],
+        );
+        for _ in 0..2 {
+            apply(environment, selections, "ccqa", &third).unwrap();
+        }
+        for name in ["CCQA_HOME", "NEW_HOME", "SHARED_HOME"] {
+            assert_eq!(environment.get(name).unwrap(), None);
+        }
+        assert_eq!(
+            environment.get("LAST_HOME").unwrap(),
+            Some(value(third_home, REG_SZ))
+        );
+        let relocated = installation(third_home, r"new-dist\bin\ccqa.exe", &["last_home"]);
+        apply(environment, selections, "ccqa", &relocated).unwrap();
+        assert_eq!(environment.get("OLD_LAYOUT_HOME").unwrap(), None);
+        assert_eq!(
+            environment.get("LAST_HOME").unwrap(),
+            Some(value(third_home, REG_SZ))
+        );
+        assert_eq!(
+            selections.get("ccqa").unwrap(),
+            Some(value(r"D:\Tools\ccqa\2.9\new-dist\bin", REG_SZ))
+        );
+        assert!(unset_selection(environment, selections, "ccqa", None).unwrap());
+        assert_eq!(environment.get("LAST_HOME").unwrap(), None);
+        assert_eq!(
+            environment.get("MANUAL_SAME").unwrap(),
+            Some(value(old_home, REG_SZ))
+        );
+        assert_eq!(
+            environment.get("MANUAL_EDIT").unwrap(),
+            Some(value(r"D:\Manual", REG_SZ))
+        );
+        assert_eq!(
+            environment.get("EXPAND_EDIT").unwrap(),
+            Some(value(old_home, REG_EXPAND_SZ))
+        );
+        assert_eq!(
+            environment.get("JAVA_HOME").unwrap(),
+            Some(value(java_home, REG_SZ))
+        );
+        assert_eq!(
+            environment.get("Path").unwrap(),
+            Some(value(
+                &format!(r"{java_home}\bin;{original}"),
+                REG_EXPAND_SZ
+            ))
+        );
+        assert_eq!(
+            list_key_selections(selections).unwrap(),
+            vec![("java".into(), format!(r"{java_home}\bin"))]
+        );
+    }
+
+    #[test]
     fn resolves_the_saved_global_installation_and_reports_a_stale_selection() {
         let environment = TestKey::new("env");
         let selections = TestKey::new("selections");
@@ -787,7 +1074,10 @@ mod tests {
 
         std::fs::remove_file(&selected.exe).unwrap();
         let error = installation_at_bin("java", &bin).err().unwrap().to_string();
-        assert!(error.contains(&bin) && error.contains("cart use -g"), "{error}");
+        assert!(
+            error.contains(&bin) && error.contains("cart use -g"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -796,6 +1086,16 @@ mod tests {
         let selections = TestKey::new("selections");
         let original = RegistryValue::new(r"%USERPROFILE%\bin", REG_EXPAND_SZ).unwrap();
         environment.1.write("Path", Some(&original)).unwrap();
+        let old = installation(
+            r"D:\Tools\custom\1.0",
+            r"launcher\bin\custom.exe",
+            &["OLD_HOME", "SHARED_HOME"],
+        );
+        apply(&environment.1, &selections.1, "custom", &old).unwrap();
+        let old_path = environment.1.get("Path").unwrap();
+        let old_bin = selections.1.get("custom").unwrap();
+        let record_name = home_record_name("custom");
+        let old_record = selections.1.get(&record_name).unwrap();
         let mut read_only = null_mut();
         checked(unsafe {
             RegOpenKeyExW(
@@ -807,14 +1107,26 @@ mod tests {
             )
         })
         .unwrap();
-        let install = installation(r"D:\Tools\custom\1.0", r"bin\custom.exe", &["CUSTOM_HOME"]);
+        let install = installation(
+            r"D:\Tools\custom\2.0",
+            r"current\bin\custom.exe",
+            &["NEW_HOME", "shared_home"],
+        );
         let error = apply(&environment.1, &Key(read_only), "custom", &install).unwrap_err();
         assert_eq!(
             error.downcast_ref::<io::Error>().unwrap().raw_os_error(),
             Some(5)
         );
-        assert_eq!(environment.1.get("Path").unwrap(), Some(original));
-        assert_eq!(environment.1.get("CUSTOM_HOME").unwrap(), None);
+        assert_eq!(environment.1.get("Path").unwrap(), old_path);
+        assert_eq!(selections.1.get("custom").unwrap(), old_bin);
+        assert_eq!(selections.1.get(&record_name).unwrap(), old_record);
+        let old_home = RegistryValue::new(path_text(&old.home).unwrap(), REG_SZ).unwrap();
+        assert_eq!(
+            environment.1.get("OLD_HOME").unwrap().as_ref(),
+            Some(&old_home)
+        );
+        assert_eq!(environment.1.get("SHARED_HOME").unwrap(), Some(old_home));
+        assert_eq!(environment.1.get("NEW_HOME").unwrap(), None);
     }
 
     #[test]
@@ -824,7 +1136,10 @@ mod tests {
         let path = r"D:\Tools\java\25\bin;%USERPROFILE%\bin;D:\keep";
         environment
             .1
-            .write("Path", Some(&RegistryValue::new(path, REG_EXPAND_SZ).unwrap()))
+            .write(
+                "Path",
+                Some(&RegistryValue::new(path, REG_EXPAND_SZ).unwrap()),
+            )
             .unwrap();
         environment
             .1
@@ -847,9 +1162,7 @@ mod tests {
                 Some(&RegistryValue::new(r"D:\Tools\java\25\bin", REG_SZ).unwrap()),
             )
             .unwrap();
-        let home_env = vec!["JAVA_HOME".into(), "JDK_HOME".into()];
-
-        let removed = unset_selection(&environment.1, &selections.1, "java", &home_env).unwrap();
+        let removed = unset_selection(&environment.1, &selections.1, "java", None).unwrap();
 
         assert!(removed);
         assert_eq!(
@@ -880,9 +1193,7 @@ mod tests {
                 Some(&RegistryValue::new(r"D:\Manual\jdk", REG_SZ).unwrap()),
             )
             .unwrap();
-        let home_env = vec!["JAVA_HOME".into()];
-
-        assert!(!unset_selection(&environment.1, &selections.1, "java", &home_env).unwrap());
+        assert!(!unset_selection(&environment.1, &selections.1, "java", None).unwrap());
         assert_eq!(
             environment.1.get("Path").unwrap(),
             Some(RegistryValue::new(path, REG_EXPAND_SZ).unwrap())
@@ -892,5 +1203,170 @@ mod tests {
             Some(RegistryValue::new(r"D:\Manual\jdk", REG_SZ).unwrap())
         );
         assert_eq!(selections.1.get("java").unwrap(), None);
+    }
+
+    #[test]
+    fn unsets_legacy_nested_selection_from_its_saved_root_even_without_exe() {
+        let environment = TestKey::new("legacy-env");
+        let selections = TestKey::new("legacy-selections");
+        let root = TestTools::new(
+            "legacy-custom",
+            r"
+[tools.CCQA]
+exe = 'launcher\vendor\bin\ccqa.exe'
+home_env = ['CCQA_HOME', 'MANUAL_HOME', 'EXPAND_HOME']
+",
+        );
+        let home = root.0.join(r"CCQA\2.7");
+        let bin = home.join(r"launcher\vendor\bin");
+        let home = path_text(&home).unwrap();
+        let bin = path_text(&bin).unwrap();
+        let original = format!(r#"%USERPROFILE%\fixture;"C:\one;two";{bin}-keep"#);
+        let selected_path = format!(
+            r#""{}";{original}"#,
+            bin.to_ascii_lowercase().replace('\\', "/")
+        );
+        for (name, value, kind) in [
+            ("Path", selected_path.as_str(), REG_EXPAND_SZ),
+            ("CCQA_HOME", home, REG_SZ),
+            ("MANUAL_HOME", bin, REG_SZ),
+            ("EXPAND_HOME", home, REG_EXPAND_SZ),
+        ] {
+            environment
+                .1
+                .write(name, Some(&RegistryValue::new(value, kind).unwrap()))
+                .unwrap();
+        }
+        let saved = RegistryValue::new(bin, REG_SZ).unwrap();
+        selections.1.write("ccqa", Some(&saved)).unwrap();
+        assert!(
+            unset_selection(
+                &environment.1,
+                &selections.1,
+                "ccqa",
+                Some(&bin.to_ascii_uppercase())
+            )
+            .unwrap()
+        );
+        assert_eq!(environment.1.get("CCQA_HOME").unwrap(), None);
+        assert_eq!(
+            environment.1.get("MANUAL_HOME").unwrap(),
+            Some(RegistryValue::new(bin, REG_SZ).unwrap())
+        );
+        assert_eq!(
+            environment.1.get("EXPAND_HOME").unwrap(),
+            Some(RegistryValue::new(home, REG_EXPAND_SZ).unwrap())
+        );
+        assert_eq!(
+            environment.1.get("Path").unwrap(),
+            Some(RegistryValue::new(&original, REG_EXPAND_SZ).unwrap())
+        );
+        assert_eq!(selections.1.get("ccqa").unwrap(), None);
+
+        // Switching from another install root can still retire Home names from its legacy rule.
+        selections.1.write("ccqa", Some(&saved)).unwrap();
+        environment
+            .1
+            .write(
+                "CCQA_HOME",
+                Some(&RegistryValue::new(home, REG_SZ).unwrap()),
+            )
+            .unwrap();
+        let replacement = root.0.join(r"external\ccqa\2.8");
+        let replacement = installation(
+            path_text(&replacement).unwrap(),
+            r"current\bin\ccqa.exe",
+            &["NEW_HOME"],
+        );
+        apply(&environment.1, &selections.1, "ccqa", &replacement).unwrap();
+        assert_eq!(environment.1.get("CCQA_HOME").unwrap(), None);
+        assert_eq!(
+            environment.1.get("NEW_HOME").unwrap(),
+            Some(RegistryValue::new(path_text(&replacement.home).unwrap(), REG_SZ).unwrap())
+        );
+        assert!(unset_selection(&environment.1, &selections.1, "ccqa", None).unwrap());
+        assert_eq!(environment.1.get("NEW_HOME").unwrap(), None);
+
+        // The old record cannot establish ownership if the rule points at a different bin.
+        fs::write(
+            root.0.join("tools.toml"),
+            "[tools.ccqa]\nexe = 'new-bin/ccqa.exe'\nhome_env = ['CCQA_HOME']\n",
+        )
+        .unwrap();
+        let ambiguous_home = RegistryValue::new(home, REG_SZ).unwrap();
+        selections.1.write("ccqa", Some(&saved)).unwrap();
+        environment
+            .1
+            .write(
+                "Path",
+                Some(&RegistryValue::new(&selected_path, REG_SZ).unwrap()),
+            )
+            .unwrap();
+        environment
+            .1
+            .write("CCQA_HOME", Some(&ambiguous_home))
+            .unwrap();
+        assert!(unset_selection(&environment.1, &selections.1, "ccqa", None).unwrap());
+        assert_eq!(
+            environment.1.get("CCQA_HOME").unwrap(),
+            Some(ambiguous_home)
+        );
+        assert_eq!(
+            environment.1.get("Path").unwrap(),
+            Some(RegistryValue::new(&original, REG_SZ).unwrap())
+        );
+        assert_eq!(selections.1.get("ccqa").unwrap(), None);
+    }
+
+    #[test]
+    fn unsets_recorded_homes_after_rule_changes_and_preserves_manual_values() {
+        let environment = TestKey::new("changed-env");
+        let selections = TestKey::new("changed-selections");
+        let root = TestTools::new(
+            "changed-custom",
+            r"
+[tools.ccqa]
+exe = 'launcher\bin\ccqa.exe'
+home_env = ['CCQA_HOME', 'SAME_HOME', 'EXPAND_HOME', 'MANUAL_HOME']
+",
+        );
+        let installation =
+            tools::rules(&root.0).unwrap()["ccqa"].installation(root.0.join(r"ccqa\2.7"));
+        let home = path_text(&installation.home).unwrap();
+        let bin = path_text(installation.exe.parent().unwrap()).unwrap();
+        let same = RegistryValue::new(&home.to_ascii_uppercase(), REG_SZ).unwrap();
+        let original = RegistryValue::new(r"C:\fixture-keep", REG_SZ).unwrap();
+        environment.1.write("SAME_HOME", Some(&same)).unwrap();
+        environment.1.write("Path", Some(&original)).unwrap();
+        for _ in 0..2 {
+            apply(&environment.1, &selections.1, "ccqa", &installation).unwrap();
+        }
+        assert_eq!(
+            list_key_selections(&selections.1).unwrap(),
+            vec![("ccqa".into(), bin.into())]
+        );
+        fs::write(
+            root.0.join("tools.toml"),
+            "[tools.ccqa]\nexe = 'new-bin/ccqa.exe'\nhome_env = ['NEW_HOME']\n",
+        )
+        .unwrap();
+        let expanded = RegistryValue::new(home, REG_EXPAND_SZ).unwrap();
+        let manual = RegistryValue::new(&format!(r"{home}\launcher"), REG_SZ).unwrap();
+        environment.1.write("EXPAND_HOME", Some(&expanded)).unwrap();
+        environment.1.write("MANUAL_HOME", Some(&manual)).unwrap();
+        environment.1.write("NEW_HOME", Some(&same)).unwrap();
+
+        assert!(unset_selection(&environment.1, &selections.1, "ccqa", Some(bin)).unwrap());
+        assert_eq!(environment.1.get("CCQA_HOME").unwrap(), None);
+        assert_eq!(environment.1.get("Path").unwrap(), Some(original));
+        assert_eq!(
+            environment.1.get("SAME_HOME").unwrap().as_ref(),
+            Some(&same)
+        );
+        assert_eq!(environment.1.get("NEW_HOME").unwrap(), Some(same));
+        assert_eq!(environment.1.get("MANUAL_HOME").unwrap(), Some(manual));
+        assert_eq!(environment.1.get("EXPAND_HOME").unwrap(), Some(expanded));
+        assert_eq!(selections.1.get("ccqa").unwrap(), None);
+        assert_eq!(selections.1.get(&home_record_name("ccqa")).unwrap(), None);
     }
 }

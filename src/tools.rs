@@ -164,12 +164,7 @@ pub(crate) fn rules_text(path: &Path, text: &str) -> Result<BTreeMap<String, Rul
         let home_env = read_strings(table, name, "home_env")?.unwrap_or_default();
         let mut env_names = BTreeSet::new();
         for variable in &home_env {
-            if variable.is_empty()
-                || variable.contains(['=', '\0'])
-                || variable.eq_ignore_ascii_case("PATH")
-                || variable.eq_ignore_ascii_case("CART_INSTALL_ROOT")
-                || !env_names.insert(variable.to_uppercase())
-            {
+            if !valid_home_env_name(variable) || !env_names.insert(variable.to_uppercase()) {
                 return Err(rule_error(name, "home_env").into());
             }
         }
@@ -183,6 +178,13 @@ pub(crate) fn rules_text(path: &Path, text: &str) -> Result<BTreeMap<String, Rul
         );
     }
     Ok(rules)
+}
+
+pub(crate) fn valid_home_env_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains(['=', '\0'])
+        && !name.eq_ignore_ascii_case("PATH")
+        && !name.eq_ignore_ascii_case("CART_INSTALL_ROOT")
 }
 
 fn relative_exe(exe: &str) -> bool {

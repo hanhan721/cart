@@ -89,6 +89,7 @@ fn asset(url: &str, payload: &str) -> Asset {
         build: 13,
         release: "jdk-21.0.2+13".to_owned(),
         url: Url::parse(url).unwrap(),
+        filename: None,
         sha256: Some(format!("{:x}", Sha256::digest(payload.as_bytes()))),
         size: Some(payload.len() as u64),
     }
@@ -96,6 +97,131 @@ fn asset(url: &str, payload: &str) -> Asset {
 
 fn part(cache: &Path, asset: &Asset) -> PathBuf {
     cache.join(format!("java-{}-{}.part", asset.version, asset.sha256()))
+}
+
+#[test]
+fn gui_cache_reads_shared_java_go_and_node_catalogs() {
+    use gui_catalog::cached_official_releases;
+    let temp = Temp::new();
+    let root = &temp.0;
+    let dir = release_cache(root);
+    let absent = cached_official_releases(root, "java");
+    assert_eq!(absent.cached_sections, 0);
+    assert!(absent.read_errors.is_empty());
+
+    let older = asset("https://example.invalid/jdk-old.zip", "old");
+    let newest = Asset {
+        build: 14,
+        release: "jdk-21.0.2+14".to_owned(),
+        url: Url::parse("https://example.invalid/jdk-new.zip?keep=query").unwrap(),
+        filename: Some("jdk-21.0.2-windows-x64.zip".into()),
+        ..older.clone()
+    };
+    let java8 = Asset {
+        version: "8.0.402".into(),
+        ..older.clone()
+    };
+    cache::write(&dir, "java-21", &Catalog::new(vec![older, newest.clone()])).unwrap();
+    cache::write(&dir, "java-8", &Catalog::new(vec![java8])).unwrap();
+    cache::write(&dir, "java-17", &Catalog::new(Vec::new())).unwrap();
+    fs::write(dir.join("java-11.bin"), b"broken catalog").unwrap();
+    let java = cached_official_releases(root, "java");
+    assert_eq!(java.cached_sections, 3);
+    assert_eq!(java.oldest_age_minutes, Some(0));
+    assert_eq!(java.read_errors.len(), 1);
+    assert!(java.read_errors[0].contains("java-11.bin"));
+    let [first, last] = java.packages.as_slice() else {
+        panic!("expected two Java versions")
+    };
+    assert_eq!(first.version(), "21.0.2");
+    assert_eq!(first.build(), 14);
+    assert_eq!(first.release(), "jdk-21.0.2+14");
+    assert_eq!(first.url(), newest.url.as_str());
+    assert_eq!(first.filename(), "jdk-21.0.2-windows-x64.zip");
+    assert_eq!(first.sha256(), newest.sha256.as_deref());
+    assert_eq!(last.version(), "8.0.402");
+    assert_eq!(last.filename(), "jdk-old.zip");
+
+    let go = Asset {
+        version: "1.20.0".into(),
+        release: "go1.20".into(),
+        ..newest
+    };
+    cache::write(&dir, "go", &Catalog::new(vec![go])).unwrap();
+    let go = cached_official_releases(root, "go");
+    assert_eq!(go.packages[0].version(), "1.20");
+
+    let node =
+        sources::node_asset(&json!({"version": "v22.0.0", "files": ["win-x64-zip"]})).unwrap();
+    cache::write(&dir, "node", &Catalog::new(vec![node])).unwrap();
+    let node = cached_official_releases(root, "node");
+    assert_eq!(node.packages[0].sha256(), None);
+    assert_eq!(node.packages[0].filename(), "node-v22.0.0-win-x64.zip");
+}
+
+#[test]
+fn gui_refresh_preserves_failed_sections_and_reports_cache_write_errors() {
+    use gui_catalog::{cached_official_releases, refresh_with};
+    let temp = Temp::new();
+    let root = &temp.0;
+    let dir = release_cache(root);
+    let original = asset("https://example.invalid/original.zip", "old");
+    cache::write(&dir, "java-21", &Catalog::new(vec![original.clone()])).unwrap();
+    let previous = fs::read(dir.join("java-21.bin")).unwrap();
+
+    let (url, requests) = server(vec![response("200 OK", "", "[]")]);
+    let client = test_client();
+    let report = refresh_with(
+        root,
+        "java",
+        || Ok(vec![21, 17, 17]),
+        |tool, major| {
+            assert!(tool == Official::Java);
+            match major {
+                Some(17) => series(&client, &url, 17),
+                Some(21) => Err("fixture offline".into()),
+                _ => panic!("unexpected requested series"),
+            }
+        },
+    );
+    let requests = requests.join().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].contains("/assets/feature_releases/17/ga?"));
+    assert_eq!(report.updated_sections, 1);
+    assert_eq!(report.catalog.cached_sections, 2);
+    assert_eq!(report.catalog.packages[0].url(), original.url.as_str());
+    assert!(report.failures[0].contains("java-21"));
+    assert_eq!(fs::read(dir.join("java-21.bin")).unwrap(), previous);
+
+    let report = refresh_with(
+        root,
+        "java",
+        || Err("offline".into()),
+        |_, _| panic!("series source should not run after the major index failed"),
+    );
+    assert_eq!(report.updated_sections, 0);
+    assert_eq!(report.catalog.packages[0].url(), original.url.as_str());
+    assert!(report.failures[0].contains("offline"));
+
+    let blocked = temp.0.join("blocked");
+    fs::create_dir_all(blocked.join(".cart-downloads")).unwrap();
+    fs::write(
+        release_cache(&blocked),
+        b"regular file blocks the cache directory",
+    )
+    .unwrap();
+    let report = refresh_with(
+        &blocked,
+        "go",
+        || panic!("Go has no major index"),
+        |tool, major| {
+            assert!(tool == Official::Go && major.is_none());
+            Ok(vec![original.clone()])
+        },
+    );
+    assert_eq!(report.updated_sections, 0);
+    assert!(report.failures[0].contains("无法写入共享缓存"));
+    assert!(cached_official_releases(&blocked, "go").packages.is_empty());
 }
 
 #[test]

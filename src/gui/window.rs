@@ -1,11 +1,11 @@
-//! The Win32 message loop owns the review model. Synchronous paint requests
+//! The Win32 message loop owns the view model. Synchronous paint requests
 //! only read the last completed frame, including during native modal loops.
 #![allow(unsafe_op_in_unsafe_fn)]
 mod demo;
 mod model;
 mod paint;
 mod view;
-use model::{Action, App, Modal, Page};
+use model::{Action, App, HOME_TOOLS, Modal, Page};
 use paint::*;
 use std::{
     mem::zeroed,
@@ -35,6 +35,7 @@ const EDITED: u32 = WM_APP + 2;
 const CLICKED: u32 = WM_APP + 3;
 const ANIMATION_TIMER: usize = 1;
 const FEEDBACK_TIMER: usize = 2;
+const WORK_TIMER: usize = 3;
 struct Surface {
     frame: Option<Image>,
     dc: HDC,
@@ -44,6 +45,7 @@ struct Surface {
     dpi: u32,
     title: i32,
     modal: bool,
+    global_work: bool,
 }
 impl Surface {
     unsafe fn blit(&self, dc: HDC) {
@@ -224,6 +226,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             }
             1
         }
+        WM_CLOSE if surf.is_some_and(|s| s.global_work) => 0,
         WM_DESTROY => {
             PostQuitMessage(0);
             0
@@ -249,7 +252,6 @@ struct Window {
     editing: Option<Action>,
     font: HFONT,
     last: Instant,
-    epoch: Instant,
     armed: bool,
     scrollbar_grab: Option<f32>,
     wheel_delta: i32,
@@ -378,7 +380,15 @@ impl Window {
             KillTimer(self.h, FEEDBACK_TIMER);
         }
     }
+    unsafe fn schedule_work(&self) {
+        if self.a.work_pending() {
+            SetTimer(self.h, WORK_TIMER, 75, None);
+        } else {
+            KillTimer(self.h, WORK_TIMER);
+        }
+    }
     unsafe fn render(&mut self) {
+        self.s.global_work = self.a.global_work;
         let (pw, ph) = (self.s.width, self.s.height);
         let scale = self.s.dpi as f32 / 96.;
         let (w, h) = (pw as f32 / scale, ph as f32 / scale);
@@ -673,8 +683,9 @@ impl Window {
                 return;
             }
             Action::CopyInstall(field) => {
-                let value = self.a.install_value(field);
-                self.a.copy_feedback = Some((field, copy_text(self.h, &value)));
+                if let Some(value) = self.a.install_value(field) {
+                    self.a.copy_feedback = Some((field, copy_text(self.h, &value)));
+                }
             }
             Action::Zip => {
                 let mut filename = [0u16; 32768];
@@ -718,6 +729,7 @@ impl Window {
         self.restore_focus();
         self.arm();
         self.schedule_feedback();
+        self.schedule_work();
     }
     fn client_point(&self, l: isize) -> (f32, f32) {
         let (x, y) = coord(l);
@@ -735,10 +747,7 @@ impl Window {
     }
     fn focused_version(&self) -> Option<usize> {
         if self.a.modal.is_none() && self.a.page == Page::Detail {
-            match self.a.focus {
-                Some(Action::Install(i) | Action::Info(i) | Action::Global(i)) => Some(i),
-                _ => None,
-            }
+            self.a.focus.and_then(|action| self.a.row_index(action))
         } else {
             None
         }
@@ -800,7 +809,6 @@ impl Window {
                 let now = Instant::now();
                 let dt = (now - self.last).as_secs_f32();
                 self.last = now;
-                self.a.clock = (now - self.epoch).as_secs_f32();
                 let modal = self.a.modal;
                 let active = self.a.tick(dt);
                 self.render();
@@ -816,10 +824,35 @@ impl Window {
             }
             WM_TIMER if ours && msg.wParam == FEEDBACK_TIMER => {
                 if self.a.expire_feedback(Instant::now()) {
-                    self.backdrop = None;
                     self.render();
                 }
                 self.schedule_feedback();
+            }
+            WM_TIMER if ours && msg.wParam == WORK_TIMER => {
+                if GetCapture() == self.h
+                    && (self.scrollbar_grab.is_some() || self.a.pressed.is_some())
+                {
+                    return true;
+                }
+                self.read_edit();
+                let modal = self.a.modal;
+                if self.a.receive_work() {
+                    let focused = !GetFocus().is_null();
+                    self.a.hover = None;
+                    self.a.pressed = None;
+                    if modal != self.a.modal {
+                        self.backdrop = None;
+                    }
+                    self.render();
+                    if focused {
+                        self.restore_focus();
+                    }
+                    self.schedule_feedback();
+                    self.arm();
+                }
+                if !self.a.work_pending() {
+                    KillTimer(self.h, WORK_TIMER);
+                }
             }
             WM_MOUSEMOVE if ours => {
                 let (x, y) = self.client_point(msg.lParam);
@@ -928,7 +961,7 @@ impl Window {
                 let key = msg.wParam as u16;
                 self.a.keyboard = true;
                 if key == VK_ESCAPE {
-                    if self.a.modal == Some(Modal::Progress) {
+                    if self.a.global_work {
                         return true;
                     }
                     if self.a.modal.is_some() {
@@ -960,7 +993,8 @@ impl Window {
                     return true;
                 }
                 if !editor && self.a.modal.is_none() && self.a.page == Page::Detail {
-                    if matches!(self.a.focus, Some(Action::Local | Action::Official))
+                    if self.a.tool < HOME_TOOLS
+                        && matches!(self.a.focus, Some(Action::Local | Action::Official))
                         && matches!(key, VK_LEFT | VK_RIGHT | VK_HOME | VK_END)
                     {
                         self.activate(if key == VK_HOME || key == VK_LEFT {
@@ -983,11 +1017,7 @@ impl Window {
                             }
                             .min(len - 1);
                             self.a.reveal_version(index);
-                            self.a.focus = Some(if self.a.official {
-                                Action::Install(index)
-                            } else {
-                                Action::Info(index)
-                            });
+                            self.a.focus = Some(self.a.row_action(index));
                             self.render();
                             self.restore_focus();
                         }
@@ -1024,7 +1054,23 @@ impl Window {
                                     VK_LEFT => -1,
                                     _ => 1,
                                 };
-                                let id = Action::Tool((i as isize + delta).clamp(0, 3) as usize);
+                                let count = if self.a.modal == Some(Modal::Pick) {
+                                    HOME_TOOLS
+                                } else {
+                                    self.a.tools.len()
+                                };
+                                let index = i.saturating_add_signed(delta).min(count - 1);
+                                if self.a.modal.is_none()
+                                    && self.a.page == Page::Home
+                                    && index / HOME_TOOLS != self.a.home_page
+                                {
+                                    self.a.home_page = index / HOME_TOOLS;
+                                    self.a.focus = Some(Action::Tool(index));
+                                    self.render();
+                                    self.restore_focus();
+                                    return true;
+                                }
+                                let id = Action::Tool(index);
                                 if let Some(n) = ids.iter().position(|v| *v == id) {
                                     next = n;
                                 }
@@ -1091,7 +1137,7 @@ pub fn run() {
         let h = CreateWindowExW(
             WS_EX_APPWINDOW,
             name.as_ptr(),
-            wide("Cart · 原生界面评审版").as_ptr(),
+            wide("Cart").as_ptr(),
             WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU,
             work.left + (work.right - work.left - width).max(0) / 2,
             work.top + (work.bottom - work.top - height).max(0) / 2,
@@ -1105,7 +1151,8 @@ pub fn run() {
         if h.is_null() {
             return;
         }
-        let mut a = App::new();
+        let mut a = App::new(cart::gui_service::install_root());
+        a.start();
         let mut motion = 1i32;
         SystemParametersInfoW(
             SPI_GETCLIENTAREAANIMATION,
@@ -1126,6 +1173,7 @@ pub fn run() {
                 dpi,
                 title: 51,
                 modal: false,
+                global_work: false,
             }),
             transition: None,
             backdrop: None,
@@ -1134,7 +1182,6 @@ pub fn run() {
             editing: None,
             font: null_mut(),
             last: Instant::now(),
-            epoch: Instant::now(),
             armed: false,
             scrollbar_grab: None,
             wheel_delta: 0,
@@ -1143,6 +1190,7 @@ pub fn run() {
         SetWindowLongPtrW(h, GWLP_USERDATA, &*win.s as *const Surface as isize);
         win.size(0);
         ShowWindow(h, SW_SHOW);
+        win.schedule_work();
         let mut msg = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             if !win.handle(&msg) {

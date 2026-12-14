@@ -15,6 +15,7 @@ mod archive;
 mod cache;
 mod download;
 mod http;
+pub(crate) mod gui_catalog;
 mod sources;
 
 const OFFICIAL_LIMIT: u64 = 32 * 1024 * 1024;
@@ -100,12 +101,13 @@ impl Official {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Asset {
     version: String,
     build: u64,
     release: String,
     url: Url,
+    filename: Option<String>,
     sha256: Option<String>,
     size: Option<u64>,
 }
@@ -132,6 +134,7 @@ impl Asset {
             build: value["build"].as_u64()?,
             release: value["release"].as_str()?.to_owned(),
             url,
+            filename: value["filename"].as_str().map(str::to_owned),
             sha256,
             size: value["size"].as_u64().filter(|size| *size > 0),
         })
@@ -140,7 +143,7 @@ impl Asset {
     fn to_cache(&self) -> Value {
         json!({
             "version": self.version, "build": self.build, "release": self.release,
-            "url": self.url.as_str(), "sha256": self.sha256, "size": self.size,
+            "url": self.url.as_str(), "filename": self.filename, "sha256": self.sha256, "size": self.size,
         })
     }
 
@@ -213,11 +216,29 @@ struct Releases<'a> {
     reporter: Reporter,
 }
 
+fn release_cache(root: &Path) -> PathBuf {
+    root.join(".cart-downloads").join("releases")
+}
+
+fn normalize_cached(tool: Official, catalog: &mut Catalog) {
+    if tool == Official::Go {
+        for asset in &mut catalog.assets {
+            // Earlier caches added ".0" to Go releases that had two components.
+            if let Some(released) = asset.release.strip_prefix("go")
+                && released.split('.').count() == 2
+                && asset.version.strip_suffix(".0") == Some(released)
+            {
+                asset.version = released.to_owned();
+            }
+        }
+    }
+}
+
 impl<'a> Releases<'a> {
     fn new(client: &'a Client, root: Option<&Path>, tool: Official) -> Self {
         Self {
             client,
-            cache: root.map(|root| root.join(".cart-downloads").join("releases")),
+            cache: root.map(release_cache),
             tool,
             reporter: Reporter::cli(false),
         }
@@ -230,17 +251,7 @@ impl<'a> Releases<'a> {
 
     fn load(&self, key: &str) -> Option<Catalog> {
         let mut catalog = cache::load(self.cache.as_deref()?, key)?;
-        if self.tool == Official::Go {
-            for asset in &mut catalog.assets {
-                // Earlier caches added ".0" to Go releases that had two components.
-                if let Some(released) = asset.release.strip_prefix("go")
-                    && released.split('.').count() == 2
-                    && asset.version.strip_suffix(".0") == Some(released)
-                {
-                    asset.version = released.to_owned();
-                }
-            }
-        }
+        normalize_cached(self.tool, &mut catalog);
         Some(catalog)
     }
 

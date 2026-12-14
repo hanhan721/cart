@@ -38,19 +38,24 @@ fn now() -> u64 {
 
 pub(super) fn load(dir: &Path, key: &str) -> Option<Catalog> {
     let path = dir.join(format!("{key}.bin"));
-    match File::open(&path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        result => match result.map_err(Into::into).and_then(decode) {
-            Ok(catalog) => Some(catalog),
-            Err(error) => {
-                eprintln!(
-                    "{} {} ({error})",
-                    choose("Ignoring release cache", "已忽略发布缓存"),
-                    path.display()
-                );
-                None
-            }
-        },
+    match read(dir, key) {
+        Ok(catalog) => catalog,
+        Err(error) => {
+            eprintln!(
+                "{} {} ({error})",
+                choose("Ignoring release cache", "已忽略发布缓存"),
+                path.display()
+            );
+            None
+        }
+    }
+}
+
+pub(super) fn read(dir: &Path, key: &str) -> Result<Option<Catalog>> {
+    match File::open(dir.join(format!("{key}.bin"))) {
+        Ok(file) => decode(file).map(Some),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -100,7 +105,7 @@ fn decode(file: File) -> Result<Catalog> {
     Ok(Catalog { assets, fetched })
 }
 
-fn write(dir: &Path, key: &str, catalog: &Catalog) -> Result<()> {
+pub(super) fn write(dir: &Path, key: &str, catalog: &Catalog) -> Result<()> {
     let payload = serde_json::to_vec(&json!({
         "fetched": catalog.fetched,
         "assets": catalog.assets.iter().map(Asset::to_cache).collect::<Vec<_>>()

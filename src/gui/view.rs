@@ -37,15 +37,19 @@ impl Ui<'_, '_> {
         }
     }
     fn button(&mut self, id: Action, b: R, s: &str, icon: &str, kind: u8) {
-        self.hit(id, b);
-        let h = self.hover(id);
-        let p = self.press(id);
+        let disabled = kind == 5;
+        if !disabled {
+            self.hit(id, b);
+        }
+        let h = if disabled { 0. } else { self.hover(id) };
+        let p = if disabled { 0. } else { self.press(id) };
         let b = b.inset(p * 1.4).shift(0., if kind == 1 { -h } else { 0. });
         let (bg, ink, border) = match kind {
             1 => (mix(RED, 0xff942d1b, h), PAPER, 0xffa4361e),
             2 => (mix(PAPER, SOFT, h), INK, 0xffd1cfc7),
             3 => (mix(PEACH, 0xfff5d9c9, h), RED, 0),
             4 => (mix(SOFT, LINE, h), MUTED, 0),
+            5 => (SOFT, if s.is_empty() { 0xffaaa69d } else { MUTED }, LINE),
             _ => (mix(0x00f4f1ec, 0xfff4f1ec, h), MUTED, 0),
         };
         if kind == 1 || kind == 2 {
@@ -53,7 +57,7 @@ impl Ui<'_, '_> {
         }
         self.d.box_(b, b.h / 2., bg, border);
         if icon.is_empty() {
-            self.d.label(b, s, 13, true, ink, 1)
+            self.d.label(b, s, 13, !disabled, ink, 1)
         } else {
             let size = 16.;
             let x = if s.is_empty() {
@@ -92,12 +96,14 @@ impl Ui<'_, '_> {
                 r(x + 20., b.y, b.w - (x - b.x) - 24., b.h),
                 s,
                 13,
-                true,
+                !disabled,
                 ink,
                 0,
             );
         }
-        self.ring(id, b, b.h / 2.);
+        if !disabled {
+            self.ring(id, b, b.h / 2.);
+        }
     }
     fn field(&mut self, id: Action, b: R, placeholder: &str) {
         self.hit(id, b);
@@ -236,25 +242,17 @@ impl Ui<'_, '_> {
         self.d.line(0., by, w, by, LINE, 1.);
         self.d.box_(r(13., by + 13., 6., 6.), 3., GREEN, 0);
         self.d.label(
-            r(25., by + (1. - self.a.status_t) * 6., w - 312., 30.),
+            r(25., by + (1. - self.a.status_t) * 6., w - 216., 30.),
             &self.a.status,
             12,
             false,
             MUTED,
             0,
         );
-        if self.a.page == Page::Home {
-            self.d.label(
-                r(w - 315., by, 135., 30.),
-                "支持 4 种语言工具",
-                11,
-                false,
-                MUTED,
-                2,
-            );
+        if matches!(self.a.page, Page::Project | Page::Settings) {
+            self.d
+                .label(r(w - 185., by, 75., 30.), "示例数据", 11, false, MUTED, 1);
         }
-        self.d
-            .label(r(w - 176., by, 86., 30.), "示例数据", 11, false, MUTED, 1);
         self.d.line(w - 108., by + 8., w - 108., by + 23., LINE, 1.);
         self.button(Log, r(w - 105., by + 3., 102., 25.), "操作日志", "log", 0);
     }
@@ -283,7 +281,13 @@ impl Ui<'_, '_> {
     }
     fn home(&mut self, b: R) {
         let compact = b.h < 385.;
-        let head = if compact { 51. } else { 75. };
+        let pager = self.a.last_home_page() > 0;
+        let head = if compact && !pager && self.a.inventory_error.is_none() && !self.a.local_loading
+        {
+            51.
+        } else {
+            75.
+        };
         self.d.label(
             r(b.x, b.y, b.w - 170., if compact { 39. } else { 42. }),
             "本机工具",
@@ -292,11 +296,30 @@ impl Ui<'_, '_> {
             INK,
             0,
         );
-        let installed = self.a.local.iter().filter(|v| !v.is_empty()).count();
-        if !compact {
+        let installed = self
+            .a
+            .local
+            .iter()
+            .enumerate()
+            .filter(|(i, versions)| {
+                versions
+                    .iter()
+                    .any(|version| self.a.is_installed(*i, version))
+            })
+            .count();
+        if head > 51. {
+            let status = if self.a.local_loading {
+                "正在读取本机工具…".into()
+            } else if let Some(error) = &self.a.inventory_error {
+                error.clone()
+            } else if installed == 0 {
+                "本机尚未安装工具".into()
+            } else {
+                format!("{installed} 个已安装 · {} 个工具", self.a.tools.len())
+            };
             self.d.label(
-                r(b.x, b.y + 39., 200., 24.),
-                &format!("{installed} 个已安装 · {} 个未安装", 4 - installed),
+                r(b.x, b.y + 40., b.w - if pager { 155. } else { 0. }, 24.),
+                &status,
                 13,
                 false,
                 MUTED,
@@ -308,7 +331,11 @@ impl Ui<'_, '_> {
             r(b.x + b.w - 153., b.y + 7., 35., 35.),
             "",
             "refresh",
-            4,
+            if self.a.local_loading || self.a.global_work {
+                5
+            } else {
+                4
+            },
         );
         self.button(
             Pick,
@@ -317,14 +344,46 @@ impl Ui<'_, '_> {
             "download",
             1,
         );
+        if pager {
+            let x = b.x + b.w - 127.;
+            self.button(
+                PreviousTools,
+                r(x, b.y + 43., 28., 26.),
+                "",
+                "back",
+                if self.a.home_page > 0 { 2 } else { 5 },
+            );
+            self.d.label(
+                r(x + 31., b.y + 43., 65., 26.),
+                &format!("{} / {}", self.a.home_page + 1, self.a.last_home_page() + 1),
+                12,
+                false,
+                MUTED,
+                1,
+            );
+            self.button(
+                NextTools,
+                r(x + 99., b.y + 43., 28., 26.),
+                "",
+                "next",
+                if self.a.home_page < self.a.last_home_page() {
+                    2
+                } else {
+                    5
+                },
+            );
+        }
         let gap = if compact { 9. } else { 14. };
         let cw = (b.w - gap) / 2.;
         let ch = ((b.h - head - gap - 4.) / 2.).min(176.);
-        for i in 0..4 {
+        let first = self.a.home_page * HOME_TOOLS;
+        for (slot, i) in (first..self.a.tools.len()).take(HOME_TOOLS).enumerate() {
             let id = Tool(i);
+            let wash = tool_wash(i);
+            let tone = tool_tone(i);
             let origin = r(
-                b.x + (i % 2) as f32 * (cw + gap),
-                b.y + head + (i / 2) as f32 * (ch + gap),
+                b.x + (slot % 2) as f32 * (cw + gap),
+                b.y + head + (slot / 2) as f32 * (ch + gap),
                 cw,
                 ch,
             );
@@ -334,7 +393,7 @@ impl Ui<'_, '_> {
             let rad = if compact { 13. } else { 19. };
             self.shadow(a, rad, 0.65 + hover);
             self.d
-                .box_(a, rad, WASH[i], mix(0x30393123, 0x90746b59, hover));
+                .box_(a, rad, wash, mix(0x30393123, 0x90746b59, hover));
             let foot = if compact { 29. } else { 38. };
             let top = r(a.x, a.y, a.w, a.h - foot);
             let art = (top.h - 4.).min(a.w * 0.35).min(128.);
@@ -353,10 +412,10 @@ impl Ui<'_, '_> {
             let ty = top.y + (top.h - if compact { 78. } else { 105. }) / 2.;
             self.d.label(
                 r(tx, ty, tw, if compact { 31. } else { 34. }),
-                self.a.tools[i].name,
+                &self.a.tools[i].name,
                 if compact { 22 } else { 26 },
                 true,
-                TONE[i],
+                tone,
                 0,
             );
             if !compact {
@@ -365,24 +424,24 @@ impl Ui<'_, '_> {
                     self.a.tools[i].source,
                     12,
                     false,
-                    TONE[i],
+                    tone,
                     0,
                 );
             }
             let gy = ty + if compact { 33. } else { 60. };
-            let global = &self.a.global[i];
+            let global = self.a.global_label(i);
             self.d
-                .label(r(tx, gy, tw, 17.), "全局版本", 12, false, TONE[i], 0);
+                .label(r(tx, gy, tw, 17.), "全局版本", 12, false, tone, 0);
             self.d.label(
                 r(tx, gy + 17., tw, 28.),
-                if global.is_empty() {
-                    "未设置"
+                &global,
+                if self.a.is_current(i, &global) {
+                    23
                 } else {
-                    global
+                    16
                 },
-                if global.is_empty() { 18 } else { 23 },
                 true,
-                TONE[i],
+                tone,
                 0,
             );
             let s = self.d.g.save();
@@ -391,10 +450,28 @@ impl Ui<'_, '_> {
             self.d.g.restore(s);
             self.d.label(
                 r(tx, a.y + a.h - foot, a.w - 66., foot),
-                &if self.a.local[i].is_empty() {
-                    "尚未安装 · 查看版本".into()
+                &if self.a.local_loading {
+                    "正在读取…".into()
+                } else if self.a.inventory_error.is_some() {
+                    "本机清单不可用".into()
+                } else if self.a.local[i].is_empty() {
+                    if i < HOME_TOOLS {
+                        "尚未安装 · 查看版本"
+                    } else {
+                        "尚未安装"
+                    }
+                    .into()
                 } else {
-                    format!("已安装 {} 个版本", self.a.local[i].len())
+                    let count = self.a.local[i]
+                        .iter()
+                        .filter(|v| self.a.is_installed(i, v))
+                        .count();
+                    let unavailable = self.a.local[i].len() - count;
+                    if unavailable == 0 {
+                        format!("已安装 {count} 个版本")
+                    } else {
+                        format!("{count} 个已安装 · {unavailable} 个失效")
+                    }
                 },
                 13,
                 false,
@@ -403,29 +480,41 @@ impl Ui<'_, '_> {
             );
             let dot = foot - 12.;
             let circle = r(a.x + a.w - dot - 11., a.y + a.h - foot + 6., dot, dot);
+            self.d.box_(circle, dot / 2., mix(wash, tone, hover), 0);
             self.d
-                .box_(circle, dot / 2., mix(WASH[i], TONE[i], hover), 0);
-            self.d
-                .icon("next", circle.inset(dot * 0.25), mix(TONE[i], PAPER, hover));
+                .icon("next", circle.inset(dot * 0.25), mix(tone, PAPER, hover));
             self.ring(id, a, rad);
         }
     }
     fn detail(&mut self, b: R) {
         let i = self.a.tool;
+        let wash = tool_wash(i);
+        let tone = tool_tone(i);
         let compact = b.h < 390.;
         let bar = if compact { 28. } else { 31. };
         self.button(Back, r(b.x - 4., b.y, 109., bar), "本机工具", "back", 0);
-        self.button(
-            Import,
-            r(b.x + b.w - 103., b.y, 103., bar),
-            "导入 ZIP",
-            "plus",
-            0,
-        );
+        if i < HOME_TOOLS {
+            self.button(
+                Import,
+                r(b.x + b.w - 103., b.y, 103., bar),
+                "导入 ZIP",
+                "plus",
+                0,
+            );
+        }
+        if self.a.global(i).is_some() {
+            self.button(
+                UndoGlobal,
+                r(b.x + b.w - 242., b.y, 126., bar),
+                "撤销全局设置",
+                "",
+                0,
+            );
+        }
         let hh = if compact { 61. } else { 99. };
         let hero = r(b.x, b.y + bar + 6., b.w, hh);
         self.d
-            .gradient(hero, 17., WASH[i], mix(WASH[i], PAPER, 0.55), 0x22393123);
+            .gradient(hero, 17., wash, mix(wash, PAPER, 0.55), 0x22393123);
         let decoration = self.d.g.save();
         self.d.g.clip(hero.inset(3.));
         self.d.box_(
@@ -445,10 +534,10 @@ impl Ui<'_, '_> {
                 b.w - sz - 210.,
                 hh * 0.46,
             ),
-            self.a.tools[i].name,
+            &self.a.tools[i].name,
             if compact { 23 } else { 31 },
             true,
-            TONE[i],
+            tone,
             0,
         );
         self.d.label(
@@ -461,7 +550,7 @@ impl Ui<'_, '_> {
             self.a.tools[i].source,
             13,
             false,
-            TONE[i],
+            tone,
             0,
         );
         let gx = hero.x + hero.w - 153.;
@@ -472,22 +561,25 @@ impl Ui<'_, '_> {
             "账户全局版本",
             12,
             false,
-            TONE[i],
+            tone,
             0,
         );
-        let gv = &self.a.global[i];
+        let gv = self.a.global_label(i);
         self.d.label(
             r(gx + 16., hero.y + hh * 0.4, 133., hh * 0.5),
-            if gv.is_empty() { "未设置" } else { gv },
-            if gv.is_empty() { 17 } else { 24 },
+            &gv,
+            if self.a.is_current(i, &gv) { 22 } else { 16 },
             true,
-            TONE[i],
+            tone,
             0,
         );
         let tabs = hero.y + hh + 5.;
         let th = if compact { 32. } else { 39. };
         self.d.line(b.x, tabs + th, b.x + b.w, tabs + th, LINE, 1.);
         for (id, x, s) in [(Local, b.x, "已安装"), (Official, b.x + 110., "官方版本")] {
+            if id == Official && i >= HOME_TOOLS {
+                continue;
+            }
             let t = r(x, tabs, 101., th);
             self.hit(id, t);
             let selected = self.a.official == (id == Official);
@@ -507,7 +599,11 @@ impl Ui<'_, '_> {
                     .box_(badge, 7., if selected { PEACH } else { SOFT }, 0);
                 self.d.label(
                     badge,
-                    &self.a.local[i].len().to_string(),
+                    &self.a.local[i]
+                        .iter()
+                        .filter(|v| self.a.is_installed(i, v))
+                        .count()
+                        .to_string(),
                     12,
                     true,
                     if selected { RED } else { MUTED },
@@ -529,14 +625,72 @@ impl Ui<'_, '_> {
         }
         let mut y = tabs + th + 9.;
         let v = self.a.versions();
+        let mut empty_message = "本机尚未安装此工具";
+        let mut clear_search = false;
         if self.a.official {
+            let catalog = self
+                .a
+                .catalog()
+                .expect("only built-in tools have an official tab");
+            let work = catalog.work;
+            let can_refresh = self.a.root.is_ok() && work.is_none();
+            let refresh_label = if work == Some(CatalogWork::Refresh) {
+                "正在刷新…"
+            } else {
+                "刷新官方版本"
+            };
+            let mut cache_status = match (
+                catalog.data.oldest_age_minutes,
+                catalog.data.cached_sections,
+            ) {
+                (Some(age), n) if n > 1 => format!("{n} 个系列 · 最旧缓存 {age} 分钟前"),
+                (Some(age), _) => format!("缓存更新于 {age} 分钟前"),
+                _ if self.a.root.is_err() => "安装根目录不可用".into(),
+                _ if work == Some(CatalogWork::Read) => "正在读取缓存…".into(),
+                _ if catalog.data.read_errors.is_empty() => "无官方版本缓存".into(),
+                _ => "无法读取版本缓存".into(),
+            };
+            let mut failed = !catalog.data.read_errors.is_empty();
+            if catalog.data.cached_sections > 0 && failed {
+                cache_status.push_str(" · 部分缓存读取失败");
+            }
+            if work != Some(CatalogWork::Refresh)
+                && let Some((status, refresh_failed)) = &catalog.refresh_notice
+                && *refresh_failed
+            {
+                cache_status = format!("{status} · {cache_status}");
+                failed = true;
+            }
+            empty_message = if self.a.root.is_err() {
+                "请先配置 CART_INSTALL_ROOT"
+            } else if !catalog.data.packages.is_empty() {
+                clear_search = true;
+                "没有找到匹配的版本"
+            } else if catalog.data.cached_sections > 0 {
+                "缓存中没有 Windows x64 版本"
+            } else if work == Some(CatalogWork::Refresh) {
+                "正在获取官方版本…"
+            } else if work == Some(CatalogWork::Read) {
+                "正在读取官方版本缓存…"
+            } else if !catalog.data.read_errors.is_empty() {
+                "版本缓存无法读取，可刷新重试"
+            } else {
+                "暂无缓存，可刷新获取官方版本"
+            };
             self.d.label(
-                r(b.x + b.w - 150., tabs, 150., th),
+                r(b.x + b.w - 288., tabs, 124., th),
                 "Windows x64 · ZIP",
                 12,
                 false,
                 MUTED,
                 2,
+            );
+            self.button(
+                RefreshOfficial,
+                r(b.x + b.w - 155., tabs + 1., 155., th - 3.),
+                refresh_label,
+                "refresh",
+                if can_refresh { 2 } else { 5 },
             );
             self.field(Search, r(b.x, y, b.w - 188., 32.), "搜索版本号或系列");
             self.check(
@@ -553,7 +707,19 @@ impl Ui<'_, '_> {
                 MUTED,
                 2,
             );
-            y += 41.;
+            self.d.label(
+                r(b.x + 2., y + 34., b.w - 4., 21.),
+                &cache_status,
+                12,
+                false,
+                if failed { RED } else { MUTED },
+                0,
+            );
+            y += 58.;
+        } else if self.a.inventory_error.is_some() {
+            empty_message = "无法读取本机清单，请返回首页刷新";
+        } else if self.a.local_loading {
+            empty_message = "正在读取本机工具…";
         }
         let rh = if compact {
             42.
@@ -583,49 +749,34 @@ impl Ui<'_, '_> {
         let s = self.d.g.save();
         self.d.g.clip(area);
         if v.is_empty() {
-            self.d.label(
-                r(b.x, y + 3., b.w, 32.),
-                if self.a.official {
-                    "没有找到匹配的版本"
-                } else {
-                    "本机尚未安装此工具"
-                },
-                15,
-                true,
-                INK,
-                1,
-            );
-            self.button(
-                if self.a.official { Clear } else { Official },
-                r(b.x + b.w / 2. - 54., y + 40., 108., 31.),
-                if self.a.official {
-                    "清除筛选"
-                } else {
-                    "浏览官方版本"
-                },
-                "",
-                2,
-            );
+            self.d
+                .label(r(b.x, y + 3., b.w, 32.), empty_message, 15, true, INK, 1);
+            if clear_search || (!self.a.official && i < HOME_TOOLS) {
+                self.button(
+                    if clear_search { Clear } else { Official },
+                    r(b.x + b.w / 2. - 54., y + 40., 108., 31.),
+                    if clear_search {
+                        "清除筛选"
+                    } else {
+                        "浏览官方版本"
+                    },
+                    "",
+                    2,
+                );
+            }
         }
         for (k, ver) in v.iter().enumerate().skip(self.a.scroll).take(rows) {
             let yy = y + 1. + (k - self.a.scroll) as f32 * rh;
             let row = r(b.x + 2., yy, b.w - 4. - gutter, rh);
-            let installed = self.a.local[i].contains(ver);
-            let current = installed && self.a.global[i] == *ver;
-            let installed_now = self.a.just_installed(i, ver);
-            let id = if self.a.official { Install(k) } else { Info(k) };
+            let installed = self.a.is_installed(i, ver);
+            let current = self.a.is_current(i, ver);
+            let id = self.a.row_action(k);
             self.hit(id, row);
-            if installed_now || current || self.hover(id) > 0. {
+            if current || self.hover(id) > 0. {
                 self.d.box_(
                     row.inset(1.),
                     10.,
-                    if installed_now {
-                        0xffe6f2e6
-                    } else if current {
-                        0xfff3f7f2
-                    } else {
-                        0xfffaf9f6
-                    },
+                    if current { 0xfff3f7f2 } else { 0xfffaf9f6 },
                     0,
                 );
             }
@@ -634,7 +785,7 @@ impl Ui<'_, '_> {
                     .line(b.x + 1., yy, b.x + b.w - 1. - gutter, yy, LINE, 1.);
             }
             let sym = r(b.x + 13., yy + (rh - 30.) / 2., 30., 30.);
-            let checked = current || installed_now;
+            let checked = current;
             self.d
                 .box_(sym, 10., if checked { 0xffddebdc } else { SOFT }, 0);
             self.d.icon(
@@ -643,11 +794,11 @@ impl Ui<'_, '_> {
                 if checked { GREEN } else { MUTED },
             );
             self.d
-                .label(r(b.x + 54., yy, 105., rh), ver, 18, true, INK, 0);
+                .label(r(b.x + 54., yy, 139., rh), ver, 18, true, INK, 0);
             let right = b.x + b.w - 12. - gutter;
             if current {
                 let badge = if self.a.official {
-                    r(b.x + 157., yy, 100., rh)
+                    r(b.x + 196., yy, 100., rh)
                 } else {
                     r(right - 145., yy, 100., rh)
                 };
@@ -660,13 +811,17 @@ impl Ui<'_, '_> {
                     if self.a.official { 0 } else { 2 },
                 );
             }
-            if (self.a.official && installed && !current) || (installed_now && !self.a.official) {
+            if !current && (self.a.official == installed) {
                 self.d.label(
-                    r(b.x + 157., yy, 75., rh),
-                    "● 已安装",
+                    r(b.x + 196., yy, 120., rh),
+                    if installed {
+                        "● 已安装"
+                    } else {
+                        "缺少可执行文件"
+                    },
                     12,
-                    installed_now,
-                    GREEN,
+                    false,
+                    if installed { GREEN } else { RED },
                     0,
                 );
             }
@@ -679,9 +834,9 @@ impl Ui<'_, '_> {
                     if installed { 0 } else { 3 },
                 );
             } else {
-                if !current {
+                if installed && !current && !self.a.local_loading {
                     self.button(
-                        Global(k),
+                        self.a.global_action(k),
                         r(right - 138., yy + (rh - 30.) / 2., 89., 30.),
                         "设为全局",
                         "",
@@ -839,7 +994,7 @@ impl Ui<'_, '_> {
                 .art(i, r(row.x + 7., row.y + (rh - 33.) / 2., 33., 33.), 0.);
             self.d.label(
                 r(row.x + 47., row.y + 1., row.w * 0.42, rh * 0.56),
-                self.a.tools[i].name,
+                &self.a.tools[i].name,
                 16,
                 true,
                 INK,
@@ -907,7 +1062,7 @@ impl Ui<'_, '_> {
             .art(i, r(b.x + 8., b.y + 3., head - 5., head - 5.), 0.);
         self.d.label(
             r(b.x + head + 10., b.y, b.w - head - 20., head),
-            self.a.tools[i].name,
+            &self.a.tools[i].name,
             18,
             true,
             TONE[i],
@@ -925,16 +1080,7 @@ impl Ui<'_, '_> {
         self.d
             .label(r(x + w - 68., y, 68., 22.), status, 12, true, color, 2);
         let result = r(x, y + 24., w, 42.);
-        self.d.box_(
-            result,
-            9.,
-            if self.a.just_installed(i, &version) {
-                0xffe6f2e6
-            } else {
-                SOFT
-            },
-            0,
-        );
+        self.d.box_(result, 9., SOFT, 0);
         let version_width = result.w - if missing { 130. } else { 20. };
         self.d.label(
             r(result.x + 9., result.y, version_width, 23.),
@@ -1337,25 +1483,33 @@ impl Ui<'_, '_> {
         self.d
             .box_(self.clip, 0., ((64. * t) as u32) << 24 | 0x302c25, 0);
         let i = self.a.tool;
-        let tool = self.a.tools[i].name;
+        let tool = self.a.tools[i].name.clone();
         let v = self.a.selected.clone();
-        let reinstall = self.a.local[i].contains(&v);
+        let reinstall = self.a.is_installed(i, &v);
         let verb = if reinstall { "重新安装" } else { "安装" };
         let w = 460f32.min(self.w - 28.);
         let cw = w - 42.;
         let head = 78.;
         let body_top = head + 13.;
-        let path = self.a.install_value(InstallField::Path);
-        let package = (m == Modal::Install && self.a.expanded).then(|| {
-            let file = self.a.install_value(InstallField::Package).into_owned();
-            let digest = self.a.install_value(InstallField::Digest);
-            let (first, second) = digest.split_at(digest.len() / 2);
+        let path = self
+            .a
+            .install_value(InstallField::Path)
+            .map(|value| value.into_owned());
+        let package = (m == Modal::Install && path.is_some() && self.a.expanded).then(|| {
+            let file = self
+                .a
+                .install_value(InstallField::Package)
+                .map(|value| value.into_owned());
+            let digest = self.a.install_value(InstallField::Digest).map(|digest| {
+                let (first, second) = digest.split_at(digest.len() / 2);
+                format!("{first}\n{second}")
+            });
             [
                 (InstallField::Package, file),
-                (InstallField::Digest, format!("{first}\n{second}")),
+                (InstallField::Digest, digest),
             ]
             .map(|(field, value)| {
-                let h = self.copy_field_height(cw, &value);
+                let h = self.copy_field_height(cw, value.as_deref().unwrap_or("尚未获取"));
                 (field, value, h)
             })
         });
@@ -1363,10 +1517,12 @@ impl Ui<'_, '_> {
         if let Some(fields) = &package {
             install_height += fields.iter().map(|(_, _, h)| h + 6.).sum::<f32>();
         }
-        let path_height = if m == Modal::Install {
+        let path_height = if m == Modal::Install
+            && let Some(path) = &path
+        {
             // Keep the disclosure and footer in view as the path wraps.
-            self.copy_field_height(cw, &path)
-                .min(self.h - 18. - install_height)
+            self.copy_field_height(cw, path)
+                .min((self.h - 18. - install_height).max(31.))
         } else {
             0.
         };
@@ -1379,10 +1535,8 @@ impl Ui<'_, '_> {
                 true,
             ),
             Modal::Info => (format!("{tool} {v} 安装详情"), "本机安装记录", 286., true),
-            Modal::Diagnose => (format!("{tool} {v} 诊断结果"), "示例诊断通过", 242., true),
-            Modal::Global => ("切换全局版本".into(), tool, 256., true),
-            Modal::UndoGlobal => ("撤销账户全局版本".into(), tool, 218., true),
-            Modal::Progress => ("正在安装".into(), "Windows x64 · ZIP", 180., true),
+            Modal::Global => ("切换全局版本".into(), &tool, 256., true),
+            Modal::UndoGlobal => ("撤销账户全局版本".into(), &tool, 218., true),
             Modal::Import => (
                 format!("导入 {tool} ZIP"),
                 "选择本机压缩包，预览离线导入流程",
@@ -1398,8 +1552,8 @@ impl Ui<'_, '_> {
                 false,
             ),
             Modal::Projects => ("我的项目".into(), "已选择的目录", 298., false),
-            Modal::Draft => ("改用本机版本".into(), tool, 300., true),
-            Modal::Remove => ("撤销当前目录覆盖".into(), tool, 215., true),
+            Modal::Draft => ("改用本机版本".into(), &tool, 300., true),
+            Modal::Remove => ("撤销当前目录覆盖".into(), &tool, 215., true),
             Modal::Complete => ("补齐项目缺失版本".into(), "当前项目", 279., false),
         };
         let h = height.min(self.h - 18.);
@@ -1415,7 +1569,7 @@ impl Ui<'_, '_> {
         self.d.box_(b, 22., PAPER, 0xffcdc7bb);
         let saved = self.d.g.save();
         self.d.g.clip(r(b.x, b.y, b.w, head));
-        let wash = if accent { WASH[i] } else { 0xfff0ede5 };
+        let wash = if accent { tool_wash(i) } else { 0xfff0ede5 };
         self.d
             .gradient(b.inset(1.), 21., wash, mix(wash, PAPER, 0.55), 0);
         self.d.g.restore(saved);
@@ -1450,7 +1604,7 @@ impl Ui<'_, '_> {
         );
         self.d
             .label(r(tx, b.y + 44., w - 126., 25.), sub, 13, false, MUTED, 0);
-        if m != Modal::Progress {
+        if !self.a.global_work {
             self.button(
                 Cancel,
                 r(b.x + w - 41., b.y + 12., 28., 28.),
@@ -1484,7 +1638,7 @@ impl Ui<'_, '_> {
                     self.d.art(k, r(row.x + 7., row.y + 12., 43., 43.), 0.);
                     self.d.label(
                         r(row.x + 55., row.y + 7., row.w - 78., 29.),
-                        self.a.tools[k].name,
+                        &self.a.tools[k].name,
                         17,
                         true,
                         TONE[k],
@@ -1504,28 +1658,40 @@ impl Ui<'_, '_> {
                 }
             }
             Modal::Install => {
-                self.copy_field(r(x, y, cw, path_height), InstallField::Path, &path);
-                self.button(
-                    Expand,
-                    r(x, y + path_height + 4., 206., 29.),
-                    if self.a.expanded {
-                        "收起安装包及校验值"
-                    } else {
-                        "查看示例安装包及校验值"
-                    },
-                    if self.a.expanded { "down" } else { "next" },
-                    0,
-                );
-                let mut yy = y + path_height + 37.;
+                let mut yy = y;
+                if let Some(path) = &path {
+                    self.copy_field(r(x, y, cw, path_height), InstallField::Path, path, true);
+                    self.button(
+                        Expand,
+                        r(x, y + path_height + 4., 206., 29.),
+                        if self.a.expanded {
+                            "收起安装包及校验值"
+                        } else {
+                            "查看安装包及校验值"
+                        },
+                        if self.a.expanded { "down" } else { "next" },
+                        0,
+                    );
+                    yy += path_height + 37.;
+                }
                 if let Some(fields) = package {
                     for (field, value, height) in fields {
-                        self.copy_field(r(x, yy, cw, height), field, &value);
+                        self.copy_field(
+                            r(x, yy, cw, height),
+                            field,
+                            value.as_deref().unwrap_or("尚未获取"),
+                            value.is_some(),
+                        );
                         yy += height + 6.;
                     }
                 }
                 self.d.label(
                     r(x, yy, cw, 24.),
-                    "本次评审将模拟下载、校验和安装。",
+                    if path.is_some() {
+                        "下载和安装尚未接入。"
+                    } else {
+                        "没有此版本的缓存包。安装尚未接入。"
+                    },
                     13,
                     false,
                     MUTED,
@@ -1538,17 +1704,23 @@ impl Ui<'_, '_> {
                 };
             }
             Modal::Info => {
-                self.meta(r(x, y, cw, 43.), "安装目录", &path);
-                self.meta(
-                    r(x, y + 46., cw, 43.),
-                    "可执行文件",
-                    &format!(
-                        "{path}\\{}",
-                        [r"bin\java.exe", "node.exe", r"bin\go.exe", "python.exe"][i]
-                    ),
-                );
-                self.button(Diagnose, r(x, y + 100., 100., 33.), "运行诊断", "", 2);
-                if self.a.global[i] == v {
+                if let Some(install) = &self.a.selected_installation {
+                    self.meta(
+                        r(x, y, cw, 43.),
+                        "安装目录",
+                        &install.home.to_string_lossy(),
+                    );
+                    self.meta(
+                        r(x, y + 46., cw, 43.),
+                        if install.executable_exists {
+                            "可执行文件"
+                        } else {
+                            "缺少可执行文件"
+                        },
+                        &install.exe.to_string_lossy(),
+                    );
+                }
+                if self.a.is_current(i, &v) {
                     self.button(
                         UndoGlobal,
                         r(x + 108., y + 100., 120., 33.),
@@ -1559,28 +1731,15 @@ impl Ui<'_, '_> {
                 }
                 cancel = "关闭";
             }
-            Modal::Diagnose => {
-                self.meta(r(x, y, cw, 40.), "安装目录版本", &v);
-                self.meta(r(x, y + 43., cw, 40.), "程序报告版本", &v);
-                cancel = "关闭";
-            }
             Modal::Global => {
-                let global = &self.a.global[i];
-                self.meta(
-                    r(x, y, cw * 0.45, 52.),
-                    "当前版本",
-                    if global.is_empty() {
-                        "未设置"
-                    } else {
-                        global
-                    },
-                );
+                let global = self.a.global_label(i);
+                self.meta(r(x, y, cw * 0.45, 52.), "当前版本", &global);
                 self.d
                     .icon("next", r(x + cw * 0.47, y + 17., 17., 17.), MUTED);
                 self.meta(r(x + cw * 0.54, y, cw * 0.46, 52.), "切换到", &v);
                 self.d.label(
                     r(x, y + 64., cw, 31.),
-                    "新打开的终端和 IDE 会使用这个版本。",
+                    "新打开的终端和 IDE 会加载更新后的账户环境。",
                     13,
                     false,
                     MUTED,
@@ -1602,21 +1761,6 @@ impl Ui<'_, '_> {
                     0,
                 );
                 ok = "确认撤销";
-            }
-            Modal::Progress => {
-                let s = self.d.g.save();
-                self.d.g.translate(x + 20., y + 26.);
-                self.d.g.rotate(self.a.clock * 360.);
-                self.d.icon("refresh", r(-10., -10., 20., 20.), RED);
-                self.d.g.restore(s);
-                self.d.label(
-                    r(x + 42., y, cw - 43., 52.),
-                    "正在模拟下载、校验和安装…",
-                    15,
-                    false,
-                    INK,
-                    0,
-                );
             }
             Modal::Import => {
                 self.button(
@@ -1713,12 +1857,32 @@ impl Ui<'_, '_> {
                 }
             }
         }
-        if !matches!(m, Modal::Pick | Modal::Progress) {
+        if m != Modal::Pick {
             let right = b.x + w - 21.;
             let by = b.y + h - 50.;
             if !ok.is_empty() {
-                self.button(Ok, r(right - 128., by, 128., 35.), ok, "", 1);
-                self.button(Cancel, r(right - 212., by, 76., 35.), cancel, "", 2);
+                let pending = self.a.global_work
+                    || self.a.local_loading && matches!(m, Modal::Global | Modal::UndoGlobal);
+                let disabled =
+                    pending || matches!(m, Modal::Install | Modal::Import | Modal::Complete);
+                self.button(
+                    Ok,
+                    r(right - 128., by, 128., 35.),
+                    if self.a.global_work {
+                        "正在更新…"
+                    } else {
+                        ok
+                    },
+                    "",
+                    if disabled { 5 } else { 1 },
+                );
+                self.button(
+                    Cancel,
+                    r(right - 212., by, 76., 35.),
+                    cancel,
+                    "",
+                    if self.a.global_work { 5 } else { 2 },
+                );
             } else {
                 self.button(Cancel, r(right - 84., by, 84., 35.), cancel, "", 2);
             }
@@ -1732,7 +1896,7 @@ impl Ui<'_, '_> {
     fn copy_field_height(&self, width: f32, value: &str) -> f32 {
         31. + self.d.mono_height(width - 20., value)
     }
-    fn copy_field(&mut self, b: R, field: InstallField, value: &str) {
+    fn copy_field(&mut self, b: R, field: InstallField, value: &str, can_copy: bool) {
         self.d.box_(b, 10., SOFT, 0);
         self.d.label(
             r(b.x + 10., b.y + 3., 130., 23.),
@@ -1756,13 +1920,15 @@ impl Ui<'_, '_> {
                 2,
             );
         }
-        self.button(
-            CopyInstall(field),
-            r(b.x + b.w - 65., b.y + 3., 59., 23.),
-            "复制",
-            "",
-            2,
-        );
+        if can_copy {
+            self.button(
+                CopyInstall(field),
+                r(b.x + b.w - 65., b.y + 3., 59., 23.),
+                "复制",
+                "",
+                2,
+            );
+        }
         self.d
             .mono_label(r(b.x + 10., b.y + 27., b.w - 20., b.h - 31.), value);
     }

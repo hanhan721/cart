@@ -93,6 +93,7 @@ pub(super) fn go_asset(release: &Value) -> Option<Asset> {
         build: 0,
         release: name.to_owned(),
         url: Url::parse(&format!("https://go.dev/dl/{filename}")).ok()?,
+        filename: Some(filename),
         sha256: Some(sha256.to_ascii_lowercase()),
         size: file["size"].as_u64().filter(|n| *n > 0),
     })
@@ -109,14 +110,13 @@ pub(super) fn node_asset(release: &Value) -> Option<Asset> {
     {
         return None;
     }
+    let filename = format!("node-{name}-win-x64.zip");
     Some(Asset {
         version: version.to_owned(),
         build: 0,
         release: name.to_owned(),
-        url: Url::parse(&format!(
-            "https://nodejs.org/dist/{name}/node-{name}-win-x64.zip"
-        ))
-        .ok()?,
+        url: Url::parse(&format!("https://nodejs.org/dist/{name}/{filename}")).ok()?,
+        filename: Some(filename),
         sha256: None,
         size: None,
     })
@@ -201,6 +201,7 @@ pub(super) fn python_asset(entry: &Value, page: &Url) -> Option<Asset> {
         build: 0,
         release: version.to_owned(),
         url,
+        filename: None,
         sha256: Some(sha256.to_ascii_lowercase()),
         size: None,
     })
@@ -221,12 +222,13 @@ pub(super) fn parse_asset(release: &Value, binary: &Value) -> Option<Asset> {
     tools::version_parts(&version_number)?;
     let sha256 = package["checksum"].as_str()?;
     let url = Url::parse(package["link"].as_str()?).ok()?;
+    let filename = package["name"].as_str()?;
     let size = package["size"].as_u64()?;
     if sha256.len() != 64
         || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
         || url.scheme() != "https"
         || size == 0
-        || !package["name"].as_str()?.ends_with(".zip")
+        || !filename.ends_with(".zip")
     {
         return None;
     }
@@ -235,6 +237,7 @@ pub(super) fn parse_asset(release: &Value, binary: &Value) -> Option<Asset> {
         build: version["build"].as_u64().unwrap_or_default(),
         release: release["release_name"].as_str()?.to_owned(),
         url,
+        filename: Some(filename.to_owned()),
         sha256: Some(sha256.to_ascii_lowercase()),
         size: Some(size),
     })

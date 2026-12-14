@@ -24,14 +24,21 @@ pub fn refresh_inventory(root: &Path) -> Result<()> {
 }
 
 fn refresh_inventory_at(root: &Path, address: &PipeAddress) -> Result<()> {
+    inventory_at(root, true, address).map(|_| ())
+}
+
+pub fn inventory(root: &Path, force: bool) -> Result<Option<Value>> {
+    inventory_at(root, force, &PipeAddress::new(2)?)
+}
+
+fn inventory_at(root: &Path, force: bool, address: &PipeAddress) -> Result<Option<Value>> {
     let deadline = Instant::now() + REQUEST_TIMEOUT;
     let Some(pipe) = connect(address, deadline)? else {
-        return Ok(());
+        return Ok(None);
     };
-    let request = serde_json::to_vec(&json!({"op": "inventory", "path": root, "force": true}))?;
+    let request = serde_json::to_vec(&json!({"op": "inventory", "path": root, "force": force}))?;
     write_frame(&pipe, &request, deadline)?;
-    reply_value(serde_json::from_slice(&read_frame(&pipe, deadline)?)?)?;
-    Ok(())
+    reply_value(serde_json::from_slice(&read_frame(&pipe, deadline)?)?).map(Some)
 }
 
 fn connect(address: &PipeAddress, deadline: Instant) -> Result<Option<OwnedHandle>> {
@@ -806,7 +813,8 @@ mod tests {
                 .unwrap();
                 handle_request(&pipe, &cache).unwrap();
             });
-            refresh_inventory_at(&root, &address).unwrap();
+            let inventory = inventory_at(&root, true, &address).unwrap().unwrap();
+            assert!(inventory["java"]["21.0.2"]["home"].is_string());
             server.join().unwrap();
         });
         assert!(cache.request(&request).unwrap()["java"]["21.0.2"]["home"].is_string());

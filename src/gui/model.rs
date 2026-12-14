@@ -1,9 +1,16 @@
 use super::{demo, paint::R};
+use cart::gui_service::{
+    self as service, GlobalSelection, LocalInstallation, LocalInventory, LocalSnapshot,
+    OfficialPackage, RefreshReport, ReleaseCatalog,
+};
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{BTreeMap, BTreeSet, HashMap},
+    path::PathBuf,
+    sync::mpsc::{self, Receiver, Sender},
     time::{Duration, Instant},
 };
+pub const HOME_TOOLS: usize = 4;
 const SAMPLE_RULES: &str = concat!(
     "# 示例工具规则\r\n",
     "[tools.\"c++\"]\r\n",
@@ -26,6 +33,9 @@ pub enum Action {
     Max,
     Close,
     Refresh,
+    RefreshOfficial,
+    PreviousTools,
+    NextTools,
     Pick,
     Tool(usize),
     Back,
@@ -35,15 +45,14 @@ pub enum Action {
     Search,
     Exact,
     Clear,
-    Install(usize),
-    Info(usize),
-    Global(usize),
+    Install(usize, u64),
+    Info(usize, u64),
+    Global(usize, u64),
     Log,
     Cancel,
     Ok,
     Expand,
     CopyInstall(InstallField),
-    Diagnose,
     UndoGlobal,
     Toggle(usize),
     Rules,
@@ -74,9 +83,7 @@ pub enum Modal {
     Info,
     Global,
     UndoGlobal,
-    Diagnose,
     Import,
-    Progress,
     Log,
     Rules,
     Folder,
@@ -91,8 +98,6 @@ pub struct Project {
     pub own: [String; 4],
     pub parent: [String; 4],
 }
-const DIGEST: &str = "430b9afba6cf14ca66ea94e762af818fd3b13004f6abda64924fc85ebb77e894";
-
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum InstallField {
     Path,
@@ -122,22 +127,58 @@ impl VersionScrollbar {
     }
 }
 
-enum Feedback {
-    Installed(Vec<(usize, String)>),
-    Saved,
+#[derive(Default)]
+pub struct CatalogState {
+    pub data: ReleaseCatalog,
+    pub work: Option<CatalogWork>,
+    pub refresh_notice: Option<(String, bool)>,
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+pub enum CatalogWork {
+    Read,
+    Refresh,
+}
+
+enum WorkResult {
+    Local(LocalSnapshot, Option<String>),
+    GlobalError(String),
+    Cached(usize, ReleaseCatalog),
+    Refreshed(usize, RefreshReport),
+}
+
+#[derive(Default)]
+struct VersionView {
+    focus: Option<String>,
+    origin: Option<String>,
+    top: Option<String>,
 }
 
 pub struct App {
     pub page: Page,
     pub modal: Option<Modal>,
     pub tool: usize,
-    pub tools: [demo::Tool; 4],
-    pub local: [Vec<String>; 4],
-    pub global: [String; 4],
+    pub tools: Vec<demo::Tool>,
+    pub local: Vec<Vec<String>>,
+    pub home_page: usize,
+    pub root: Result<PathBuf, String>,
+    inventory: LocalInventory,
+    globals: BTreeMap<String, GlobalSelection>,
+    pub inventory_error: Option<String>,
+    pub globals_error: Option<String>,
+    pub local_loading: bool,
+    pub global_work: bool,
+    catalogs: [CatalogState; HOME_TOOLS],
+    messages: Receiver<WorkResult>,
+    sender: Sender<WorkResult>,
+    rows_revision: u64,
     pub official: bool,
     pub filter: String,
     pub exact: bool,
     pub selected: String,
+    pub selected_package: Option<OfficialPackage>,
+    pub selected_installation: Option<LocalInstallation>,
+    selected_global_bin: Option<String>,
     pub projects: Vec<Project>,
     pub project: usize,
     pub draft: String,
@@ -157,10 +198,8 @@ pub struct App {
     pub copy_feedback: Option<(InstallField, bool)>,
     pub status: String,
     status_until: Option<Instant>,
-    feedback: Option<(Feedback, Instant)>,
+    saved_until: Option<Instant>,
     pub logs: Vec<String>,
-    pub jobs: Vec<(usize, String)>,
-    pub busy: Option<Instant>,
     pub hits: Vec<(Action, R)>,
     pub focus: Option<Action>,
     pub origin: Option<Action>,
@@ -179,46 +218,45 @@ pub struct App {
     pub active_edit: Option<Action>,
     pub start: Instant,
     pub motion: bool,
-    pub clock: f32,
     pub tab_t: f32,
 
     pub status_t: f32,
     pub title_h: f32,
 }
 impl App {
-    pub fn new() -> Self {
+    pub fn new(root: Result<PathBuf, String>) -> Self {
         let tools = demo::tools();
         let project = Project {
             path: r"D:\Projects\storefront".into(),
-            own: std::array::from_fn(|i| {
-                if tools[i].origin == "当前目录" {
-                    tools[i].project.to_owned()
-                } else {
-                    String::new()
-                }
-            }),
-            parent: std::array::from_fn(|i| {
-                if tools[i].origin == "父目录" {
-                    tools[i].project.to_owned()
-                } else {
-                    String::new()
-                }
-            }),
+            own: ["17.0.17".into(), "".into(), "".into(), "3.13.7".into()],
+            parent: ["".into(), "".into(), "1.25.0".into(), "".into()],
         };
-        let local =
-            std::array::from_fn(|i| tools[i].installed.iter().map(|s| s.to_string()).collect());
-        let global = std::array::from_fn(|i| tools[i].global.to_owned());
+        let (sender, messages) = mpsc::channel();
         Self {
             page: Page::Home,
             modal: None,
             tool: 0,
-            local,
-            global,
+            local: vec![Vec::new(); tools.len()],
             tools,
+            home_page: 0,
+            root,
+            inventory: BTreeMap::new(),
+            globals: BTreeMap::new(),
+            inventory_error: None,
+            globals_error: None,
+            local_loading: false,
+            global_work: false,
+            catalogs: Default::default(),
+            messages,
+            sender,
+            rows_revision: 0,
             official: false,
             filter: String::new(),
             exact: false,
             selected: String::new(),
+            selected_package: None,
+            selected_installation: None,
+            selected_global_bin: None,
             projects: vec![project],
             project: 0,
             draft: String::new(),
@@ -238,10 +276,8 @@ impl App {
             copy_feedback: None,
             status: "就绪".into(),
             status_until: None,
-            feedback: None,
+            saved_until: None,
             logs: vec![],
-            jobs: vec![],
-            busy: None,
             hits: vec![],
             focus: Some(Action::Tool(0)),
             origin: None,
@@ -260,31 +296,382 @@ impl App {
             active_edit: None,
             start: Instant::now(),
             motion: true,
-            clock: 0.,
             tab_t: 1.,
             status_t: 1.,
             title_h: 51.,
         }
     }
+    pub fn start(&mut self) {
+        self.load_local(false);
+        self.read_catalogs();
+    }
+
+    fn load_local(&mut self, force: bool) {
+        if self.local_loading || self.global_work {
+            return;
+        }
+        self.local_loading = true;
+        let root = self.root.clone();
+        let daemon = self.settings[1];
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            let snapshot =
+                service::local_snapshot(root.as_deref().map_err(String::as_str), daemon, true);
+            let _ = sender.send(WorkResult::Local(
+                snapshot,
+                force.then(|| "已刷新本机工具".into()),
+            ));
+        });
+    }
+
+    fn read_catalogs(&mut self) {
+        for tool in 0..self.catalogs.len() {
+            self.load_catalog(tool, CatalogWork::Read);
+        }
+    }
+
+    fn load_catalog(&mut self, tool: usize, work: CatalogWork) {
+        let (Some(state), Ok(root)) = (self.catalogs.get_mut(tool), &self.root) else {
+            return;
+        };
+        if state.work.is_some() {
+            return;
+        }
+        state.work = Some(work);
+        let root = root.clone();
+        let name = self.tools[tool].id.clone();
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            let message = match work {
+                CatalogWork::Read => {
+                    WorkResult::Cached(tool, service::cached_official_releases(&root, &name))
+                }
+                CatalogWork::Refresh => {
+                    WorkResult::Refreshed(tool, service::refresh_official_releases(&root, &name))
+                }
+            };
+            let _ = sender.send(message);
+        });
+    }
+
+    pub fn work_pending(&self) -> bool {
+        self.local_loading
+            || self.global_work
+            || self.catalogs.iter().any(|catalog| catalog.work.is_some())
+    }
+
+    pub fn receive_work(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok(result) = self.messages.try_recv() {
+            changed = true;
+            match result {
+                WorkResult::Local(snapshot, feedback) => {
+                    let global_work = self.global_work;
+                    self.local_loading = false;
+                    self.global_work = false;
+                    if global_work {
+                        self.dismiss();
+                    }
+                    self.update_local(snapshot);
+                    let errors: Vec<_> =
+                        [self.inventory_error.as_ref(), self.globals_error.as_ref()]
+                            .into_iter()
+                            .flatten()
+                            .cloned()
+                            .collect();
+                    if let Some(feedback) = feedback {
+                        let status = if errors.is_empty() {
+                            feedback
+                        } else if global_work {
+                            format!("{feedback} · {}", errors.join("；"))
+                        } else {
+                            errors.join("；")
+                        };
+                        self.note(status);
+                    } else {
+                        self.logs.extend(errors);
+                    }
+                }
+                WorkResult::GlobalError(error) => {
+                    self.global_work = false;
+                    self.error.clone_from(&error);
+                    self.note(error);
+                }
+                WorkResult::Cached(tool, data) => self.update_catalog(tool, data),
+                WorkResult::Refreshed(tool, mut report) => {
+                    let name = self.tools[tool].name.clone();
+                    let failed = !report.failures.is_empty();
+                    if failed && report.updated_sections == 0 && report.catalog.cached_sections == 0
+                    {
+                        let previous = std::mem::take(&mut self.catalogs[tool].data);
+                        if previous.cached_sections > 0 {
+                            report.catalog.cached_sections = previous.cached_sections;
+                            report.catalog.oldest_age_minutes = previous.oldest_age_minutes;
+                            report.catalog.packages = previous.packages;
+                        }
+                    }
+                    let status = match (report.updated_sections, report.write_failures) {
+                        _ if !failed => "官方版本已刷新",
+                        (0, 0) if report.catalog.cached_sections == 0 => "刷新失败",
+                        (0, 0) => "刷新失败 · 使用已有缓存",
+                        (0, _) if report.catalog.cached_sections == 0 => {
+                            "刷新失败 · 无法写入共享缓存"
+                        }
+                        (0, _) => "无法写入共享缓存 · 使用已有缓存",
+                        (_, 0) => "部分系列刷新失败",
+                        _ => "部分系列刷新失败 · 共享缓存写入失败",
+                    }
+                    .to_owned();
+                    self.catalogs[tool].refresh_notice = Some((status.clone(), failed));
+                    let mut feedback = format!("{name} · {status}");
+                    if let Some(error) = report.failures.first() {
+                        feedback.push_str(&format!(" · {error}"));
+                        self.logs.extend(
+                            report
+                                .failures
+                                .iter()
+                                .skip(1)
+                                .map(|error| format!("{name} · {error}")),
+                        );
+                    }
+                    self.update_catalog(tool, report.catalog);
+                    self.note(feedback);
+                }
+            }
+        }
+        changed
+    }
+
+    fn update_local(&mut self, snapshot: LocalSnapshot) {
+        let view = self.capture_versions();
+        let current = self.tools[self.tool].id.clone();
+        let home_focus = match self.focus {
+            Some(Action::Tool(i)) => Some(self.tools[i].id.clone()),
+            _ => None,
+        };
+        self.inventory_error = snapshot
+            .inventory
+            .as_ref()
+            .err()
+            .map(|error| format!("无法读取本机清单 · {error}"));
+        self.globals_error = snapshot
+            .globals
+            .as_ref()
+            .err()
+            .map(|error| format!("无法读取全局选择 · {error}"));
+        self.inventory = snapshot.inventory.unwrap_or_default();
+        self.globals = snapshot.globals.unwrap_or_default();
+        let mut names: BTreeSet<_> = self
+            .inventory
+            .keys()
+            .chain(self.globals.keys())
+            .cloned()
+            .collect();
+        if self.page == Page::Detail {
+            names.insert(current.clone());
+        }
+        self.tools.truncate(HOME_TOOLS);
+        for tool in &self.tools {
+            names.remove(&tool.id);
+        }
+        self.tools.extend(names.into_iter().map(demo::Tool::custom));
+        self.local = self
+            .tools
+            .iter()
+            .map(|tool| {
+                let mut versions: Vec<_> = self
+                    .inventory
+                    .get(&tool.id)
+                    .into_iter()
+                    .flat_map(|versions| versions.keys().cloned())
+                    .collect();
+                versions.sort_by_cached_key(|v| std::cmp::Reverse(service::version_parts(v)));
+                versions
+            })
+            .collect();
+        self.tool = self
+            .tools
+            .iter()
+            .position(|tool| tool.id == current)
+            .unwrap_or(0);
+        self.home_page = self.home_page.min(self.last_home_page());
+        if let Some(name) = home_focus {
+            self.focus = Some(
+                self.tools
+                    .iter()
+                    .position(|tool| tool.id == name)
+                    .map_or(Action::Refresh, Action::Tool),
+            );
+        }
+        self.restore_versions(view);
+    }
+
+    fn update_catalog(&mut self, tool: usize, data: ReleaseCatalog) {
+        let view = (self.page == Page::Detail
+            && self.official
+            && self.tool == tool
+            && self.catalogs[tool].data.packages != data.packages)
+            .then(|| self.capture_versions());
+        for error in &data.read_errors {
+            self.logs.push(format!(
+                "{} · 无法读取版本缓存 · {error}",
+                self.tools[tool].name
+            ));
+        }
+        self.catalogs[tool].data = data;
+        self.catalogs[tool].work = None;
+        if let Some(view) = view {
+            self.restore_versions(view);
+        }
+    }
+
+    pub fn last_home_page(&self) -> usize {
+        (self.tools.len() - 1) / HOME_TOOLS
+    }
+
+    pub fn global(&self, tool: usize) -> Option<&GlobalSelection> {
+        self.globals.get(&self.tools[tool].id)
+    }
+
+    pub fn global_label(&self, tool: usize) -> String {
+        let Some(selection) = self.global(tool) else {
+            return if self.globals_error.is_some() {
+                "读取失败"
+            } else {
+                "未设置"
+            }
+            .into();
+        };
+        let version = selection.version.as_deref().unwrap_or("");
+        if !selection.available {
+            return if version.is_empty() {
+                "已失效".into()
+            } else {
+                format!("{version} · 失效")
+            };
+        }
+        if self.inventory_error.is_none() && !self.is_current(tool, version) {
+            return format!("{version} · 外部");
+        }
+        version.into()
+    }
+
+    pub fn installation(&self, tool: usize, version: &str) -> Option<&LocalInstallation> {
+        self.inventory.get(&self.tools[tool].id)?.get(version)
+    }
+
+    pub fn is_installed(&self, tool: usize, version: &str) -> bool {
+        self.installation(tool, version)
+            .is_some_and(|row| row.executable_exists)
+    }
+
+    pub fn is_current(&self, tool: usize, version: &str) -> bool {
+        self.global(tool)
+            .zip(self.installation(tool, version))
+            .is_some_and(|(global, row)| global.uses(row))
+    }
+
+    pub fn catalog(&self) -> Option<&CatalogState> {
+        self.catalogs.get(self.tool)
+    }
+
+    fn shown_packages(&self) -> impl Iterator<Item = &OfficialPackage> {
+        self.catalog()
+            .into_iter()
+            .flat_map(|state| &state.data.packages)
+            .filter(|package| {
+                let filter = self.filter.trim();
+                filter.is_empty()
+                    || if self.exact {
+                        package.version() == filter
+                    } else {
+                        package.version().starts_with(filter)
+                    }
+            })
+    }
+
     pub fn versions(&self) -> Vec<String> {
         if self.official {
-            self.tools[self.tool]
-                .official
-                .iter()
-                .copied()
-                .filter(|v| {
-                    let f = self.filter.trim();
-                    f.is_empty()
-                        || if self.exact {
-                            *v == f
-                        } else {
-                            v.starts_with(f)
-                        }
-                })
-                .map(|s| s.to_string())
+            self.shown_packages()
+                .map(|package| package.version().to_owned())
                 .collect()
         } else {
             self.local[self.tool].clone()
+        }
+    }
+
+    pub fn row_action(&self, index: usize) -> Action {
+        if self.official {
+            Action::Install(index, self.rows_revision)
+        } else {
+            Action::Info(index, self.rows_revision)
+        }
+    }
+
+    pub fn global_action(&self, index: usize) -> Action {
+        Action::Global(index, self.rows_revision)
+    }
+
+    pub fn row_index(&self, action: Action) -> Option<usize> {
+        match action {
+            Action::Install(i, revision)
+            | Action::Info(i, revision)
+            | Action::Global(i, revision)
+                if revision == self.rows_revision =>
+            {
+                Some(i)
+            }
+            _ => None,
+        }
+    }
+
+    fn capture_versions(&self) -> VersionView {
+        if self.page != Page::Detail {
+            return VersionView::default();
+        }
+        let versions = self.versions();
+        let version = |action| {
+            self.row_index(action)
+                .and_then(|i| versions.get(i).cloned())
+        };
+        VersionView {
+            focus: self.focus.and_then(version),
+            origin: self.origin.and_then(version),
+            top: versions.get(self.scroll).cloned(),
+        }
+    }
+
+    fn restore_versions(&mut self, view: VersionView) {
+        self.rows_revision += 1;
+        if self.page != Page::Detail {
+            return;
+        }
+        let versions = self.versions();
+        let find = |v: String| versions.iter().position(|version| *version == v);
+        let tab = if self.official {
+            Action::Official
+        } else {
+            Action::Local
+        };
+        let focused_action = |old, version, this: &Self| {
+            find(version).map_or(tab, |index| {
+                if matches!(old, Some(Action::Global(..)))
+                    && !this.is_current(this.tool, &versions[index])
+                {
+                    this.global_action(index)
+                } else {
+                    this.row_action(index)
+                }
+            })
+        };
+        if let Some(version) = view.focus {
+            self.focus = Some(focused_action(self.focus, version, self));
+        }
+        if let Some(version) = view.origin {
+            self.origin = Some(focused_action(self.origin, version, self));
+        }
+        if let Some(index) = view.top.and_then(find) {
+            self.scroll = index;
         }
     }
     pub fn reveal_version(&mut self, index: usize) {
@@ -295,10 +682,15 @@ impl App {
     }
     pub fn resolve(&self, i: usize) -> (&str, &str) {
         let p = &self.projects[self.project];
+        let global = self
+            .global(i)
+            .filter(|selection| selection.available)
+            .and_then(|selection| selection.version.as_deref())
+            .unwrap_or_default();
         for (v, src) in [
-            (&p.own[i], "当前目录"),
-            (&p.parent[i], "父目录"),
-            (&self.global[i], "账户全局"),
+            (p.own[i].as_str(), "当前目录"),
+            (p.parent[i].as_str(), "父目录"),
+            (global, "账户全局"),
         ] {
             if !v.is_empty() {
                 return (v, src);
@@ -327,33 +719,20 @@ impl App {
         self.status_until = Some(Instant::now() + Duration::from_secs(5));
         self.status_t = 0.;
     }
-    fn show_feedback(&mut self, feedback: Feedback) {
-        self.feedback = Some((feedback, Instant::now() + Duration::from_secs(3)));
-    }
-    pub fn just_installed(&self, tool: usize, version: &str) -> bool {
-        matches!(&self.feedback, Some((Feedback::Installed(versions), _))
-            if versions.iter().any(|(i, v)| *i == tool && v == version))
-    }
     pub fn just_saved(&self) -> bool {
-        matches!(self.feedback, Some((Feedback::Saved, _)))
+        self.saved_until.is_some()
     }
     pub fn feedback_deadline(&self) -> Option<Instant> {
-        self.status_until
-            .into_iter()
-            .chain(self.feedback.as_ref().map(|(_, until)| *until))
-            .min()
+        self.status_until.into_iter().chain(self.saved_until).min()
     }
     pub fn expire_feedback(&mut self, now: Instant) -> bool {
         let status_expired = self.status_until.is_some_and(|until| now >= until);
-        let inline_expired = self
-            .feedback
-            .as_ref()
-            .is_some_and(|(_, until)| now >= *until);
+        let inline_expired = self.saved_until.is_some_and(|until| now >= until);
         if status_expired {
             self.clear_status();
         }
         if inline_expired {
-            self.feedback = None;
+            self.saved_until = None;
         }
         status_expired || inline_expired
     }
@@ -364,7 +743,7 @@ impl App {
     }
     fn clear_feedback(&mut self) {
         self.clear_status();
-        self.feedback = None;
+        self.saved_until = None;
     }
     pub fn open(&mut self, m: Modal) {
         if self.modal.is_none() {
@@ -396,7 +775,9 @@ impl App {
         self.clear_feedback();
         self.page = Page::Detail;
         self.tool = i;
+        self.home_page = i / HOME_TOOLS;
         self.official = official;
+        self.rows_revision += 1;
         self.scroll = 0;
         self.filter.clear();
         self.exact = false;
@@ -405,10 +786,11 @@ impl App {
         } else {
             Action::Local
         });
+        self.load_catalog(i, CatalogWork::Read);
     }
     pub fn apply(&mut self, a: Action) {
         use Action::*;
-        if self.modal == Some(Modal::Progress) {
+        if self.global_work && self.modal.is_some() {
             return;
         }
         match a {
@@ -421,53 +803,66 @@ impl App {
                 if self.page != page {
                     self.clear_feedback();
                     self.page = page;
-                    self.reset_draft();
+                    if page == Page::Project {
+                        self.tool = self.tool.min(HOME_TOOLS - 1);
+                        self.reset_draft();
+                    }
                 }
                 self.focus = Some(if a == Back { Tool(self.tool) } else { a });
                 self.scroll = 0;
             }
-            Tool(i) => self.detail(
+            Tool(i) if i < self.tools.len() => self.detail(
                 i,
-                self.modal == Some(Modal::Pick) || self.local[i].is_empty(),
+                self.modal == Some(Modal::Pick) || (i < HOME_TOOLS && self.local[i].is_empty()),
             ),
+            Tool(_) => {}
             Pick => self.open(Modal::Pick),
+            PreviousTools | NextTools => {
+                let delta = if a == NextTools { 1 } else { -1 };
+                self.home_page = self
+                    .home_page
+                    .saturating_add_signed(delta)
+                    .min(self.last_home_page());
+                self.focus = Some(Tool(self.home_page * HOME_TOOLS));
+            }
             Local | Official => {
-                if self.official == (a == Official) {
+                if self.official == (a == Official) || a == Official && self.tool >= HOME_TOOLS {
                     return;
                 }
                 self.official = a == Official;
+                self.rows_revision += 1;
                 self.tab_t = 0.;
                 self.scroll = 0;
+                if self.official {
+                    self.load_catalog(self.tool, CatalogWork::Read);
+                }
             }
             Search | Address | Version | Hash => self.active_edit = Some(a),
             Exact => {
                 self.exact = !self.exact;
+                self.rows_revision += 1;
                 self.scroll = 0
             }
             Clear => {
                 self.filter.clear();
                 self.exact = false;
+                self.rows_revision += 1;
                 self.scroll = 0;
                 self.active_edit = Some(Search)
             }
-            Install(i) | Info(i) | Global(i) => {
-                if let Some(v) = self.versions().get(i) {
-                    self.selected = v.clone();
-                    self.open(match a {
-                        Install(_) => Modal::Install,
-                        Info(_) => Modal::Info,
-                        _ => Modal::Global,
-                    });
+            Install(..) | Info(..) | Global(..) => self.select_version(a),
+            Expand => self.expanded = !self.expanded,
+            UndoGlobal => {
+                if let Some(global) = self.global(self.tool) {
+                    self.selected_global_bin = Some(global.bin.clone());
+                    self.open(Modal::UndoGlobal);
                 }
             }
-            Expand => self.expanded = !self.expanded,
-            Diagnose => self.open(Modal::Diagnose),
-            UndoGlobal => self.open(Modal::UndoGlobal),
             Import => {
                 self.zip.clear();
                 self.hash.clear();
                 self.overwrite = false;
-                self.import_version = self.tools[self.tool].official[0].into();
+                self.import_version.clear();
                 self.open(Modal::Import)
             }
             Overwrite => self.overwrite = !self.overwrite,
@@ -487,7 +882,15 @@ impl App {
                 self.active_edit = Some(Rules)
             }
             Shims => self.note("工具启动器已模拟刷新"),
-            Refresh => self.note("已刷新示例数据"),
+            Refresh => {
+                self.load_local(true);
+                self.read_catalogs();
+            }
+            RefreshOfficial => {
+                if self.page == Page::Detail && self.modal.is_none() && self.official {
+                    self.load_catalog(self.tool, CatalogWork::Refresh);
+                }
+            }
             Log => self.open(Modal::Log),
             ProjectTool(i) => {
                 if self.tool != i {
@@ -500,7 +903,7 @@ impl App {
             Choice(i) => {
                 if self.modal == Some(Modal::Draft) {
                     if self.draft != self.local[self.tool][i] && self.just_saved() {
-                        self.feedback = None;
+                        self.saved_until = None;
                     }
                     self.draft = self.local[self.tool][i].clone();
                 } else if self.project != i {
@@ -518,7 +921,7 @@ impl App {
                         "已保存项目版本 · {} {}",
                         self.tools[self.tool].name, self.draft
                     ));
-                    self.show_feedback(Feedback::Saved);
+                    self.saved_until = Some(Instant::now() + Duration::from_secs(3));
                     self.focus = Some(Draft);
                 }
             }
@@ -527,6 +930,15 @@ impl App {
                 let (version, _) = self.resolve(self.tool);
                 if !version.is_empty() && !self.local[self.tool].iter().any(|v| v == version) {
                     self.selected = version.to_owned();
+                    self.selected_package = self.catalog().and_then(|state| {
+                        state
+                            .data
+                            .packages
+                            .iter()
+                            .find(|package| package.version() == self.selected)
+                            .cloned()
+                    });
+                    self.selected_installation = None;
                     self.open(Modal::Install);
                 }
             }
@@ -603,48 +1015,101 @@ impl App {
         v.dedup();
         v
     }
+
+    fn select_version(&mut self, action: Action) {
+        let Some(i) = self.row_index(action) else {
+            return;
+        };
+        match action {
+            Action::Install(..) if self.official => {
+                let Some(package) = self.shown_packages().nth(i).cloned() else {
+                    return;
+                };
+                self.selected = package.version().to_owned();
+                self.selected_package = Some(package);
+                self.selected_installation = None;
+                self.open(Modal::Install);
+            }
+            Action::Info(..) | Action::Global(..) if !self.official => {
+                let Some(version) = self.local[self.tool].get(i) else {
+                    return;
+                };
+                let Some(install) = self.installation(self.tool, version).cloned() else {
+                    return;
+                };
+                let make_global = matches!(action, Action::Global(..));
+                if make_global && (self.local_loading || !install.executable_exists) {
+                    return;
+                }
+                self.selected.clone_from(version);
+                self.selected_installation = Some(install);
+                self.selected_package = None;
+                self.open(if make_global {
+                    Modal::Global
+                } else {
+                    Modal::Info
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn change_global(&mut self, undo: bool) {
+        if self.global_work || self.local_loading {
+            return;
+        }
+        let root = match &self.root {
+            Ok(root) => root.clone(),
+            Err(error) => {
+                self.error.clone_from(error);
+                return;
+            }
+        };
+        self.global_work = true;
+        self.error.clear();
+        let tool = self.tools[self.tool].id.clone();
+        let name = self.tools[self.tool].name.clone();
+        let version = self.selected.clone();
+        let install = self.selected_installation.clone();
+        let bin = self.selected_global_bin.clone();
+        let daemon = self.settings[1];
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            let result = if undo {
+                bin.ok_or_else(|| "缺少全局选择，请刷新后重试。".to_owned())
+                    .and_then(|bin| service::unset_global(&tool, &bin))
+                    .map(|removed| {
+                        if removed {
+                            format!("已撤销 {name} 的账户全局版本")
+                        } else {
+                            format!("{name} 未设置账户全局版本")
+                        }
+                    })
+            } else {
+                install
+                    .ok_or_else(|| "缺少本机安装，请刷新后重试。".to_owned())
+                    .and_then(|install| service::set_global(&root, &tool, &version, &install))
+                    .map(|()| format!("已将 {name} {version} 设为账户全局版本"))
+            };
+            let message = match result {
+                Ok(feedback) => WorkResult::Local(
+                    service::local_snapshot(Ok(&root), daemon, true),
+                    Some(feedback),
+                ),
+                Err(error) => WorkResult::GlobalError(error),
+            };
+            let _ = sender.send(message);
+        });
+    }
+
     fn confirm(&mut self) {
         use Modal::*;
         let Some(m) = self.modal else { return };
         match m {
-            Install | Import | Complete => {
-                self.jobs = match m {
-                    Complete => self.missing(),
-                    Import => {
-                        let v = self.import_version.trim();
-                        let parts: Vec<_> = v.split('.').collect();
-                        if self.zip.is_empty()
-                            || !(3..=4).contains(&parts.len())
-                            || !parts
-                                .iter()
-                                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-                            || (!self.hash.is_empty()
-                                && (self.hash.len() != 64
-                                    || !self.hash.bytes().all(|b| b.is_ascii_hexdigit())))
-                        {
-                            self.error = "请选择 ZIP，填写精确版本及有效的可选摘要".into();
-                            return;
-                        }
-                        if self.local[self.tool].iter().any(|s| s == v) && !self.overwrite {
-                            self.dismiss();
-                            self.note("示例版本已安装，已跳过导入");
-                            return;
-                        }
-                        vec![(self.tool, v.into())]
-                    }
-                    _ => vec![(self.tool, self.selected.clone())],
-                };
-                self.open(Progress);
-                self.busy = Some(Instant::now());
+            Install | Import | Complete => return,
+            Global | UndoGlobal => {
+                self.change_global(m == UndoGlobal);
                 return;
-            }
-            Global => {
-                self.global[self.tool] = self.selected.clone();
-                self.note("已切换示例账户全局版本")
-            }
-            UndoGlobal => {
-                self.global[self.tool].clear();
-                self.note("已撤销全局版本")
             }
             Rules => {
                 self.rules = self.rule_edit.clone();
@@ -653,7 +1118,7 @@ impl App {
             Remove => {
                 self.projects[self.project].own[self.tool].clear();
                 self.reset_draft();
-                self.feedback = None;
+                self.saved_until = None;
                 self.origin = Some(if self.local[self.tool].is_empty() {
                     Action::ProjectTool(self.tool)
                 } else {
@@ -690,29 +1155,11 @@ impl App {
         }
         self.dismiss()
     }
-    pub fn finish(&mut self) {
-        if self.busy.is_some_and(|s| s.elapsed().as_millis() >= 850) {
-            let jobs = std::mem::take(&mut self.jobs);
-            let mut names = Vec::with_capacity(jobs.len());
-            for (i, v) in &jobs {
-                names.push(format!("{} {v}", self.tools[*i].name));
-                if !self.local[*i].contains(v) {
-                    self.local[*i].insert(0, v.clone());
-                }
-            }
-            self.busy = None;
-            self.dismiss();
-            if matches!(self.focus, Some(Action::InstallRequired | Action::Complete)) {
-                self.focus = Some(Action::ProjectTool(self.tool));
-            }
-            self.note(format!("模拟安装完成 · {}", names.join("、")));
-            self.show_feedback(Feedback::Installed(jobs));
-        }
-    }
     pub fn input(&mut self, a: Action, s: String) {
         match a {
             Action::Search if self.filter != s => {
                 self.filter = s;
+                self.rows_revision += 1;
                 self.scroll = 0
             }
             Action::Rules => self.rule_edit = s,
@@ -732,13 +1179,17 @@ impl App {
             _ => "",
         }
     }
-    pub fn install_value(&self, field: InstallField) -> Cow<'static, str> {
-        let folder = self.tools[self.tool].folder;
-        let version = &self.selected;
+    pub fn install_value(&self, field: InstallField) -> Option<Cow<'_, str>> {
+        let package = self.selected_package.as_ref()?;
         match field {
-            InstallField::Path => format!("D:\\Tools\\cart\\{folder}\\{version}").into(),
-            InstallField::Package => format!("{folder}-{version}-windows-x64.zip").into(),
-            InstallField::Digest => DIGEST.into(),
+            InstallField::Path => Some(
+                service::official_install_path(self.root.as_ref().ok()?, package)
+                    .to_string_lossy()
+                    .into_owned()
+                    .into(),
+            ),
+            InstallField::Package => Some(package.filename().into()),
+            InstallField::Digest => package.sha256().map(Cow::Borrowed),
         }
     }
     pub fn control_name(&self, id: Action) -> String {
@@ -751,6 +1202,9 @@ impl App {
             Max => "最大化或还原",
             Close => "关闭窗口",
             Refresh => "刷新",
+            RefreshOfficial => "刷新官方版本",
+            PreviousTools => "上一组工具",
+            NextTools => "下一组工具",
             Pick => "安装版本",
             Back => "返回本机工具",
             Import => "导入 ZIP",
@@ -764,7 +1218,6 @@ impl App {
             Ok => "确认",
             Expand => "安装包及校验值",
             CopyInstall(field) => return format!("复制{}", field.label()),
-            Diagnose => "运行诊断",
             UndoGlobal => "撤销全局设置",
             Rules => "编辑 tools.toml",
             Shims => "刷新工具启动器",
@@ -790,11 +1243,16 @@ impl App {
             ScrollUp => "向上滚动",
             ScrollDown => "向下滚动",
             Tool(i)
-                if self.page == Page::Home && self.modal.is_none() && self.local[i].is_empty() =>
+                if self.page == Page::Home
+                    && self.modal.is_none()
+                    && self.local[i].is_empty()
+                    && i < HOME_TOOLS
+                    && !self.local_loading
+                    && self.inventory_error.is_none() =>
             {
                 return format!("{}，尚未安装，查看版本", self.tools[i].name);
             }
-            Tool(i) | ProjectTool(i) => self.tools[i].name,
+            Tool(i) | ProjectTool(i) => &self.tools[i].name,
             Toggle(i) => {
                 return format!(
                     "{} {}",
@@ -806,12 +1264,16 @@ impl App {
                     }
                 );
             }
-            Install(i) | Info(i) | Global(i) => {
-                let versions = self.versions();
-                let version = versions.get(i).map(String::as_str).unwrap_or("");
-                let tool = self.tools[self.tool].name;
-                if matches!(id, Install(_)) && self.local[self.tool].iter().any(|v| v == version) {
-                    let status = if self.global[self.tool] == version {
+            Install(i, _) | Info(i, _) | Global(i, _) => {
+                let version = if matches!(id, Install(..)) {
+                    self.shown_packages().nth(i).map(OfficialPackage::version)
+                } else {
+                    self.local[self.tool].get(i).map(String::as_str)
+                }
+                .unwrap_or("");
+                let tool = &self.tools[self.tool].name;
+                if matches!(id, Install(..)) && self.is_installed(self.tool, version) {
+                    let status = if self.is_current(self.tool, version) {
                         "全局使用中"
                     } else {
                         "已安装"
@@ -821,8 +1283,8 @@ impl App {
                 return format!(
                     "{} {tool} {version}",
                     match id {
-                        Install(_) => "安装",
-                        Info(_) => "安装详情",
+                        Install(..) => "安装",
+                        Info(..) => "安装详情",
                         _ => "设为全局",
                     },
                 );
@@ -839,9 +1301,8 @@ impl App {
         .into()
     }
     pub fn tick(&mut self, dt: f32) -> bool {
-        self.finish();
         let rate = if self.motion { (dt * 13.).min(1.) } else { 1. };
-        let mut running = self.busy.is_some();
+        let mut running = false;
         for (map, target) in [
             (&mut self.hover_anim, self.hover),
             (&mut self.press_anim, self.pressed),
@@ -909,4 +1370,86 @@ fn normalize_dir(raw: &str) -> Option<String> {
         (b[0] as char).to_ascii_uppercase(),
         parts.join("\\")
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn local(versions: &[&str], selected: Option<&str>) -> LocalSnapshot {
+        let inventory = versions
+            .iter()
+            .map(|&version| {
+                let home = PathBuf::from(format!(r"D:\cart-fixture\java\{version}"));
+                let exe = home.join(r"bin\java.exe");
+                (
+                    version.into(),
+                    LocalInstallation {
+                        home,
+                        exe,
+                        executable_exists: true,
+                    },
+                )
+            })
+            .collect();
+        let globals = selected
+            .into_iter()
+            .map(|version| {
+                (
+                    "java".into(),
+                    GlobalSelection {
+                        bin: format!(r"D:\cart-fixture\java\{version}\bin"),
+                        version: Some(version.into()),
+                        available: true,
+                    },
+                )
+            })
+            .collect();
+        LocalSnapshot {
+            inventory: Ok(BTreeMap::from([("java".into(), inventory)])),
+            globals: Ok(globals),
+        }
+    }
+
+    #[test]
+    fn local_update_keeps_the_exact_selection_and_ignores_stale_row_actions() {
+        let mut app = App::new(Ok(r"D:\cart-fixture".into()));
+        app.update_local(local(&["21", "21.0.9", "8"], Some("21.0.9")));
+        assert_eq!(app.global_label(0), "21.0.9");
+        app.detail(0, false);
+        let exact_global = app.global_action(1);
+        app.focus = Some(exact_global);
+        app.apply(exact_global);
+        assert_eq!(app.selected, "21");
+        app.update_local(local(&["21", "21.0.9", "22", "8"], Some("21")));
+        assert_eq!(app.global_label(0), "21");
+        assert!(app.is_current(0, "21"));
+        assert_eq!(app.selected, "21");
+        app.apply(Action::Cancel);
+        assert_eq!(app.focus, Some(app.row_action(2)));
+        app.apply(exact_global);
+        assert!(app.modal.is_none());
+        app.update_local(local(&["21", "22"], None));
+        assert_eq!(app.global_label(0), "未设置");
+    }
+
+    #[test]
+    fn a_custom_tool_has_local_rows_and_no_official_tab() {
+        let mut app = App::new(Err("CART_INSTALL_ROOT is missing".into()));
+        let mut fixture = local(&[], None);
+        fixture
+            .inventory
+            .as_mut()
+            .unwrap()
+            .insert("c++".into(), BTreeMap::new());
+        app.update_local(fixture);
+        app.apply(Action::NextTools);
+        assert_eq!(app.focus, Some(Action::Tool(4)));
+        app.apply(Action::Tool(4));
+        app.apply(Action::Official);
+        assert!(!app.official);
+        assert_eq!(app.tools[app.tool].id, "c++");
+        app.apply(Action::Back);
+        assert_eq!(app.home_page, 1);
+    }
 }

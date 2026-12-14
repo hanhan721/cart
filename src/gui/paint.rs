@@ -17,6 +17,12 @@ pub const PEACH: u32 = 0xfffbebe3;
 pub const GREEN: u32 = 0xff326447;
 pub const WASH: [u32; 4] = [0xfff9e8d9, 0xffe8eedf, 0xffe4eef1, 0xfff7efd9];
 pub const TONE: [u32; 4] = [0xff4e3024, 0xff2c442e, 0xff254450, 0xff534424];
+pub fn tool_wash(i: usize) -> u32 {
+    WASH.get(i).copied().unwrap_or(SOFT)
+}
+pub fn tool_tone(i: usize) -> u32 {
+    TONE.get(i).copied().unwrap_or(INK)
+}
 pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     [0, 8, 16, 24].into_iter().fold(0, |v, s| {
         let x = ((a >> s) & 255) as f32;
@@ -393,6 +399,10 @@ impl Draw<'_> {
         }
     }
     pub fn art(&self, i: usize, b: R, angle: f32) {
+        if i >= WASH.len() {
+            self.icon("tools", b.inset(b.w * 0.27), MUTED);
+            return;
+        }
         let state = self.g.save();
         self.g.translate(b.x + b.w / 2., b.y + b.h / 2.);
         self.g.rotate(angle);
