@@ -105,7 +105,6 @@ impl Ui<'_, '_> {
             self.d.g.translate(x + 8., y + 8.);
             self.d.g.rotate(match icon {
                 "refresh" => 35. * h,
-                "plus" => 90. * h,
                 "down"
                     if matches!(
                         (id, self.a.modal),
