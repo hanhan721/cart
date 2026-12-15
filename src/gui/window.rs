@@ -305,7 +305,9 @@ fn hover_region(a: &App, dpi: u32, width: i32, height: i32) -> Option<RECT> {
         bottom: 0,
     };
     for &(id, b) in &a.hits {
-        if a.hover != Some(id) && !a.hover_anim.contains_key(&id) {
+        let child_hovered =
+            matches!((id,a.hover),(Action::Info(i,r),Some(Action::Global(j,s))) if (i,r)==(j,s));
+        if !child_hovered && a.hover != Some(id) && !a.hover_anim.contains_key(&id) {
             continue;
         }
         // Include the floating card's shadow, stroke and antialiasing fringe.
@@ -966,6 +968,7 @@ impl Window {
             self.a.scroll = offset;
             self.a.hover = None;
             self.render();
+            self.arm();
             if focused {
                 self.restore_focus();
             }
@@ -1210,7 +1213,15 @@ impl Window {
                 }
                 let hide_ring = self.a.keyboard;
                 self.a.keyboard = false;
-                self.a.pressed = self.hit(msg.lParam);
+                self.a.pressed = match hit {
+                    Some(Action::Global(i, revision))
+                        if !self.a.hover_anim.contains_key(&Action::Info(i, revision))
+                            && !hide_ring =>
+                    {
+                        Some(Action::Info(i, revision))
+                    }
+                    _ => hit,
+                };
                 self.a.focus = self.a.pressed;
                 if hide_ring {
                     self.render();

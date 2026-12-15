@@ -55,10 +55,13 @@ impl Ui<'_, '_> {
         }
     }
     fn button(&mut self, id: Action, b: R, s: &str, icon: &str, kind: Button) {
-        let disabled = kind == Button::Disabled;
-        if !disabled {
+        if kind != Button::Disabled {
             self.hit(id, b);
         }
+        self.draw_button(id, b, s, icon, kind);
+    }
+    fn draw_button(&self, id: Action, b: R, s: &str, icon: &str, kind: Button) {
+        let disabled = kind == Button::Disabled;
         if !self.d.g.visible(b.inset(-2.)) {
             return;
         }
@@ -884,19 +887,19 @@ impl Ui<'_, '_> {
             let current = self.a.is_current(i, ver);
             let id = self.a.row_action(k);
             self.hit(id, row);
-            if recent || current || self.hover(id) > 0. {
-                self.d.box_(
-                    row.inset(1.),
-                    10.,
-                    if recent {
-                        0xffe7f1e5
-                    } else if current {
-                        0xfff3f7f2
-                    } else {
-                        0xfffaf9f6
-                    },
-                    0,
-                );
+            let global = self.a.global_action(k);
+            let focused =
+                self.a.keyboard && (self.a.focus == Some(id) || self.a.focus == Some(global));
+            let opacity = if focused { 1. } else { self.hover(id) };
+            let fill = if recent {
+                0xffe7f1e5
+            } else if current {
+                0xfff3f7f2
+            } else {
+                mix(PAPER, 0xfffaf9f6, opacity)
+            };
+            if recent || current || opacity > 0. {
+                self.d.box_(row.inset(1.), 10., fill, 0);
             }
             if k > self.a.scroll {
                 self.d
@@ -940,26 +943,30 @@ impl Ui<'_, '_> {
             }
             if self.a.official {
                 let replace = self.a.installation(i, ver).is_some();
-                self.button(
-                    id,
-                    r(right - 96., yy + (rh - 31.) / 2., 96., 31.),
-                    if replace { "重新安装" } else { "安装" },
-                    if replace { "" } else { "download" },
-                    if replace {
-                        Button::Quiet
-                    } else {
-                        Button::Secondary
-                    },
-                );
+                let button = r(right - 96., yy + (rh - 31.) / 2., 96., 31.);
+                if opacity > 0. {
+                    // The whole official row already owns this action.
+                    self.draw_button(
+                        id,
+                        button,
+                        if replace { "重新安装" } else { "安装" },
+                        if replace { "" } else { "download" },
+                        if replace {
+                            Button::Quiet
+                        } else {
+                            Button::Secondary
+                        },
+                    );
+                    self.fade_action(button, fill, opacity);
+                }
             } else {
                 if installed && !current && !self.a.local_loading {
-                    self.button(
-                        self.a.global_action(k),
-                        r(right - 138., yy + (rh - 30.) / 2., 89., 30.),
-                        "设为全局",
-                        "",
-                        Button::Secondary,
-                    );
+                    let button = r(right - 138., yy + (rh - 30.) / 2., 89., 30.);
+                    self.hit(global, button);
+                    if opacity > 0. {
+                        self.draw_button(global, button, "设为全局", "", Button::Secondary);
+                        self.fade_action(button, fill, opacity);
+                    }
                 }
                 // The row itself opens the details; the chevron only signals that.
                 self.d.icon(
@@ -995,6 +1002,16 @@ impl Ui<'_, '_> {
                     max_offset,
                 });
             }
+        }
+    }
+    fn fade_action(&self, b: R, fill: u32, opacity: f32) {
+        if opacity < 1. {
+            self.d.box_(
+                b.inset(-1.),
+                0.,
+                (fill & 0xffffff) | (((1. - opacity) * 255.) as u32) << 24,
+                0,
+            );
         }
     }
     fn overlay_arrows(&mut self, b: R) {

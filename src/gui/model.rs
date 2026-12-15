@@ -1353,9 +1353,27 @@ impl App {
             if let Some(a) = target {
                 map.entry(a).or_insert(0.);
             }
+            // The global action sits inside an installed row. Keep the row
+            // hovered across the boundary between the label and its button.
+            let parent = match target {
+                Some(Action::Global(index, revision)) => Some(Action::Info(index, revision)),
+                _ => None,
+            };
+            if let Some(row) = parent {
+                map.entry(row).or_insert(0.);
+            }
             map.retain(|a, v| {
-                let end = if Some(*a) == target { 1. } else { 0. };
-                *v += (end - *v) * rate;
+                let end = if Some(*a) == target || Some(*a) == parent {
+                    1.
+                } else {
+                    0.
+                };
+                if self.motion && matches!(a, Action::Info(..) | Action::Install(..)) {
+                    let step = dt / 0.12;
+                    *v += (end - *v).clamp(-step, step);
+                } else {
+                    *v += (end - *v) * rate;
+                }
                 if (*v - end).abs() < 0.012 {
                     *v = end;
                 } else {
@@ -1433,6 +1451,21 @@ mod tests {
         assert!(!app.can_open_path(PathId::Target));
         app.selected = "21.0.9".into();
         assert!(app.can_open_path(PathId::Target));
+    }
+
+    #[test]
+    fn gui_version_row_stays_visible_over_global_button_and_fades_on_leave() {
+        let mut app = App::new(Err("fixture".into()), Err("fixture".into()), false);
+        let row = app.row_action(0);
+        app.hover = Some(row);
+        app.tick(0.06);
+        assert!((app.hover_anim[&row] - 0.5).abs() < 0.01);
+        app.hover = Some(app.global_action(0));
+        app.tick(0.06);
+        assert_eq!(app.hover_anim[&row], 1.);
+        app.hover = None;
+        app.tick(0.06);
+        assert!((app.hover_anim[&row] - 0.5).abs() < 0.01);
     }
 
     #[test]
