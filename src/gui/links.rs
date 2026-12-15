@@ -19,7 +19,7 @@ pub enum PathId {
     Recent(usize),
 }
 
-const LINE_HEIGHT: f32 = 20.;
+pub(super) const LINE_HEIGHT: f32 = 20.;
 const LINK: u32 = 0xff2867a8;
 
 struct Line {
@@ -328,6 +328,31 @@ mod tests {
         assert_eq!(links.selected(id), None);
         links.begin(id, 8., 10.);
         assert_eq!(links.finish(8., 10.), Some(id));
+    }
+
+    #[test]
+    fn gui_two_line_path_field_only_scrolls_past_two_lines() {
+        let assets = Assets::new();
+        let frame = Image::blank(200, 80);
+        let d = Draw {
+            g: frame.graphics(),
+            assets: &assets,
+        };
+        let mut links = Links::default();
+        let id = PathId::Source;
+        links.draw(&d, id, r(0., 0., 160., 40.), r"D:\项目\cart", true, false);
+        assert_eq!(links.fields[&id].rows(), 2);
+        assert_eq!(links.fields[&id].max_scroll(), 0);
+        assert!(!links.scroll(id, 1));
+        let long = format!("D:\\{}", "long-folder\\".repeat(30));
+        links.draw(&d, id, r(0., 0., 160., 40.), &long, true, false);
+        assert!(links.fields[&id].lines.len() > 2);
+        assert_eq!(
+            links.fields[&id].max_scroll(),
+            links.fields[&id].lines.len() - 2
+        );
+        assert!(links.scroll(id, 1));
+        assert_eq!(links.fields[&id].first, 1);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use super::{model::*, paint::*};
+use super::{links::LINE_HEIGHT, model::*, paint::*};
 use Action::*;
 
 fn project_status_color(status: VersionStatus, just_installed: bool) -> u32 {
@@ -1015,6 +1015,26 @@ impl Ui<'_, '_> {
             Button::Soft,
         );
     }
+    fn popover_scrollbar(&mut self, b: R, rows: usize) {
+        let max_offset = self.a.overlay_max_scroll;
+        if max_offset == 0 {
+            return;
+        }
+        let track = r(b.x + b.w - 20., b.y + 28., 17., (b.h - 56.).max(16.));
+        let view = rows as f32 / (rows + max_offset) as f32;
+        let height = (track.h * view).clamp(16., track.h);
+        let top = (track.h - height) * self.a.overlay_scroll as f32 / max_offset as f32;
+        let thumb = r(track.x, track.y + top, track.w, height);
+        self.d
+            .box_(r(track.x + 7., track.y, 3., track.h), 1.5, 0xffe8e4dc, 0);
+        self.d
+            .box_(r(thumb.x + 7., thumb.y, 3., thumb.h), 1.5, 0xff8e8476, 0);
+        self.a.overlay_scrollbar = Some(VersionScrollbar {
+            track,
+            thumb,
+            max_offset,
+        });
+    }
     fn switch(&mut self, id: Action, b: R, s: &str, on: bool) {
         self.hit(id, b);
         let t = if on { 1. } else { 0. };
@@ -1310,38 +1330,140 @@ impl Ui<'_, '_> {
         let pad = if tight { 10. } else { 16. };
         let x = b.x + pad;
         let w = b.w - pad * 2.;
-        let inset = if tight { 8. } else { pad };
-        let heading = if tight { 22. } else { 28. };
-        let line = if tight { 18. } else { 21. };
-        let button = if tight { 28. } else { 34. };
-        let gap = if tight { 5. } else { 8. };
-        let summary = b.y + inset + heading;
-        let origin = summary + if tight { 25. } else { 34. };
-        let mut end = origin;
-        if !source.is_empty() {
-            end += line;
+        let has_action = project_install || inherited_install;
+        let has_location = location.is_some();
+        let path_height = LINE_HEIGHT * 2.;
+        struct CardLayout {
+            inset: f32,
+            heading: f32,
+            line: f32,
+            button: f32,
+            summary: f32,
+            origin: f32,
+            install: R,
+            divider: f32,
+            section: f32,
+            picker: R,
+            actions: f32,
+            height: f32,
         }
-        if location.is_some() {
-            end += line;
+        let layout = |tight_card: bool, dense: bool| {
+            let inset = if dense {
+                5.
+            } else if tight_card {
+                8.
+            } else {
+                16.
+            };
+            let heading = if dense {
+                21.
+            } else if tight_card {
+                22.
+            } else {
+                28.
+            };
+            let line = if tight_card { 18. } else { 21. };
+            let button = if dense {
+                26.
+            } else if tight_card {
+                28.
+            } else {
+                34.
+            };
+            let gap = if dense {
+                4.
+            } else if tight_card {
+                5.
+            } else {
+                8.
+            };
+            let summary = b.y + inset + heading;
+            let origin = summary + if tight_card { 25. } else { 34. };
+            let mut end = origin;
+            if !source.is_empty() {
+                end += line;
+            }
+            if has_location {
+                end += path_height;
+            }
+            let install = r(x, end + if tight_card { 2. } else { 6. }, 126., button);
+            if has_action {
+                end = install.y + button;
+            }
+            let spacing = if dense {
+                4.
+            } else if tight_card {
+                6.
+            } else {
+                12.
+            };
+            let divider = end + spacing;
+            let section = divider + spacing;
+            let picker = r(
+                x,
+                section
+                    + if dense {
+                        16.
+                    } else if tight_card {
+                        20.
+                    } else {
+                        26.
+                    },
+                w,
+                if dense {
+                    28.
+                } else if tight_card {
+                    30.
+                } else {
+                    36.
+                },
+            );
+            let actions = picker.y + picker.h + gap;
+            let height = actions + button + inset - b.y;
+            CardLayout {
+                inset,
+                heading,
+                line,
+                button,
+                summary,
+                origin,
+                install,
+                divider,
+                section,
+                picker,
+                actions,
+                height,
+            }
+        };
+        let mut tight_card = tight;
+        let mut dense = tight && has_action;
+        let mut card = layout(tight_card, dense);
+        if card.height > b.h {
+            tight_card = true;
+            dense = false;
+            card = layout(tight_card, dense);
+            if card.height > b.h {
+                dense = true;
+                card = layout(tight_card, dense);
+            }
         }
-        let install = r(x, end + if tight { 2. } else { 6. }, 126., button);
-        if project_install || inherited_install {
-            end = install.y + button;
-        }
-        let spacing = if tight { 6. } else { 12. };
-        let divider = end + spacing;
-        let section = divider + spacing;
-        let picker = r(
-            x,
-            section + if tight { 20. } else { 26. },
-            w,
-            if tight { 30. } else { 36. },
-        );
-        let actions = picker.y + picker.h + gap;
-        let height = actions + button + inset - b.y;
+        let CardLayout {
+            inset,
+            heading,
+            line,
+            button,
+            summary,
+            origin,
+            install,
+            divider,
+            section,
+            picker,
+            actions,
+            height,
+        } = card;
         self.d.box_(
             r(b.x, b.y, b.w, height),
-            if tight { 10. } else { 12. },
+            if tight_card { 10. } else { 12. },
             PAPER,
             LINE,
         );
@@ -1357,7 +1479,7 @@ impl Ui<'_, '_> {
             version,
             if result.version.is_none() {
                 Text::NAV
-            } else if tight {
+            } else if tight_card {
                 Text::VERSION
             } else {
                 Text::HEADLINE
@@ -1381,7 +1503,7 @@ impl Ui<'_, '_> {
                 .label(r(x, origin, w, line), source, Text::NOTE, MUTED, 0);
         }
         if let Some(path) = location {
-            self.path_link(PathId::Source, r(x, origin + line, w, line), &path);
+            self.path_link(PathId::Source, r(x, origin + line, w, path_height), &path);
         }
         if project_install {
             self.button(
@@ -1905,7 +2027,9 @@ impl Ui<'_, '_> {
             self.ring(id, row, 8.);
         }
         if self.a.overlay_max_scroll > 0 {
-            self.overlay_arrows(r(x, yy, width, rows as f32 * rh));
+            let area = r(x, yy, width, rows as f32 * rh);
+            self.overlay_arrows(area);
+            self.popover_scrollbar(area, rows);
         }
         if m == Modal::Projects && !self.a.error.is_empty() {
             self.d.label(

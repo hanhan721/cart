@@ -395,9 +395,14 @@ struct Window {
     font: HFONT,
     last: Instant,
     armed: bool,
-    scrollbar_grab: Option<f32>,
+    scrollbar_grab: Option<ScrollbarGrab>,
     wheel_delta: i32,
     assets: Assets,
+}
+#[derive(Clone, Copy)]
+enum ScrollbarGrab {
+    Version(f32),
+    Overlay(f32),
 }
 // Keep a real Win32 BUTTON for each action. The parent paints their shared
 // surface so moving cards, shadows and overlapping popovers composite together.
@@ -559,6 +564,7 @@ impl Window {
         self.a.hits.clear();
         self.a.edit = None;
         self.a.version_scrollbar = None;
+        self.a.overlay_scrollbar = None;
         let modal = self.a.modal;
         let popup = matches!(modal, Some(Modal::Draft | Modal::Projects | Modal::Folder));
         let mut ui = Ui {
@@ -974,9 +980,41 @@ impl Window {
             }
         }
     }
+    unsafe fn scroll_overlay(&mut self, offset: usize) {
+        if self.a.overlay_scroll != offset {
+            let focused = !GetFocus().is_null();
+            self.a.overlay_scroll = offset;
+            self.a.hover = None;
+            self.render();
+            self.arm();
+            if focused {
+                self.restore_focus();
+            }
+        }
+    }
     unsafe fn drag_scrollbar(&mut self, y: f32) {
-        if let (Some(grab), Some(bar)) = (self.scrollbar_grab, &self.a.version_scrollbar) {
-            self.scroll_versions(bar.offset_at(y, grab));
+        match self.scrollbar_grab {
+            Some(ScrollbarGrab::Version(grab)) => {
+                let offset = self
+                    .a
+                    .version_scrollbar
+                    .as_ref()
+                    .map(|bar| bar.offset_at(y, grab));
+                if let Some(offset) = offset {
+                    self.scroll_versions(offset);
+                }
+            }
+            Some(ScrollbarGrab::Overlay(grab)) => {
+                let offset = self
+                    .a
+                    .overlay_scrollbar
+                    .as_ref()
+                    .map(|bar| bar.offset_at(y, grab));
+                if let Some(offset) = offset {
+                    self.scroll_overlay(offset);
+                }
+            }
+            None => {}
         }
     }
     unsafe fn redraw_link(&mut self, id: model::PathId) {
@@ -1132,11 +1170,13 @@ impl Window {
                     self.scrollbar_grab = None;
                 }
                 let hit = self.hit(msg.lParam);
-                let over_track = self
-                    .a
-                    .version_scrollbar
-                    .as_ref()
-                    .is_some_and(|bar| bar.track.contains(x, y));
+                let over_track = [
+                    self.a.version_scrollbar.as_ref(),
+                    self.a.overlay_scrollbar.as_ref(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|bar| bar.track.contains(x, y));
                 if hit != self.a.hover {
                     self.a.hover = hit;
                     self.arm();
@@ -1194,17 +1234,27 @@ impl Window {
                     self.a.links.clear();
                     self.redraw_link(id);
                 }
-                if let Some(bar) = self
+                let grab_at = |bar: &model::VersionScrollbar| {
+                    if bar.thumb.contains(x, y) {
+                        y - bar.thumb.y
+                    } else {
+                        bar.thumb.h / 2.
+                    }
+                };
+                let grab = self
                     .a
                     .version_scrollbar
                     .as_ref()
                     .filter(|bar| bar.track.contains(x, y))
-                {
-                    let grab = if bar.thumb.contains(x, y) {
-                        y - bar.thumb.y
-                    } else {
-                        bar.thumb.h / 2.
-                    };
+                    .map(|bar| ScrollbarGrab::Version(grab_at(bar)))
+                    .or_else(|| {
+                        self.a
+                            .overlay_scrollbar
+                            .as_ref()
+                            .filter(|bar| bar.track.contains(x, y))
+                            .map(|bar| ScrollbarGrab::Overlay(grab_at(bar)))
+                    });
+                if let Some(grab) = grab {
                     self.scrollbar_grab = Some(grab);
                     self.a.pressed = None;
                     SetCapture(self.h);
