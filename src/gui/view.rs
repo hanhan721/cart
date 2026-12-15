@@ -1874,7 +1874,7 @@ impl Ui<'_, '_> {
             256.
         };
         let desired_rows = if folder {
-            self.a.projects.tree.visible.len().clamp(1, 14)
+            self.a.projects.tree.len.clamp(1, 14)
         } else {
             items.len().clamp(1, 4)
         };
@@ -1942,7 +1942,8 @@ impl Ui<'_, '_> {
             );
         }
         if folder {
-            let total = self.a.projects.tree.visible.len();
+            self.a.projects.folder_area = Some(r(x, yy, width, rows as f32 * rh));
+            let total = self.a.projects.tree.len;
             let max_scroll = total.saturating_sub(rows);
             self.a.overlay_max_scroll = max_scroll;
             self.a.overlay_scroll = self.a.overlay_scroll.min(max_scroll);
@@ -1965,7 +1966,7 @@ impl Ui<'_, '_> {
                 };
             for slot in 0..rows {
                 let index = self.a.overlay_scroll + slot;
-                let Some(entry) = self.a.projects.tree.visible.get(index).cloned() else {
+                let Some(entry) = self.a.projects.tree.row(index) else {
                     break;
                 };
                 let row = r(x + 5., yy + slot as f32 * rh, row_w, rh - 1.);
@@ -1984,9 +1985,9 @@ impl Ui<'_, '_> {
                     );
                     continue;
                 }
-                let on = self.a.projects.tree.is_selected(&entry.path);
-                let row_id = FolderRow(index);
-                let toggle_id = FolderToggle(index);
+                let on = entry.selected;
+                let row_id = FolderRow(entry.id);
+                let toggle_id = FolderToggle(entry.id);
                 self.hit(row_id, row);
                 let indent = 2. + entry.depth as f32 * 16.;
                 let toggle = r(row.x + indent, row.y, 22., row.h);
@@ -2042,7 +2043,11 @@ impl Ui<'_, '_> {
             if self.a.error.is_empty() {
                 self.d.label(
                     r(x + 12., panel.y + height - 26., width - 24., 20.),
-                    "单击选中 · 双击确认 · 点击箭头展开或收起",
+                    if self.a.projects.navigating() {
+                        "正在检查目录…"
+                    } else {
+                        "单击选中 · 双击确认 · 点击箭头展开或收起"
+                    },
                     Text::CAPTION,
                     MUTED,
                     0,

@@ -5,11 +5,9 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub(super) struct FolderReply {
-    pub generation: u64,
-    pub path: PathBuf,
-    pub result: Result<Vec<PathBuf>, String>,
-}
+#[path = "folder_loader.rs"]
+mod folder_loader;
+use folder_loader::{Loader, Navigation, Response};
 
 fn folder_cache_file() -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")
@@ -29,9 +27,6 @@ fn load_cached_folder() -> Option<PathBuf> {
 }
 
 fn save_cached_folder(path: &Path) {
-    if cfg!(test) {
-        return;
-    }
     let Some(file) = folder_cache_file() else {
         return;
     };
@@ -62,6 +57,9 @@ pub struct Projects {
     pub notice: Option<(String, bool)>,
     pub(super) notice_deadline: Option<Instant>,
     pub tree: folders::FolderTree,
+    loader: Loader,
+    pub folder_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    pub folder_area: Option<super::R>,
     pub last_folder: Option<PathBuf>,
     pub row_offset: usize,
     pub visible_rows: usize,
@@ -86,6 +84,9 @@ impl Projects {
             notice: None,
             notice_deadline: None,
             tree: folders::FolderTree::default(),
+            loader: Loader::default(),
+            folder_wake: None,
+            folder_area: None,
             last_folder: None,
             row_offset: 0,
             visible_rows: 1,
@@ -95,6 +96,16 @@ impl Projects {
 
     pub fn busy(&self) -> bool {
         self.reading || self.writing || self.planning
+    }
+
+    pub fn navigating(&self) -> bool {
+        self.loader.navigating()
+    }
+
+    pub(super) fn close_folders(&mut self) {
+        self.loader.cancel();
+        self.folder_area = None;
+        self.tree = folders::FolderTree::default();
     }
 
     pub fn error(&self) -> Option<&str> {
@@ -256,68 +267,47 @@ impl App {
         }
     }
 
+    fn navigate(&mut self, nav: Navigation) {
+        self.error.clear();
+        self.projects
+            .loader
+            .navigate(nav, self.projects.folder_wake.clone());
+    }
+
     pub(super) fn select_project_directory(&mut self, path: &Path) {
-        match project::directory(path) {
-            Ok(path) => {
-                let path = folders::clean_path(&path);
-                self.projects.last_folder = Some(path.clone());
-                save_cached_folder(&path);
-                self.dismiss();
-                self.projects.recent.retain(|previous| previous != &path);
-                self.projects.recent.insert(0, path.clone());
-                if self.projects.directory.as_ref() != Ok(&path) {
-                    self.projects.directory = Ok(path);
-                    self.projects.snapshot = None;
-                    self.clear_project_notice();
-                    self.projects.row_offset = 0;
-                    self.clear_feedback();
-                    self.draft.clear();
-                    self.rebuild_tools();
-                }
-                self.load_project(false);
-            }
-            Err(error) if self.modal.is_some() => self.error = error,
-            Err(error) => self.project_note(error, true),
+        self.navigate(Navigation::Confirm(path.to_owned()));
+    }
+
+    fn accept_directory(&mut self, path: PathBuf) {
+        self.remember_folder(&path);
+        if self.modal.is_some() {
+            self.dismiss();
         }
+        self.projects.recent.retain(|previous| previous != &path);
+        self.projects.recent.insert(0, path.clone());
+        if self.projects.directory.as_ref() != Ok(&path) {
+            self.projects.directory = Ok(path);
+            self.projects.snapshot = None;
+            self.clear_project_notice();
+            self.projects.row_offset = 0;
+            self.clear_feedback();
+            self.draft.clear();
+            self.rebuild_tools();
+        }
+        self.load_project(false);
     }
 
     pub(super) fn show_folders(&mut self) {
         self.open(Modal::Folder);
         self.address.clear();
-        self.error.clear();
-        let roots = folders::drive_roots();
-        let fallback_root = roots
-            .first()
-            .cloned()
-            .unwrap_or_else(|| PathBuf::from("C:\\"));
-        self.projects.tree.reset(roots);
-        if self.projects.last_folder.is_none() {
-            self.projects.last_folder = load_cached_folder();
-        }
-        let target = self
-            .projects
-            .last_folder
-            .as_deref()
-            .and_then(folders::accessible_directory)
-            .or_else(|| {
-                folders::home_directory().and_then(|path| folders::accessible_directory(&path))
-            })
-            .or_else(|| {
-                std::env::current_dir()
-                    .ok()
-                    .and_then(|path| folders::accessible_directory(&path))
-            })
-            .unwrap_or(fallback_root);
-        self.projects.last_folder = Some(target.clone());
-        save_cached_folder(&target);
-        self.projects.tree.selected = Some(target.clone());
-        self.projects.tree.reveal_selected = true;
-        self.address = target.to_string_lossy().into_owned();
         self.active_edit = Some(Action::Address);
-        let loads = self.projects.tree.expand_chain(&target);
-        for path in loads {
-            self.start_folder_load(path);
-        }
+        let roots = folders::drive_roots();
+        let fallback = roots[0].clone();
+        self.projects.tree.reset(roots);
+        self.navigate(Navigation::Restore(
+            self.projects.last_folder.clone(),
+            fallback,
+        ));
     }
 
     pub(super) fn entered_folder(&self) -> PathBuf {
@@ -325,63 +315,89 @@ impl App {
     }
 
     pub(super) fn locate_project_folder(&mut self, path: &Path) {
-        match project::directory(path) {
-            Ok(path) => {
-                let path = folders::clean_path(&path);
-                self.error.clear();
-                self.projects.last_folder = Some(path.clone());
-                save_cached_folder(&path);
-                self.projects.tree.selected = Some(path.clone());
-                self.projects.tree.reveal_selected = true;
-                self.address = path.to_string_lossy().into_owned();
-                let loads = self.projects.tree.expand_chain(&path);
-                for load in loads {
-                    self.start_folder_load(load);
-                }
-            }
-            Err(error) => self.error = error,
+        self.navigate(Navigation::Locate(path.to_owned()));
+    }
+
+    pub(super) fn cancel_navigation(&mut self) {
+        self.projects.loader.cancel_target();
+    }
+
+    fn remember_folder(&mut self, path: &Path) {
+        self.projects.last_folder = Some(path.to_owned());
+        self.projects.loader.remember(path);
+    }
+
+    fn highlight_folder(&mut self, path: PathBuf, reveal: bool) {
+        self.error.clear();
+        self.remember_folder(&path);
+        self.address = path.to_string_lossy().into_owned();
+        self.projects.tree.select(path, reveal);
+    }
+
+    pub(super) fn select_folder_row(&mut self, id: usize) {
+        if let Some(path) = self.projects.tree.path(id) {
+            self.cancel_navigation();
+            self.highlight_folder(path, false);
         }
     }
 
-    pub(super) fn select_folder_row(&mut self, index: usize) {
-        let Some(path) = self.projects.tree.selectable_row(index) else {
+    pub(super) fn toggle_folder_row(&mut self, id: usize) {
+        let Some(path) = self.projects.tree.path(id) else {
             return;
         };
-        self.projects.last_folder = Some(path.clone());
-        save_cached_folder(&path);
-        self.projects.tree.selected = Some(path.clone());
-        self.projects.tree.reveal_selected = false;
-        self.address = path.to_string_lossy().into_owned();
-        self.error.clear();
-    }
-
-    pub(super) fn toggle_folder_row(&mut self, index: usize) {
-        let Some(path) = self.projects.tree.toggle_target(index) else {
-            return;
-        };
+        self.cancel_navigation();
         if let Some(load) = self.projects.tree.toggle(&path) {
             self.start_folder_load(load);
         }
     }
 
     fn start_folder_load(&mut self, path: PathBuf) {
-        let generation = self.projects.tree.generation;
-        let sender = self.sender.clone();
-        std::thread::spawn(move || {
-            let result = folders::read_directories(&path);
-            let _ = sender.send(WorkResult::Folder(FolderReply {
-                generation,
-                path,
-                result,
-            }));
-        });
+        if let Err(path) = self
+            .projects
+            .loader
+            .read(path, self.projects.folder_wake.clone())
+        {
+            self.projects.tree.defer(path);
+        }
     }
 
-    pub(super) fn receive_folder(&mut self, reply: FolderReply) {
-        if self.modal != Some(Modal::Folder) || reply.generation != self.projects.tree.generation {
-            return;
+    pub fn receive_folders(&mut self) -> bool {
+        let mut changed = false;
+        let mut reindex = false;
+        // Bound each turn. Every reply posts a wakeup, including those left for later.
+        for _ in 0..8 {
+            let Some(reply) = self.projects.loader.next() else {
+                break;
+            };
+            changed = true;
+            match reply {
+                Response::Target(Ok(path), true) => self.accept_directory(path),
+                Response::Target(Err(error), _) if self.modal.is_none() => {
+                    self.project_note(error, true)
+                }
+                Response::Target(Err(error), _) => self.error = error,
+                Response::Target(Ok(path), false) => {
+                    let loads = self.projects.tree.expand_chain(&path);
+                    self.highlight_folder(path, true);
+                    for load in loads {
+                        self.start_folder_load(load);
+                    }
+                    reindex = true;
+                }
+                Response::Children(path, result) => {
+                    self.projects.tree.finish_load(&path, result);
+                    reindex = true;
+                }
+            }
         }
-        self.projects.tree.finish_load(&reply.path, reply.result);
+        if reindex {
+            let projects = &mut self.projects;
+            projects
+                .tree
+                .resume(|path| projects.loader.read(path, projects.folder_wake.clone()));
+            self.projects.tree.rebuild();
+        }
+        changed
     }
 
     pub fn resolution(&self, i: usize) -> Resolution<'_> {

@@ -35,6 +35,8 @@ const REFLOW: u32 = WM_APP + 1;
 const EDITED: u32 = WM_APP + 2;
 const CLICKED: u32 = WM_APP + 3;
 const TASK_CLOSE: u32 = WM_APP + 4;
+const FOLDER_READY: u32 = WM_APP + 5;
+const FOLDER_RETRY: usize = 4;
 const ANIMATION_TIMER: usize = 1;
 const FEEDBACK_TIMER: usize = 2;
 const WORK_TIMER: usize = 3;
@@ -397,6 +399,7 @@ struct Window {
     armed: bool,
     scrollbar_grab: Option<ScrollbarGrab>,
     folder_click: Option<(Action, Instant)>,
+    folder_anchor: Option<R>,
     wheel_delta: i32,
     assets: Assets,
 }
@@ -580,7 +583,12 @@ impl Window {
             .as_ref()
             .map(|tr| (tr.time.elapsed().as_secs_f32() / 0.255).min(1.))
             .unwrap_or(1.);
-        if modal.is_none() || self.backdrop.is_none() || popup {
+        let folder_scroll =
+            dirty.is_some() && modal == Some(Modal::Folder) && self.folder_anchor.is_some();
+        if folder_scroll {
+            ui.a.hits
+                .push((Action::Folder, self.folder_anchor.unwrap()));
+        } else if modal.is_none() || self.backdrop.is_none() || popup {
             ui.shell();
             let area = ui.content();
             let saved = d.g.save();
@@ -625,6 +633,13 @@ impl Window {
                 }
             }
             ui.page();
+            if modal == Some(Modal::Folder) {
+                self.folder_anchor =
+                    ui.a.hits
+                        .iter()
+                        .find(|(action, _)| *action == Action::Folder)
+                        .map(|(_, b)| *b);
+            }
             if elapsed < 1. && !slide {
                 d.box_(area, 0., (((1. - eased) * 220.) as u32) << 24 | 0xfcfbf8, 0);
             }
@@ -716,8 +731,10 @@ impl Window {
         self.s.title = ui.a.title_h as i32;
         drop(d);
         self.s.present(frame, dirty.as_ref());
-        if dirty.is_none() {
+        if dirty.is_none() || folder_scroll {
             self.sync_buttons();
+        }
+        if dirty.is_none() {
             self.sync_edit();
         }
         RedrawWindow(
@@ -726,7 +743,7 @@ impl Window {
             null_mut(),
             RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
         );
-        if !self.editor.is_null() {
+        if !folder_scroll && !self.editor.is_null() {
             InvalidateRect(self.editor, null(), 1);
             UpdateWindow(self.editor);
         }
@@ -1013,8 +1030,35 @@ impl Window {
             let focused = !GetFocus().is_null();
             self.a.overlay_scroll = offset;
             self.a.hover = None;
-            self.render();
-            self.arm();
+            if self.a.modal == Some(Modal::Folder)
+                && self.folder_anchor.is_some()
+                && self.s.frame.is_some()
+                && self.transition.is_none()
+                && self.overlay.is_none()
+                && let Some(area) = self.a.projects.folder_area
+            {
+                // Clear row hover locally. Arming a new animation here would
+                // immediately repaint the entire page on the next timer tick.
+                self.a.hover_anim.retain(|action, _| {
+                    !matches!(
+                        action,
+                        Action::FolderRow(_)
+                            | Action::FolderToggle(_)
+                            | Action::ScrollUp
+                            | Action::ScrollDown
+                    )
+                });
+                let scale = self.s.dpi as f32 / 96.;
+                self.render_region(Some(RECT {
+                    left: ((area.x + 2.) * scale).floor() as i32,
+                    top: (area.y * scale).floor() as i32,
+                    right: ((area.x + area.w - 2.) * scale).ceil() as i32,
+                    bottom: ((area.y + area.h) * scale).ceil() as i32,
+                }));
+            } else {
+                self.render();
+                self.arm();
+            }
             if focused {
                 self.restore_focus();
             }
@@ -1142,6 +1186,38 @@ impl Window {
                     self.render();
                 }
                 self.schedule_feedback();
+            }
+            FOLDER_READY | WM_TIMER
+                if ours && (msg.message == FOLDER_READY || msg.wParam == FOLDER_RETRY) =>
+            {
+                if GetCapture() == self.h
+                    && (self.scrollbar_grab.is_some() || self.a.pressed.is_some())
+                {
+                    SetTimer(self.h, FOLDER_RETRY, 16, None);
+                    return true;
+                }
+                KillTimer(self.h, FOLDER_RETRY);
+                self.read_edit();
+                let modal = self.a.modal;
+                let address = self.a.address.clone();
+                if self.a.receive_folders() {
+                    if modal != self.a.modal {
+                        self.backdrop = None;
+                        self.folder_click = None;
+                    }
+                    if self.editing == Some(Action::Address) && self.a.address != address {
+                        self.end_edit();
+                    }
+                    let focused = !GetFocus().is_null();
+                    self.a.hover = None;
+                    self.render();
+                    if focused {
+                        self.restore_focus();
+                    }
+                    self.schedule_work();
+                    self.schedule_feedback();
+                    self.arm();
+                }
             }
             WM_TIMER if ours && msg.wParam == WORK_TIMER => {
                 if GetCapture() == self.h
@@ -1379,12 +1455,17 @@ impl Window {
                     let offset = self.a.scroll.saturating_add_signed(-steps as isize);
                     self.scroll_versions(offset.min(bar.max_offset));
                 } else if self.a.modal.is_some() && self.a.overlay_max_scroll != 0 {
-                    self.a.overlay_scroll = self
+                    let offset = self
                         .a
                         .overlay_scroll
                         .saturating_add_signed(-steps as isize)
                         .min(self.a.overlay_max_scroll);
-                    self.render();
+                    if self.a.modal == Some(Modal::Folder) {
+                        self.scroll_overlay(offset);
+                    } else {
+                        self.a.overlay_scroll = offset;
+                        self.render();
+                    }
                 } else if self.a.modal.is_none() && self.a.page == Page::Project {
                     self.a.scroll_project_tools(-steps as isize);
                     self.render();
@@ -1637,6 +1718,10 @@ pub fn run() {
         }
         let (directory, explicit) = model::startup_directory(std::env::args_os().skip(1));
         let mut a = App::new(cart::gui_service::install_root(), directory, explicit);
+        let hwnd = h as usize;
+        a.projects.folder_wake = Some(std::sync::Arc::new(move || {
+            PostMessageW(hwnd as HWND, FOLDER_READY, 0, 0);
+        }));
         a.start();
         let mut motion = 1i32;
         SystemParametersInfoW(
@@ -1673,6 +1758,7 @@ pub fn run() {
             armed: false,
             scrollbar_grab: None,
             folder_click: None,
+            folder_anchor: None,
             wheel_delta: 0,
             assets,
         };

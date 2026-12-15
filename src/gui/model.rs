@@ -142,7 +142,6 @@ enum WorkResult {
     Cached(usize, ReleaseCatalog),
     Refreshed(usize, RefreshReport),
     Project(project::Reply),
-    Folder(project::FolderReply),
     Settings(settings::Reply),
 }
 
@@ -380,7 +379,6 @@ impl App {
             || self.global_work
             || self.task.is_some()
             || self.projects.busy()
-            || self.projects.tree.pending > 0
             || self.catalogs.iter().any(|catalog| catalog.work.is_some())
     }
 
@@ -423,7 +421,6 @@ impl App {
                 }
                 WorkResult::Cached(tool, data) => self.update_catalog(tool, data),
                 WorkResult::Project(reply) => self.receive_project(reply),
-                WorkResult::Folder(reply) => self.receive_folder(reply),
                 WorkResult::Settings(reply) => self.receive_settings(reply),
                 WorkResult::Refreshed(tool, mut report) => {
                     let name = self.tools[tool].name.clone();
@@ -797,6 +794,9 @@ impl App {
         self.install_feedback = None;
     }
     pub fn open(&mut self, m: Modal) {
+        if self.modal == Some(Modal::Folder) || self.projects.navigating() {
+            self.projects.close_folders();
+        }
         if self.modal.is_none() {
             self.origin = self.focus;
         }
@@ -817,7 +817,7 @@ impl App {
     pub fn dismiss(&mut self) {
         self.modal = None;
         self.projects.plan = None;
-        self.projects.tree.cancel();
+        self.projects.close_folders();
         self.active_edit = None;
         self.focus = self.origin.take();
         self.error.clear();
@@ -865,6 +865,7 @@ impl App {
                     _ => Page::Home,
                 };
                 if self.page != page {
+                    self.cancel_navigation();
                     self.clear_feedback();
                     self.page = page;
                     self.rebuild_tools();
@@ -1164,7 +1165,10 @@ impl App {
                 self.scroll = 0
             }
             Action::Rules => self.rule_edit = s,
-            Action::Address => self.address = s,
+            Action::Address if self.address != s => {
+                self.cancel_navigation();
+                self.address = s;
+            }
             Action::Version => self.import_version = s,
             Action::Hash => self.hash = s,
             _ => {}
@@ -1328,10 +1332,8 @@ impl App {
                 return self
                     .projects
                     .tree
-                    .visible
-                    .get(i)
-                    .filter(|row| row.placeholder.is_none())
-                    .map(|row| row.path.to_string_lossy().into_owned())
+                    .path(i)
+                    .map(|path| path.to_string_lossy().into_owned())
                     .unwrap_or_default();
             }
             FolderToggle(i) => {
@@ -1339,9 +1341,8 @@ impl App {
                     "展开或收起 {}",
                     self.projects
                         .tree
-                        .visible
-                        .get(i)
-                        .map(|row| row.path.to_string_lossy().into_owned())
+                        .path(i)
+                        .map(|path| path.to_string_lossy().into_owned())
                         .unwrap_or_default()
                 );
             }
@@ -1470,6 +1471,27 @@ mod tests {
     }
 
     #[test]
+    fn gui_folder_late_restore_preserves_typed_address() {
+        let mut app = App::new(Err("fixture".into()), Err("fixture".into()), false);
+        let (wake, ready) = std::sync::mpsc::channel();
+        app.projects.folder_wake = Some(std::sync::Arc::new(move || {
+            let _ = wake.send(());
+        }));
+        app.projects.last_folder = Some(std::env::current_dir().unwrap());
+        app.apply(Action::Folder);
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        app.input(Action::Address, r"D:\typing".into());
+        app.receive_folders();
+        assert_eq!(app.address, r"D:\typing");
+        assert_eq!(app.projects.tree.pending, 0);
+        app.apply(Action::Locate);
+        app.dismiss();
+        app.receive_folders();
+        assert!(app.modal.is_none());
+        assert_eq!(app.projects.tree.len, 0);
+    }
+
+    #[test]
     fn gui_version_row_stays_visible_over_global_button_and_fades_on_leave() {
         let mut app = App::new(Err("fixture".into()), Err("fixture".into()), false);
         let row = app.row_action(0);
@@ -1588,14 +1610,18 @@ mod tests {
         app.update_local(snapshot);
         let settle = |app: &mut App| {
             let deadline = Instant::now() + Duration::from_secs(5);
-            while (app.projects.busy() || app.projects.tree.pending > 0)
+            while (app.projects.busy()
+                || app.projects.tree.pending > 0
+                || app.projects.navigating())
                 && Instant::now() < deadline
             {
+                app.receive_folders();
                 app.receive_work();
                 std::thread::sleep(Duration::from_millis(5));
             }
             assert!(!app.projects.busy());
             assert_eq!(app.projects.tree.pending, 0);
+            assert!(!app.projects.navigating());
         };
         app.apply(Action::Project);
         settle(&mut app);
@@ -1636,15 +1662,10 @@ mod tests {
         app.apply(Action::Folder);
         settle(&mut app);
         assert!(app.projects.tree.is_selected(&parent));
-        assert!(
-            app.projects
-                .tree
-                .visible
-                .iter()
-                .any(|row| row.path == child)
-        );
+        assert!(app.projects.tree.rows().any(|row| row.path == child));
         app.input(Action::Address, child.join("missing").display().to_string());
         app.apply(Action::Locate);
+        settle(&mut app);
         assert!(app.projects.recent.is_empty());
         assert!(!app.error.is_empty());
         app.input(Action::Address, parent.display().to_string());

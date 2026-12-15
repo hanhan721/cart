@@ -1,31 +1,38 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, HashMap},
     fs,
     path::{Path, PathBuf},
 };
 
-struct FolderNode {
+pub(super) struct Entry {
     path: PathBuf,
-    children: Vec<PathBuf>,
-    loaded: bool,
-    loading: bool,
-    error: Option<String>,
+    key: String,
 }
 
-impl FolderNode {
+impl Entry {
     fn new(path: PathBuf) -> Self {
         Self {
+            key: folder_key(&path),
             path,
-            children: Vec::new(),
-            loaded: false,
-            loading: false,
-            error: None,
         }
     }
+}
 
-    fn needs_load(&self) -> bool {
-        !self.loading && (!self.loaded || self.error.is_some())
-    }
+// Only directories the user has opened need branch state. Siblings share
+// one contiguous ID range, so a large reply can be installed in one move.
+struct Branch {
+    parent: Option<String>,
+    deferred: Option<PathBuf>,
+    open: bool,
+    touched: u64,
+    children: Result<usize, FolderPlaceholder>,
+}
+
+struct Span {
+    start: usize,
+    first_id: usize,
+    depth: usize,
+    placeholder: Option<FolderPlaceholder>,
 }
 
 #[derive(Clone, Debug)]
@@ -36,6 +43,8 @@ pub enum FolderPlaceholder {
 
 #[derive(Clone)]
 pub struct VisibleFolder {
+    pub id: usize,
+    pub selected: bool,
     pub path: PathBuf,
     pub depth: usize,
     pub expanded: bool,
@@ -45,13 +54,16 @@ pub struct VisibleFolder {
 
 #[derive(Default)]
 pub struct FolderTree {
-    roots: Vec<PathBuf>,
-    nodes: BTreeMap<String, FolderNode>,
-    expanded: BTreeSet<String>,
+    blocks: BTreeMap<usize, Vec<Entry>>,
+    branches: HashMap<String, Branch>,
+    next_id: usize,
+    clock: u64,
+    spans: Vec<Span>,
+    pub len: usize,
     pub selected: Option<PathBuf>,
-    pub generation: u64,
+    selected_key: String,
+    selected_row: Option<usize>,
     pub pending: usize,
-    pub visible: Vec<VisibleFolder>,
     pub reveal_selected: bool,
 }
 
@@ -98,13 +110,12 @@ pub fn drive_roots() -> Vec<PathBuf> {
     roots
 }
 
-pub fn home_directory() -> Option<PathBuf> {
+pub(super) fn home_directory() -> Option<PathBuf> {
     ["USERPROFILE", "HOME"]
         .into_iter()
         .filter_map(|name| std::env::var_os(name))
         .map(PathBuf::from)
-        .map(|path| clean_path(&path))
-        .find(|path| path.is_absolute() && path.is_dir())
+        .find_map(|path| accessible_directory(&path))
 }
 
 pub fn accessible_directory(path: &Path) -> Option<PathBuf> {
@@ -114,239 +125,408 @@ pub fn accessible_directory(path: &Path) -> Option<PathBuf> {
     Some(clean_path(path))
 }
 
-pub fn read_directories(path: &Path) -> Result<Vec<PathBuf>, String> {
+pub(super) fn read_directories(
+    path: &Path,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<Entry>, String> {
     let entries = fs::read_dir(path).map_err(|error| format!("无法读取目录 · {error}"))?;
     let mut children = Vec::new();
     for entry in entries {
+        if cancelled() {
+            return Err("已取消".into());
+        }
         let entry = entry.map_err(|error| format!("无法读取目录 · {error}"))?;
         let kind = entry
             .file_type()
             .map_err(|error| format!("无法读取目录 · {error}"))?;
         if kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()) {
-            children.push(entry.path());
+            children.push(Entry::new(entry.path()));
         }
     }
-    children.sort_by_cached_key(|path| {
-        path.file_name()
-            .map(|name| name.to_string_lossy().to_lowercase())
-            .unwrap_or_default()
-    });
+    children.sort_unstable_by(|a, b| a.key.cmp(&b.key));
     Ok(children)
 }
 
 impl FolderTree {
-    fn ensure_node(&mut self, path: &Path) -> String {
-        let key = folder_key(path);
-        self.nodes
-            .entry(key.clone())
-            .or_insert_with(|| FolderNode::new(clean_path(path)));
-        key
+    pub fn reset(&mut self, roots: Vec<PathBuf>) {
+        *self = Self::default();
+        // Reserve the low IDs for drive letters and additional UNC roots.
+        self.next_id = 1 << 20;
+        self.blocks
+            .insert(0, roots.into_iter().map(Entry::new).collect());
+        self.rebuild();
     }
 
-    fn mark_loading(&mut self, key: &str) -> bool {
-        let Some(node) = self.nodes.get_mut(key) else {
-            return false;
-        };
-        if !node.needs_load() {
-            return false;
+    pub fn select(&mut self, path: PathBuf, reveal: bool) {
+        self.selected_key = folder_key(&path);
+        self.selected = Some(path);
+        self.reveal_selected = reveal;
+    }
+
+    #[cfg(test)]
+    pub fn is_selected(&self, path: &Path) -> bool {
+        self.selected_key == folder_key(path)
+    }
+
+    fn expand(&mut self, path: &Path) -> bool {
+        self.clock += 1;
+        let key = folder_key(path);
+        if let Some(branch) = self.branches.get_mut(&key) {
+            branch.open = true;
+            branch.touched = self.clock;
+            if !matches!(branch.children, Err(FolderPlaceholder::Error(_))) {
+                return false;
+            }
         }
-        node.loading = true;
-        node.error = None;
-        node.loaded = false;
-        node.children.clear();
+        self.branches.insert(
+            key,
+            Branch {
+                parent: path.parent().map(folder_key),
+                deferred: None,
+                open: true,
+                touched: self.clock,
+                children: Err(FolderPlaceholder::Loading),
+            },
+        );
         self.pending += 1;
         true
     }
 
-    pub fn reset(&mut self, roots: Vec<PathBuf>) {
-        self.generation += 1;
-        self.roots = roots;
-        self.nodes.clear();
-        self.expanded.clear();
-        self.selected = None;
-        self.pending = 0;
-        self.reveal_selected = false;
-        self.visible.clear();
-        for root in self.roots.clone() {
-            self.nodes.insert(folder_key(&root), FolderNode::new(root));
-        }
-        self.rebuild();
-    }
-
-    pub fn cancel(&mut self) {
-        self.generation += 1;
-        self.pending = 0;
-    }
-
     pub fn expand_chain(&mut self, path: &Path) -> Vec<PathBuf> {
-        let Some(root) = path.ancestors().last().map(clean_path) else {
-            return Vec::new();
-        };
-        if !self
-            .roots
-            .iter()
-            .any(|known| folder_key(known) == folder_key(&root))
-        {
-            self.roots.push(root.clone());
-            self.roots.sort_by_cached_key(|path| folder_key(path));
-            self.ensure_node(&root);
-        }
-        let chain: Vec<PathBuf> = path
-            .ancestors()
-            .map(clean_path)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        let mut loads = Vec::new();
-        for part in chain {
-            let key = self.ensure_node(&part);
-            self.expanded.insert(key.clone());
-            if self.mark_loading(&key) {
-                loads.push(part);
+        let mut chain: Vec<_> = path.ancestors().map(clean_path).collect();
+        chain.reverse();
+        if let Some(root) = chain.first() {
+            let roots = self.blocks.entry(0).or_default();
+            let key = folder_key(root);
+            if !roots.iter().any(|entry| entry.key == key) {
+                roots.push(Entry::new(root.clone()));
             }
         }
-        self.rebuild();
-        loads
+        chain.into_iter().filter(|part| self.expand(part)).collect()
     }
 
     pub fn toggle(&mut self, path: &Path) -> Option<PathBuf> {
-        let key = self.ensure_node(path);
-        if self.expanded.remove(&key) {
-            self.rebuild();
-            return None;
-        }
-        self.expanded.insert(key.clone());
-        let load = self.mark_loading(&key).then(|| clean_path(path));
+        let load = if let Some(branch) = self.branches.get_mut(&folder_key(path))
+            && branch.open
+        {
+            branch.open = false;
+            None
+        } else {
+            self.expand(path).then(|| path.to_owned())
+        };
         self.rebuild();
         load
     }
 
-    pub fn finish_load(&mut self, path: &Path, result: Result<Vec<PathBuf>, String>) {
-        let key = folder_key(path);
-        let Some(node) = self.nodes.get(&key) else {
+    // Leave requests that don't fit the bounded worker queue on their branch.
+    // Each completion releases capacity without making the UI wait for a slot.
+    pub(super) fn defer(&mut self, path: PathBuf) {
+        if let Some(branch) = self.branches.get_mut(&folder_key(&path)) {
+            branch.deferred = Some(path);
+        }
+    }
+
+    pub(super) fn resume(&mut self, mut submit: impl FnMut(PathBuf) -> Result<(), PathBuf>) {
+        for branch in self.branches.values_mut() {
+            if let Some(path) = branch.deferred.take()
+                && let Err(path) = submit(path)
+            {
+                branch.deferred = Some(path);
+                break;
+            }
+        }
+    }
+
+    pub(super) fn finish_load(&mut self, path: &Path, result: Result<Vec<Entry>, String>) {
+        let Some(branch) = self.branches.get_mut(&folder_key(path)) else {
             return;
         };
-        if !node.loading {
+        if !matches!(branch.children, Err(FolderPlaceholder::Loading)) {
             return;
         }
-        self.pending = self.pending.saturating_sub(1);
-        match result {
-            Ok(children) => {
-                let children: Vec<PathBuf> = children
-                    .into_iter()
-                    .map(|child| clean_path(&child))
-                    .collect();
-                for child in &children {
-                    let child_key = folder_key(child);
-                    if let Some(node) = self.nodes.get_mut(&child_key) {
-                        node.path.clone_from(child);
-                    } else {
-                        self.nodes.insert(child_key, FolderNode::new(child.clone()));
+        self.pending -= 1;
+        branch.children = result
+            .map(|entries| {
+                let id = self.next_id;
+                self.next_id += entries.len().max(1);
+                self.blocks.insert(id, entries);
+                id
+            })
+            .map_err(FolderPlaceholder::Error);
+    }
+
+    // Index runs of consecutive siblings. An unopened sibling, regardless of
+    // its position in a 100k-entry directory, needs no individual UI node.
+    pub fn rebuild(&mut self) {
+        self.trim_cache(16_384, 256);
+        self.spans.clear();
+        self.len = 0;
+        self.selected_row = None;
+        let mut open: HashMap<Option<&str>, Vec<&str>> = HashMap::new();
+        for (key, branch) in &self.branches {
+            if branch.open {
+                open.entry(branch.parent.as_deref()).or_default().push(key);
+            }
+        }
+        let mut index = RowIndex {
+            blocks: &self.blocks,
+            branches: &self.branches,
+            open,
+            spans: &mut self.spans,
+            len: 0,
+        };
+        if self.blocks.contains_key(&0) {
+            index.append(0, None, 0);
+        }
+        self.len = index.len;
+        if let Some(path) = &self.selected {
+            let base = match path.parent() {
+                Some(parent) => self
+                    .branches
+                    .get(&folder_key(parent))
+                    .and_then(|b| b.children.as_ref().ok().copied()),
+                None => Some(0),
+            };
+            if let Some(base) = base
+                && let Some(block) = self.blocks.get(&base)
+                && let Some(offset) = find_entry(block, base, &self.selected_key)
+            {
+                let id = base + offset;
+                for (i, span) in self.spans.iter().enumerate() {
+                    let end = self.spans.get(i + 1).map_or(self.len, |next| next.start);
+                    if span.placeholder.is_none()
+                        && id >= span.first_id
+                        && id - span.first_id < end - span.start
+                    {
+                        self.selected_row = Some(span.start + (id - span.first_id));
+                        break;
                     }
                 }
-                if let Some(node) = self.nodes.get_mut(&key) {
-                    node.loading = false;
-                    node.loaded = true;
-                    node.error = None;
-                    node.children = children;
-                }
-            }
-            Err(error) => {
-                if let Some(node) = self.nodes.get_mut(&key) {
-                    node.loading = false;
-                    node.loaded = true;
-                    node.error = Some(error);
-                    node.children.clear();
-                }
             }
         }
-        self.rebuild();
     }
 
-    fn push_visible(&self, path: &Path, depth: usize, rows: &mut Vec<VisibleFolder>) {
-        let key = folder_key(path);
-        let Some(node) = self.nodes.get(&key) else {
-            return;
-        };
-        let expanded = self.expanded.contains(&key);
-        let has_children =
-            node.loading || !node.loaded || node.error.is_some() || !node.children.is_empty();
-        rows.push(VisibleFolder {
-            path: node.path.clone(),
-            depth,
-            expanded,
-            has_children,
-            placeholder: None,
-        });
-        if !expanded {
+    // Soft limits: never evict a visible branch or an in-flight request.
+    fn trim_cache(&mut self, max_entries: usize, max_branches: usize) {
+        let mut count: usize = self.blocks.values().map(Vec::len).sum();
+        if count <= max_entries && self.branches.len() <= max_branches {
             return;
         }
-        if node.loading || !node.loaded && node.error.is_none() {
-            rows.push(VisibleFolder {
-                path: node.path.clone(),
-                depth: depth + 1,
-                expanded: false,
-                has_children: false,
-                placeholder: Some(FolderPlaceholder::Loading),
+        let mut closed: Vec<_> = self
+            .branches
+            .iter()
+            .filter(|(_, b)| !b.open)
+            .map(|(k, b)| (b.touched, k.clone()))
+            .collect();
+        closed.sort_unstable();
+        for (_, key) in closed {
+            let prefix = if key.ends_with('\\') {
+                key.clone()
+            } else {
+                format!("{key}\\")
+            };
+            let under = |s: &str| s == key || s.starts_with(&prefix);
+            if self
+                .branches
+                .iter()
+                .any(|(k, b)| under(k) && matches!(b.children, Err(FolderPlaceholder::Loading)))
+            {
+                continue;
+            }
+            self.branches.retain(|k, b| {
+                if !under(k) {
+                    return true;
+                }
+                if let Ok(base) = b.children
+                    && let Some(entries) = self.blocks.remove(&base)
+                {
+                    count -= entries.len();
+                }
+                false
             });
-            return;
+            if count <= max_entries && self.branches.len() <= max_branches {
+                break;
+            }
         }
-        if let Some(error) = &node.error {
-            rows.push(VisibleFolder {
-                path: node.path.clone(),
-                depth: depth + 1,
-                expanded: false,
-                has_children: false,
-                placeholder: Some(FolderPlaceholder::Error(error.clone())),
-            });
-            return;
-        }
-        for child in &node.children {
-            self.push_visible(child, depth + 1, rows);
-        }
-    }
-
-    pub fn rebuild(&mut self) {
-        let mut rows = Vec::new();
-        for root in &self.roots {
-            self.push_visible(root, 0, &mut rows);
-        }
-        self.visible = rows;
-    }
-
-    pub fn selectable_row(&self, index: usize) -> Option<PathBuf> {
-        self.visible
-            .get(index)
-            .filter(|row| row.placeholder.is_none())
-            .map(|row| row.path.clone())
-    }
-
-    pub fn toggle_target(&self, index: usize) -> Option<PathBuf> {
-        self.visible
-            .get(index)
-            .filter(|row| row.placeholder.is_none() && row.has_children)
-            .map(|row| row.path.clone())
-    }
-
-    pub fn is_selected(&self, path: &Path) -> bool {
-        self.selected
-            .as_deref()
-            .is_some_and(|selected| folder_key(selected) == folder_key(path))
     }
 
     pub fn selected_index(&self) -> Option<usize> {
-        let selected = self.selected.as_deref()?;
-        let key = folder_key(selected);
-        self.visible
-            .iter()
-            .position(|row| row.placeholder.is_none() && folder_key(&row.path) == key)
+        self.selected_row
+    }
+
+    fn entry(&self, id: usize) -> Option<&Entry> {
+        let (base, entries) = self.blocks.range(..=id).next_back()?;
+        entries.get(id - base)
+    }
+
+    pub fn path(&self, id: usize) -> Option<PathBuf> {
+        Some(self.entry(id)?.path.clone())
+    }
+
+    pub fn row(&self, index: usize) -> Option<VisibleFolder> {
+        if index >= self.len {
+            return None;
+        }
+        let span = &self.spans[self.spans.partition_point(|s| s.start <= index) - 1];
+        let id = span.first_id + (index - span.start);
+        let entry = self.entry(id)?;
+        let branch = self.branches.get(&entry.key);
+        Some(VisibleFolder {
+            id,
+            selected: self.selected_key == entry.key,
+            path: entry.path.clone(),
+            depth: span.depth,
+            expanded: branch.is_some_and(|b| b.open),
+            has_children: !branch
+                .is_some_and(|b| matches!(b.children, Ok(base) if self.blocks[&base].is_empty())),
+            placeholder: span.placeholder.clone(),
+        })
+    }
+
+    #[cfg(test)]
+    pub fn rows(&self) -> impl Iterator<Item = VisibleFolder> + '_ {
+        (0..self.len).filter_map(|i| self.row(i))
+    }
+}
+
+fn find_entry(entries: &[Entry], base: usize, key: &str) -> Option<usize> {
+    if base == 0 {
+        entries.iter().position(|e| e.key == key)
+    } else {
+        entries.binary_search_by(|e| e.key.as_str().cmp(key)).ok()
+    }
+}
+
+struct RowIndex<'a> {
+    blocks: &'a BTreeMap<usize, Vec<Entry>>,
+    branches: &'a HashMap<String, Branch>,
+    open: HashMap<Option<&'a str>, Vec<&'a str>>,
+    spans: &'a mut Vec<Span>,
+    len: usize,
+}
+
+impl RowIndex<'_> {
+    fn append(&mut self, base: usize, parent: Option<&str>, depth: usize) {
+        let entries = &self.blocks[&base];
+        let mut offsets: Vec<_> = self
+            .open
+            .get(&parent)
+            .into_iter()
+            .flatten()
+            .filter_map(|key| find_entry(entries, base, key))
+            .collect();
+        offsets.sort_unstable();
+        let mut first = 0;
+        for offset in offsets {
+            self.spans.push(Span {
+                start: self.len,
+                first_id: base + first,
+                depth,
+                placeholder: None,
+            });
+            self.len += offset + 1 - first;
+            first = offset + 1;
+            let key = &entries[offset].key;
+            match &self.branches[key].children {
+                Ok(child) => self.append(*child, Some(key), depth + 1),
+                Err(state) => {
+                    self.spans.push(Span {
+                        start: self.len,
+                        first_id: base + offset,
+                        depth: depth + 1,
+                        placeholder: Some(state.clone()),
+                    });
+                    self.len += 1;
+                }
+            }
+        }
+        if first < entries.len() {
+            self.spans.push(Span {
+                start: self.len,
+                first_id: base + first,
+                depth,
+                placeholder: None,
+            });
+            self.len += entries.len() - first;
+        }
+    }
+}
+
+#[cfg(test)]
+impl FolderTree {
+    fn complete(&mut self, path: &Path, result: Result<Vec<PathBuf>, String>) {
+        self.finish_load(
+            path,
+            result.map(|items| items.into_iter().map(Entry::new).collect()),
+        );
+        self.rebuild();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gui_folder_deep_restore_resumes_after_queue_saturation() {
+        let mut tree = FolderTree::default();
+        let root = PathBuf::from(r"D:\");
+        tree.reset(vec![root.clone()]);
+        let target = (0..150).fold(root, |path, _| path.join("x"));
+        tree.select(target.clone(), true);
+        let chain = tree.expand_chain(&target);
+        for path in &chain[128..] {
+            tree.defer(path.clone());
+        }
+        let mut ready = chain[..128].to_vec();
+        while let Some(path) = ready.pop() {
+            let children = if path == target {
+                Vec::new()
+            } else {
+                vec![Entry::new(path.join("x"))]
+            };
+            tree.finish_load(&path, Ok(children));
+            tree.resume(|path| {
+                if ready.len() >= 128 {
+                    return Err(path);
+                }
+                ready.push(path);
+                Ok(())
+            });
+        }
+        tree.rebuild();
+        assert_eq!(tree.pending, 0);
+        assert_eq!(tree.selected_index(), Some(150));
+        assert_eq!(tree.row(150).unwrap().path, target);
+    }
+
+    #[test]
+    fn gui_folder_large_directory_keeps_ids_when_earlier_branches_change() {
+        let root = PathBuf::from(r"D:\");
+        let first = root.join("00000");
+        let last = root.join("19999");
+        let mut tree = FolderTree::default();
+        tree.reset(vec![root.clone()]);
+        tree.select(last.clone(), true);
+        tree.expand_chain(&last);
+        tree.finish_load(&last, Ok(Vec::new()));
+        tree.complete(
+            &root,
+            Ok((0..20_000).map(|i| root.join(format!("{i:05}"))).collect()),
+        );
+        assert_eq!(tree.selected_index(), Some(20_000));
+        let id = tree.row(20_000).unwrap().id;
+        tree.toggle(&first);
+        tree.complete(&first, Ok(vec![first.join("a"), first.join("b")]));
+        assert_eq!(tree.selected_index(), Some(20_002));
+        assert_eq!(tree.row(20_002).unwrap().id, id);
+        assert_eq!(tree.path(id), Some(last));
+        tree.toggle(&first);
+        assert_eq!(tree.selected_index(), Some(20_000));
+        assert_eq!(tree.toggle(&first), Some(first.clone()));
+        tree.complete(&first, Ok(vec![first.join("new")]));
+        assert_eq!(tree.row(2).unwrap().path, first.join("new"));
+    }
 
     #[test]
     fn gui_folder_tree_expands_lazily_and_keeps_previous_branches() {
@@ -366,14 +546,13 @@ mod tests {
             loads,
             vec![root.clone(), users.clone(), administrator.clone()]
         );
-        tree.selected = Some(administrator.clone());
+        tree.select(administrator.clone(), true);
 
-        tree.finish_load(&root, Ok(vec![users.clone(), windows.clone()]));
-        tree.finish_load(&users, Ok(vec![administrator.clone(), public.clone()]));
-        tree.finish_load(&administrator, Ok(vec![desktop.clone(), documents.clone()]));
+        tree.complete(&root, Ok(vec![users.clone(), windows.clone()]));
+        tree.complete(&users, Ok(vec![administrator.clone(), public.clone()]));
+        tree.complete(&administrator, Ok(vec![desktop.clone(), documents.clone()]));
         let visible: Vec<_> = tree
-            .visible
-            .iter()
+            .rows()
             .filter(|row| row.placeholder.is_none())
             .map(|row| row.path.clone())
             .collect();
@@ -394,36 +573,23 @@ mod tests {
 
         let windows_load = tree.toggle(&windows);
         assert_eq!(windows_load, Some(windows.clone()));
-        assert!(tree.visible.iter().any(|row| row.path == windows));
-        tree.finish_load(&windows, Ok(vec![system32.clone()]));
-        assert!(
-            tree.visible
-                .iter()
-                .any(|row| row.path == windows && row.expanded)
-        );
-        assert!(tree.visible.iter().any(|row| row.path == system32));
-        assert!(tree.visible.iter().any(|row| row.path == desktop));
+        assert!(tree.rows().any(|row| row.path == windows));
+        tree.complete(&windows, Ok(vec![system32.clone()]));
+        assert!(tree.rows().any(|row| row.path == windows && row.expanded));
+        assert!(tree.rows().any(|row| row.path == system32));
+        assert!(tree.rows().any(|row| row.path == desktop));
         assert_eq!(
-            tree.toggle_target(
-                tree.visible
-                    .iter()
-                    .position(|row| row.path == windows)
-                    .unwrap()
-            ),
+            tree.path(tree.rows().find(|row| row.path == windows).unwrap().id),
             Some(windows.clone())
         );
 
-        let users_index = tree
-            .visible
-            .iter()
-            .position(|row| row.path == users)
-            .unwrap();
-        assert_eq!(tree.toggle_target(users_index), Some(users.clone()));
+        let users_index = tree.rows().find(|row| row.path == users).unwrap().id;
+        assert_eq!(tree.path(users_index), Some(users.clone()));
         assert_eq!(tree.toggle(&users), None);
-        assert!(!tree.visible.iter().any(|row| row.path == desktop));
-        assert!(tree.visible.iter().any(|row| row.path == system32));
+        assert!(!tree.rows().any(|row| row.path == desktop));
+        assert!(tree.rows().any(|row| row.path == system32));
         assert_eq!(tree.toggle(&users), None);
-        assert!(tree.visible.iter().any(|row| row.path == desktop));
-        assert!(tree.visible.iter().any(|row| row.path == public));
+        assert!(tree.rows().any(|row| row.path == desktop));
+        assert!(tree.rows().any(|row| row.path == public));
     }
 }
