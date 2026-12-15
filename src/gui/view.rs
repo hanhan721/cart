@@ -138,6 +138,40 @@ impl Ui<'_, '_> {
             self.ring(id, b, radius);
         }
     }
+    fn path_link(&mut self, id: PathId, b: R, value: &str) {
+        if value.is_empty() || b.h <= 0. || b.w <= 0. {
+            return;
+        }
+        let action = PathLink(id);
+        self.hit(action, b);
+        let clickable = self.a.can_open_path(id);
+        self.a.links.draw(
+            self.d,
+            id,
+            b,
+            value,
+            clickable,
+            self.a.hover == Some(action),
+        );
+        self.ring(action, b.inset(-3.), 4.);
+    }
+    fn value_height(&mut self, id: PathId, width: f32, value: &str) -> f32 {
+        31. + self.a.links.height(self.d, id, width - 20., value)
+    }
+    fn value_header(&self, b: R, label: &str) {
+        self.d.box_(b, 10., SOFT, 0);
+        self.d.label(
+            r(b.x + 10., b.y + 3., b.w - 20., 23.),
+            label,
+            Text::NOTE,
+            MUTED,
+            0,
+        );
+    }
+    fn value_block(&mut self, id: PathId, b: R, label: &str, value: &str) {
+        self.value_header(b, label);
+        self.path_link(id, r(b.x + 10., b.y + 27., b.w - 20., b.h - 31.), value);
+    }
     fn field(&mut self, id: Action, b: R, placeholder: &str) {
         self.hit(id, b);
         self.d.box_(
@@ -1075,12 +1109,10 @@ impl Ui<'_, '_> {
         let path = directory
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default();
-        self.d.label(
+        self.path_link(
+            PathId::Project,
             r(b.x + 72., hero.y + hh * 0.49, b.w - 244., hh * 0.42),
             &path,
-            Text::NOTE,
-            MUTED,
-            0,
         );
         let cb = r(b.x + b.w - 168., hero.y + (hh - 33.) / 2., 153., 33.);
         let count = self.a.project_issues();
@@ -1270,15 +1302,7 @@ impl Ui<'_, '_> {
             2,
         );
         if let Some(path) = location {
-            self.d
-                .label(r(x, y + 22., w - 28., 18.), &path, Text::CAPTION, MUTED, 0);
-            self.button(
-                CopyProjectSource,
-                r(x + w - 23., y + 21., 23., 20.),
-                "",
-                "copy",
-                Button::Quiet,
-            );
+            self.path_link(PathId::Source, r(x, y + 22., w, 18.), &path);
         }
         self.d.label(
             r(x, y + 41., w, 18.),
@@ -1396,6 +1420,7 @@ impl Ui<'_, '_> {
         let busy = self.a.settings_work;
         let managed = status.is_some_and(|state| state.managed);
         let has_cli = status.is_some_and(|state| state.cli);
+        let has_directory = status.is_some();
         let directory = status
             .map(|state| state.directory.display().to_string())
             .unwrap_or_else(|| {
@@ -1515,25 +1540,40 @@ impl Ui<'_, '_> {
             0,
         );
         y += 31.;
-        self.setting_text(
-            b.x,
-            y,
-            b.w,
-            path_h - 15.,
-            "安装位置",
-            &format!("程序目录　{directory}"),
-            "folder",
-        );
-        self.d.label(
-            r(b.x + 64., y + path_h - 22., b.w - 80., 19.),
-            &self.a.root.as_ref().map_or_else(
-                |error| error.clone(),
-                |root| format!("CART_INSTALL_ROOT　{}", root.display()),
+        self.setting_text(b.x, y, b.w, path_h - 15., "安装位置", "", "folder");
+        let root = self
+            .a
+            .root
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .map_err(Clone::clone);
+        let ypos = y + path_h - 23.;
+        for (id, title, value, valid, top) in [
+            (
+                PathId::Program,
+                "程序目录",
+                directory,
+                has_directory,
+                ypos - 19.,
             ),
-            Text::NOTE,
-            MUTED,
-            0,
-        );
+            (
+                PathId::Root,
+                "CART_INSTALL_ROOT",
+                root.clone().unwrap_or_else(|e| e),
+                root.is_ok(),
+                ypos,
+            ),
+        ] {
+            let label_w = self.d.text_width(title, Text::NOTE).ceil() + 12.;
+            self.d
+                .label(r(b.x + 63., top, label_w, 19.), title, Text::NOTE, MUTED, 0);
+            let area = r(b.x + 63. + label_w, top, b.w - 79. - label_w, 19.);
+            if valid {
+                self.path_link(id, area, &value);
+            } else {
+                self.d.label(area, &value, Text::NOTE, MUTED, 0);
+            }
+        }
         y += path_h;
         self.d.line(b.x + 1., y, b.x + b.w - 1., y, LINE, 1.);
         self.setting_text(
@@ -1769,12 +1809,10 @@ impl Ui<'_, '_> {
                 0,
             );
             if m == Modal::Projects {
-                self.d.label(
-                    r(tx, row.y + 23., row.w - 44., 21.),
+                self.path_link(
+                    PathId::Recent(idx),
+                    r(tx, row.y + 23., row.w - 44. - inset, 21.),
                     s,
-                    Text::CAPTION,
-                    MUTED,
-                    0,
                 );
             }
             if on {
@@ -1832,39 +1870,35 @@ impl Ui<'_, '_> {
         let cw = w - 42.;
         let head = 78.;
         let body_top = head + 13.;
-        let path = self
-            .a
-            .install_value(InstallField::Path)
-            .map(|value| value.into_owned());
-        let package = (m == Modal::Install && path.is_some() && self.a.expanded).then(|| {
-            let file = self
-                .a
-                .install_value(InstallField::Package)
-                .map(|value| value.into_owned());
-            let digest = self.a.install_value(InstallField::Digest).map(|digest| {
-                let (first, second) = digest.split_at(digest.len() / 2);
-                format!("{first}\n{second}")
-            });
-            [
-                (InstallField::Package, file),
-                (InstallField::Digest, digest),
-            ]
-            .map(|(field, value)| {
-                let h =
-                    self.copy_field_height(cw, value.as_deref().unwrap_or("待获取 · 确认后查询"));
-                (field, value, h)
+        let path = self.a.install_path();
+        let package = if path.is_some() && self.a.expanded {
+            self.a.selected_package.as_ref().map(|pkg| {
+                [
+                    (PathId::Package, "文件名", Some(pkg.filename().to_owned())),
+                    (PathId::Digest, "SHA-256", pkg.sha256().map(str::to_owned)),
+                ]
+            })
+        } else {
+            None
+        };
+        let mut install_height = body_top + 37. + 30. + 50.;
+        // Leave room for at least one line of the target path and the footer.
+        let package = package.map(|fields| {
+            let max_height = ((self.h - 18. - install_height - 51.) / 2. - 6.).max(51.);
+            fields.map(|(id, label, value)| {
+                let height = value
+                    .as_deref()
+                    .map_or(51., |text| self.value_height(id, cw, text).min(max_height));
+                install_height += height + 6.;
+                (id, label, value, height)
             })
         });
-        let mut install_height = body_top + 37. + 30. + 50.;
-        if let Some(fields) = &package {
-            install_height += fields.iter().map(|(_, _, h)| h + 6.).sum::<f32>();
-        }
         let path_height = if m == Modal::Install
             && let Some(path) = &path
         {
             // Keep the disclosure and footer in view as the path wraps.
-            self.copy_field_height(cw, path)
-                .min((self.h - 18. - install_height).max(31.))
+            self.value_height(PathId::Target, cw, path)
+                .min((self.h - 18. - install_height).max(51.))
         } else {
             0.
         };
@@ -1889,20 +1923,21 @@ impl Ui<'_, '_> {
             }
             Modal::InstallError => ("安装任务失败".into(), "", 330., true),
             Modal::Info => {
-                let height = self
-                    .a
-                    .selected_installation
-                    .as_ref()
-                    .map_or(220., |install| {
-                        let home = install.home.to_string_lossy();
-                        let exe = install.exe.to_string_lossy();
-                        body_top
-                            + self.copy_field_height(cw, &home)
-                            + 6.
-                            + self.copy_field_height(cw, &exe)
-                            + 50.
-                            + if self.a.is_current(i, &v) { 39. } else { 0. }
-                    });
+                let height =
+                    self.a
+                        .selected_installation
+                        .clone()
+                        .as_ref()
+                        .map_or(220., |install| {
+                            let home = install.home.to_string_lossy();
+                            let exe = install.exe.to_string_lossy();
+                            body_top
+                                + self.value_height(PathId::Home, cw, &home)
+                                + 6.
+                                + self.value_height(PathId::Exe, cw, &exe)
+                                + 50.
+                                + if self.a.is_current(i, &v) { 39. } else { 0. }
+                        });
                 (format!("{tool} {v} 安装详情"), "本机安装记录", height, true)
             }
             Modal::Global => ("切换全局版本".into(), &tool, 256., true),
@@ -2041,7 +2076,7 @@ impl Ui<'_, '_> {
             Modal::Install => {
                 let mut yy = y;
                 if let Some(path) = &path {
-                    self.copy_field(r(x, y, cw, path_height), InstallField::Path, path, true);
+                    self.value_block(PathId::Target, r(x, y, cw, path_height), "安装路径", path);
                     self.button(
                         Expand,
                         r(x, y + path_height + 4., 206., 29.),
@@ -2056,13 +2091,20 @@ impl Ui<'_, '_> {
                     yy += path_height + 37.;
                 }
                 if let Some(fields) = package {
-                    for (field, value, height) in fields {
-                        self.copy_field(
-                            r(x, yy, cw, height),
-                            field,
-                            value.as_deref().unwrap_or("待获取 · 确认后查询"),
-                            value.is_some(),
-                        );
+                    for (id, label, value, height) in fields {
+                        let area = r(x, yy, cw, height);
+                        if let Some(value) = value {
+                            self.value_block(id, area, label, &value);
+                        } else {
+                            self.value_header(area, label);
+                            self.d.label(
+                                r(x + 10., yy + 27., cw - 20., 20.),
+                                "待获取 · 确认后查询",
+                                Text::NOTE,
+                                MUTED,
+                                0,
+                            );
+                        }
                         yy += height + 6.;
                     }
                 }
@@ -2104,7 +2146,7 @@ impl Ui<'_, '_> {
                         x,
                         y + 32.,
                         cw,
-                        (b.y + h - y - 90.).min(self.copy_field_height(cw, &path)),
+                        (b.y + h - y - 90.).min(self.value_height(PathId::Target, cw, &path)),
                     );
                     self.d.label(
                         r(x, y, cw, 26.),
@@ -2113,7 +2155,7 @@ impl Ui<'_, '_> {
                         INK,
                         0,
                     );
-                    self.copy_field(area, InstallField::Path, &path, true);
+                    self.value_block(PathId::Target, area, "安装路径", &path);
                     ok = "覆盖安装";
                 } else {
                     self.a.overlay_max_scroll = 0;
@@ -2154,8 +2196,8 @@ impl Ui<'_, '_> {
                 let Some(plan) = self.a.projects.plan.as_ref() else {
                     return;
                 };
-                let path = plan.file.to_string_lossy();
-                let mut text = format!("{path}\n\n");
+                let path = plan.file.to_string_lossy().into_owned();
+                let mut text = String::new();
                 for entry in &plan.entries {
                     let version = entry.version.as_deref().unwrap_or("版本配置无效");
                     text.push_str(&format!("{}  {version}\n", entry.tool));
@@ -2182,7 +2224,8 @@ impl Ui<'_, '_> {
                     MUTED,
                     0,
                 );
-                self.scroll_text(r(x, y + 27., cw, b.y + h - 60. - y - 27.), &text);
+                self.path_link(PathId::Plan, r(x, y + 27., cw, 22.), &path);
+                self.scroll_text(r(x, y + 53., cw, b.y + h - 60. - y - 53.), &text);
             }
             Modal::ProjectDiagnostic => {
                 let text = self.a.project_diagnostic();
@@ -2204,31 +2247,18 @@ impl Ui<'_, '_> {
                     let undo = self.a.is_current(i, &v);
                     let extra = if undo { 39. } else { 0. };
                     let budget = ((h - body_top - 50. - 6. - extra) / 2.).max(31.);
-                    let first = self.copy_field_height(cw, &home).min(budget);
-                    let second = self.copy_field_height(cw, &exe).min(budget);
-                    let feedback = |field| {
-                        self.a
-                            .info_copy_feedback
-                            .filter(|&(last, _)| last == field)
-                            .map(|(_, copied)| copied)
-                    };
-                    let home_feedback = feedback(InfoField::Home);
-                    let exe_feedback = feedback(InfoField::Exe);
-                    self.copy_block(
-                        r(x, y, cw, first),
-                        InfoField::Home.label(),
-                        &home,
-                        Some((CopyInfo(InfoField::Home), home_feedback)),
-                    );
-                    self.copy_block(
+                    let first = self.value_height(PathId::Home, cw, &home).min(budget);
+                    let second = self.value_height(PathId::Exe, cw, &exe).min(budget);
+                    self.value_block(PathId::Home, r(x, y, cw, first), "安装目录", &home);
+                    self.value_block(
+                        PathId::Exe,
                         r(x, y + first + 6., cw, second),
                         if executable_exists {
-                            InfoField::Exe.label()
+                            "可执行文件"
                         } else {
                             "缺少可执行文件"
                         },
                         &exe,
-                        Some((CopyInfo(InfoField::Exe), exe_feedback)),
                     );
                     if undo {
                         self.button(
@@ -2283,13 +2313,8 @@ impl Ui<'_, '_> {
                     "folder",
                     Button::Secondary,
                 );
-                self.d.label(
-                    r(x, y + 35., cw, 21.),
-                    &self.a.zip.to_string_lossy(),
-                    Text::NOTE,
-                    MUTED,
-                    0,
-                );
+                let zip = self.a.zip.to_string_lossy().into_owned();
+                self.path_link(PathId::Zip, r(x, y + 35., cw, 21.), &zip);
                 let label_w = self
                     .d
                     .text_width("SHA-256（可选）", Text::NOTE)
@@ -2336,12 +2361,16 @@ impl Ui<'_, '_> {
                 let error = self.a.error.clone();
                 let error_top = b.y + h - 110.;
                 if let Some(file) = &self.a.rules {
-                    let label = if file.exists() {
-                        file.path.display().to_string()
+                    let path = file.path.display().to_string();
+                    let prefix = if file.exists() {
+                        ""
                     } else {
-                        format!("尚无规则文件 · {}", file.path.display())
+                        "尚无规则文件 · "
                     };
-                    self.d.label(r(x, y, cw, 24.), &label, Text::NOTE, MUTED, 0);
+                    let offset = self.d.text_width(prefix, Text::NOTE).ceil();
+                    self.d
+                        .label(r(x, y, offset, 24.), prefix, Text::NOTE, MUTED, 0);
+                    self.path_link(PathId::Rules, r(x + offset, y, cw - offset, 24.), &path);
                     self.field(
                         Rules,
                         r(
@@ -2485,59 +2514,6 @@ impl Ui<'_, '_> {
         }
         self.d.g.restore(state);
     }
-    fn copy_field_height(&self, width: f32, value: &str) -> f32 {
-        31. + self
-            .d
-            .mono_height(width - 20., &self.d.wrap_mono(width - 43., value))
-    }
-    fn copy_block(&mut self, b: R, label: &str, value: &str, copy: Option<(Action, Option<bool>)>) {
-        self.d.box_(b, 10., SOFT, 0);
-        self.d.label(
-            r(b.x + 10., b.y + 3., b.w - 80., 23.),
-            label,
-            Text::NOTE,
-            MUTED,
-            0,
-        );
-        if let Some((_, Some(copied))) = copy {
-            self.d.label(
-                r(b.x + b.w - 187., b.y + 3., 116., 23.),
-                if copied {
-                    "已复制"
-                } else {
-                    "复制失败，请重试"
-                },
-                Text::NOTE,
-                if copied { GREEN } else { RED },
-                2,
-            );
-        }
-        if let Some((action, _)) = copy {
-            self.button(
-                action,
-                r(b.x + b.w - 65., b.y + 3., 59., 23.),
-                "复制",
-                "",
-                Button::Secondary,
-            );
-        }
-        let area = r(b.x + 10., b.y + 27., b.w - 20., b.h - 31.);
-        let wrapped = self.d.wrap_mono(area.w - 23., value);
-        self.scroll_text(area, &wrapped);
-    }
-    fn copy_field(&mut self, b: R, field: InstallField, value: &str, can_copy: bool) {
-        let feedback = self
-            .a
-            .copy_feedback
-            .filter(|&(last, _)| last == field)
-            .map(|(_, copied)| copied);
-        self.copy_block(
-            b,
-            field.label(),
-            value,
-            can_copy.then_some((CopyInstall(field), feedback)),
-        );
-    }
     fn scroll_text(&mut self, area: R, value: &str) {
         const STEP: f32 = 24.;
         if self.d.mono_height(area.w, value) <= area.h {
@@ -2584,7 +2560,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gui_install_long_confirmation_path_can_scroll_with_copy_available() {
+    fn gui_wrapped_digest_selects_as_one_continuous_value() {
+        let assets = Assets::new();
+        let frame = Image::blank(600, 455);
+        let draw = Draw {
+            g: frame.graphics(),
+            assets: &assets,
+        };
+        let mut app = App::new(Err("fixture".into()), Err("fixture".into()), false);
+        let mut ui = Ui {
+            a: &mut app,
+            d: &draw,
+            w: 600.,
+            h: 455.,
+            clip: r(0., 0., 600., 455.),
+        };
+        let id = PathId::Digest;
+        let digest = "0123456789abcdef".repeat(4);
+        let height = ui.value_height(id, 418., &digest);
+        assert!(height > 51.);
+        ui.value_block(id, r(0., 0., 418., height), "SHA-256", &digest);
+        ui.a.links.begin(id, 10., 37.);
+        ui.a.links.update(407., height - 10.);
+        ui.a.links.finish(407., height - 10.);
+        assert_eq!(ui.a.links.selected(id), Some(digest.as_str()));
+        assert!(!ui.a.can_open_path(id));
+    }
+
+    #[test]
+    fn gui_install_long_confirmation_path_scrolls_and_copies_original_text() {
         let mut app = App::new(Err("fixture".into()), Err("fixture".into()), false);
         let assets = Assets::new();
         let frame = Image::blank(600, 455);
@@ -2601,16 +2605,13 @@ mod tests {
         };
         let value = format!("D:\\{}node\\22.15.0", "long-tool-folder\\".repeat(36));
         let field = r(92., 128., 416., 80.);
-        ui.copy_field(field, InstallField::Path, &value, true);
-        assert!(ui.a.overlay_max_scroll > 0);
-        ui.a.overlay_scroll = ui.a.overlay_max_scroll;
+        ui.value_block(PathId::Target, field, "安装路径", &value);
+        let id = PathId::Target;
+        assert!(ui.a.links.scroll(id, 100));
         ui.a.hits.clear();
-        ui.copy_field(field, InstallField::Path, &value, true);
-        assert!(
-            ui.a.hits
-                .iter()
-                .any(|(id, _)| *id == CopyInstall(InstallField::Path))
-        );
-        assert!(ui.a.hits.iter().any(|(id, _)| *id == ScrollUp));
+        ui.value_block(PathId::Target, field, "安装路径", &value);
+        assert!(ui.a.hits.iter().any(|(action, _)| *action == PathLink(id)));
+        ui.a.links.select_all(id);
+        assert_eq!(ui.a.links.selected(id), Some(value.as_str()));
     }
 }

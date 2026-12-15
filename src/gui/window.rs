@@ -1,6 +1,7 @@
 //! The Win32 message loop owns the view model. Synchronous paint requests
 //! only read the last completed frame, including during native modal loops.
 #![allow(unsafe_op_in_unsafe_fn)]
+mod links;
 mod model;
 mod paint;
 mod tool_labels;
@@ -823,11 +824,17 @@ impl Window {
         );
     }
     unsafe fn activate(&mut self, id: Action) {
+        if let Action::PathLink(path) = id
+            && !self.a.can_open_path(path)
+        {
+            return;
+        }
         if (self.a.projects.writing || self.a.projects.planning)
             && !matches!(id, Action::Min | Action::Max | Action::Close)
         {
             return;
         }
+        self.a.links.clear();
         self.read_edit();
         if id == Action::Clear {
             self.end_edit();
@@ -862,42 +869,23 @@ impl Window {
                 PostMessageW(self.h, WM_CLOSE, 0, 0);
                 return;
             }
-            Action::CopyInstall(field) => {
-                if let Some(value) = self.a.install_value(field) {
-                    self.a.copy_feedback = Some((field, copy_text(self.h, &value)));
+            Action::PathLink(id) => {
+                if let Err(reason) = links::reveal(self.a.links.value(id)) {
+                    MessageBoxW(
+                        self.h,
+                        wide(reason).as_ptr(),
+                        wide("Cart").as_ptr(),
+                        MB_OK | MB_ICONINFORMATION,
+                    );
                 }
             }
-            Action::CopyInfo(field) => {
-                if let Some(value) = self.a.info_value(field) {
-                    self.a.info_copy_feedback = Some((field, copy_text(self.h, &value)));
-                }
-            }
-            Action::CopyProjectSource | Action::CopyProjectDiagnostic => {
-                let value = if id == Action::CopyProjectSource {
-                    self.a
-                        .resolution(self.a.tool)
-                        .location
-                        .map(|path| path.into_owned())
+            Action::CopyProjectDiagnostic => {
+                self.a.error = if copy_text(self.h, &self.a.project_diagnostic()) {
+                    "已复制"
                 } else {
-                    Some(self.a.project_diagnostic())
-                };
-                if let Some(value) = value {
-                    let copied = copy_text(self.h, &value);
-                    if id == Action::CopyProjectDiagnostic {
-                        self.a.error = if copied {
-                            "已复制"
-                        } else {
-                            "复制失败，请重试"
-                        }
-                        .into();
-                    } else {
-                        self.a.note(if copied {
-                            "已复制解析来源路径"
-                        } else {
-                            "复制失败，请重试"
-                        });
-                    }
+                    "复制失败，请重试"
                 }
+                .into();
             }
             Action::Zip => {
                 let mut filename = [0u16; 32768];
@@ -956,7 +944,13 @@ impl Window {
             .hits
             .iter()
             .rev()
-            .find(|(_, b)| b.contains(x, y))
+            .find(|(id, b)| {
+                b.contains(x, y)
+                    && match id {
+                        Action::PathLink(id) => self.a.links.contains(*id, x, y),
+                        _ => true,
+                    }
+            })
             .map(|(a, _)| *a)
     }
     fn focused_version(&self) -> Option<usize> {
@@ -980,6 +974,29 @@ impl Window {
     unsafe fn drag_scrollbar(&mut self, y: f32) {
         if let (Some(grab), Some(bar)) = (self.scrollbar_grab, &self.a.version_scrollbar) {
             self.scroll_versions(bar.offset_at(y, grab));
+        }
+    }
+    unsafe fn redraw_link(&mut self, id: model::PathId) {
+        if self.a.modal.is_none()
+            && self.transition.is_none()
+            && self.editor.is_null()
+            && self.s.frame.is_some()
+            && let Some((_, b)) = self
+                .a
+                .hits
+                .iter()
+                .find(|(action, _)| *action == Action::PathLink(id))
+        {
+            let scale = self.s.dpi as f32 / 96.;
+            let b = b.inset(-4.);
+            self.render_region(Some(RECT {
+                left: ((b.x * scale).floor() as i32).max(0),
+                top: ((b.y * scale).floor() as i32).max(0),
+                right: (((b.x + b.w) * scale).ceil() as i32).min(self.s.width),
+                bottom: (((b.y + b.h) * scale).ceil() as i32).min(self.s.height),
+            }));
+        } else {
+            self.render();
         }
     }
     unsafe fn handle(&mut self, msg: &MSG) -> bool {
@@ -1088,6 +1105,22 @@ impl Window {
             }
             WM_MOUSEMOVE if ours => {
                 let (x, y) = self.client_point(msg.lParam);
+                if let Some(id) = self.a.links.dragging() {
+                    if GetCapture() == self.h {
+                        self.a.links.update(x, y);
+                        SetCursor(LoadCursorW(
+                            null_mut(),
+                            if self.a.can_open_path(id) {
+                                IDC_HAND
+                            } else {
+                                IDC_IBEAM
+                            },
+                        ));
+                        self.redraw_link(id);
+                        return true;
+                    }
+                    self.a.links.clear();
+                }
                 if self.scrollbar_grab.is_some() {
                     if GetCapture() == self.h {
                         self.drag_scrollbar(y);
@@ -1107,16 +1140,18 @@ impl Window {
                 }
                 SetCursor(LoadCursorW(
                     null_mut(),
-                    if matches!(
-                        hit,
-                        Some(
-                            Action::Search
-                                | Action::Address
-                                | Action::Version
-                                | Action::Hash
-                                | Action::Rules
+                    if matches!(hit, Some(Action::PathLink(id)) if !self.a.can_open_path(id))
+                        || matches!(
+                            hit,
+                            Some(
+                                Action::Search
+                                    | Action::Address
+                                    | Action::Version
+                                    | Action::Hash
+                                    | Action::Rules
+                            )
                         )
-                    ) {
+                    {
                         IDC_IBEAM
                     } else if hit.is_some() || over_track {
                         IDC_HAND
@@ -1139,6 +1174,23 @@ impl Window {
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if ours => {
                 self.scrollbar_grab = None;
                 let (x, y) = self.client_point(msg.lParam);
+                let hit = self.hit(msg.lParam);
+                if let Some(Action::PathLink(id)) = hit {
+                    self.read_edit();
+                    self.a.active_edit = None;
+                    self.a.keyboard = false;
+                    self.a.focus = hit;
+                    self.a.pressed = None;
+                    self.a.links.begin(id, x, y);
+                    self.render();
+                    self.restore_focus();
+                    SetCapture(self.h);
+                    return true;
+                }
+                if let Some(Action::PathLink(id)) = self.a.focus {
+                    self.a.links.clear();
+                    self.redraw_link(id);
+                }
                 if let Some(bar) = self
                     .a
                     .version_scrollbar
@@ -1167,6 +1219,25 @@ impl Window {
                 self.arm();
             }
             WM_LBUTTONUP if ours => {
+                if let Some(id) = self.a.links.dragging() {
+                    let (x, y) = self.client_point(msg.lParam);
+                    let captured = GetCapture() == self.h;
+                    let open = self.a.links.finish(x, y);
+                    if captured {
+                        ReleaseCapture();
+                    }
+                    self.a.hover = self.hit(msg.lParam);
+                    if captured
+                        && open == Some(id)
+                        && self.a.can_open_path(id)
+                        && self.a.hover == Some(Action::PathLink(id))
+                    {
+                        self.activate(Action::PathLink(id));
+                    } else {
+                        self.render();
+                    }
+                    return true;
+                }
                 if self.scrollbar_grab.is_some() {
                     if GetCapture() == self.h {
                         self.drag_scrollbar(self.client_point(msg.lParam).1);
@@ -1192,7 +1263,29 @@ impl Window {
                 if steps == 0 {
                     return true;
                 }
-                if let Some(bar) = &self.a.version_scrollbar {
+                let mut pt = msg.pt;
+                ScreenToClient(self.h, &mut pt);
+                // Include the gutter and the blank part of the final line so
+                // the user can scroll back without repositioning the pointer.
+                let scale = self.s.dpi as f32 / 96.;
+                let link = self
+                    .a
+                    .hits
+                    .iter()
+                    .rev()
+                    .find_map(|(action, b)| match action {
+                        Action::PathLink(id)
+                            if b.contains(pt.x as f32 / scale, pt.y as f32 / scale) =>
+                        {
+                            Some(*id)
+                        }
+                        _ => None,
+                    });
+                if let Some(id) = link
+                    && self.a.links.scroll(id, -steps as isize)
+                {
+                    self.redraw_link(id);
+                } else if let Some(bar) = &self.a.version_scrollbar {
                     let offset = self.a.scroll.saturating_add_signed(-steps as isize);
                     self.scroll_versions(offset.min(bar.max_offset));
                 } else if self.a.modal.is_some() && self.a.overlay_max_scroll != 0 {
@@ -1210,6 +1303,39 @@ impl Window {
             WM_KEYDOWN => {
                 let key = msg.wParam as u16;
                 self.a.keyboard = true;
+                if !editor
+                    && let Some(Action::PathLink(id)) = self.a.focus
+                    && self.a.hits.iter().any(|(a, _)| *a == Action::PathLink(id))
+                {
+                    if GetKeyState(VK_CONTROL as i32) < 0 {
+                        if key == VK_A {
+                            self.a.links.select_all(id);
+                            self.redraw_link(id);
+                            return true;
+                        }
+                        if key == VK_C {
+                            if let Some(value) = self.a.links.selected(id)
+                                && !copy_text(self.h, value)
+                            {
+                                MessageBoxW(
+                                    self.h,
+                                    wide("复制失败，请重试").as_ptr(),
+                                    wide("Cart").as_ptr(),
+                                    MB_OK | MB_ICONWARNING,
+                                );
+                            }
+                            return true;
+                        }
+                    }
+                    if key == VK_ESCAPE && self.a.links.selected(id).is_some() {
+                        self.a.links.clear();
+                        self.redraw_link(id);
+                        return true;
+                    }
+                    if matches!(key, VK_TAB | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN) {
+                        self.a.links.clear();
+                    }
+                }
                 if key == VK_ESCAPE {
                     if self.a.global_work || self.a.settings_writing {
                         return true;

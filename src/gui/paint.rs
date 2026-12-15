@@ -320,6 +320,21 @@ pub struct Draw<'a> {
     pub assets: &'a Assets,
 }
 impl Draw<'_> {
+    pub fn path_clusters(&self, value: &str) -> Vec<(usize, f32)> {
+        if let Some(renderer) = &self.assets.text
+            && let Result::Ok(clusters) = renderer.borrow_mut().clusters(value, Text::NOTE)
+            && clusters.last().is_some_and(|c| c.0 == value.len())
+        {
+            return clusters;
+        }
+        value
+            .char_indices()
+            .map(|(start, c)| {
+                let end = start + c.len_utf8();
+                (end, self.text_width(&value[start..end], Text::NOTE))
+            })
+            .collect()
+    }
     pub fn box_(&self, b: R, rad: f32, color: u32, border: u32) {
         self.gradient(b, rad, color, color, border)
     }
@@ -468,36 +483,6 @@ impl Draw<'_> {
             bounds.Height.ceil() + 2.
         }
     }
-    pub fn mono_char_width(&self) -> f32 {
-        const SAMPLE: &str = "0000000000000000000000000000000000000000000000000000000000000000";
-        unsafe {
-            let mut bounds = r(0., 0., 0., 0.).raw();
-            GdipMeasureString(
-                self.g.0,
-                wide(SAMPLE).as_ptr(),
-                -1,
-                self.assets.mono_font,
-                &r(0., 0., 4096., 4096.).raw(),
-                self.assets.mono_format,
-                &mut bounds,
-                null_mut(),
-                null_mut(),
-            );
-            bounds.Width / SAMPLE.len() as f32
-        }
-    }
-    /// Break a monospace value at path separators so version numbers stay intact.
-    pub fn wrap_mono(&self, width: f32, s: &str) -> String {
-        let advance = self.mono_char_width();
-        if !(advance > 0.) {
-            return s.to_owned();
-        }
-        let max = ((width / advance).floor() as usize).max(1);
-        s.split('\n')
-            .map(|line| wrap_line(line, max))
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
     pub fn mono_label(&self, b: R, s: &str) {
         unsafe {
             let mut brush = null_mut();
@@ -621,51 +606,4 @@ impl Draw<'_> {
         }
         self.g.restore(s);
     }
-}
-
-/// Greedy wrap that prefers breaks after `\`, `/` and spaces, and only splits a
-/// chunk mid-way when the chunk alone cannot fit on a line.
-fn wrap_line(line: &str, max: usize) -> String {
-    let mut chunks: Vec<String> = Vec::new();
-    let mut chunk = String::new();
-    for c in line.chars() {
-        chunk.push(c);
-        if matches!(c, '\\' | '/' | ' ') {
-            chunks.push(std::mem::take(&mut chunk));
-        }
-    }
-    if !chunk.is_empty() {
-        chunks.push(chunk);
-    }
-    let mut out = String::new();
-    let mut current = String::new();
-    let mut len = 0usize;
-    for chunk in chunks {
-        let mut chars: Vec<char> = chunk.chars().collect();
-        if len > 0 && len + chars.len() > max {
-            out.push_str(&current);
-            out.push('\n');
-            current.clear();
-            len = 0;
-        }
-        while chars.len() > max - len {
-            let take = max - len;
-            if take == 0 {
-                out.push_str(&current);
-                out.push('\n');
-                current.clear();
-                len = 0;
-                continue;
-            }
-            current.extend(chars.drain(..take));
-            out.push_str(&current);
-            out.push('\n');
-            current.clear();
-            len = 0;
-        }
-        current.extend(chars.iter());
-        len += chars.len();
-    }
-    out.push_str(&current);
-    out
 }

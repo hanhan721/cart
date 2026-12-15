@@ -136,6 +136,32 @@ impl Renderer {
         Ok(metrics.widthIncludingTrailingWhitespace)
     }
 
+    // DirectWrite reports UTF-16 lengths. Keep byte offsets into the original
+    // path so that neither surrogate pairs nor visual wraps leak into copies.
+    pub fn clusters(&mut self, text: &str, style: Text) -> Result<Vec<(usize, f32)>> {
+        let layout = self.layout(text, style, 1_000_000., 256.)?;
+        let mut metrics = vec![DWRITE_CLUSTER_METRICS::default(); text.encode_utf16().count()];
+        let mut count = 0;
+        unsafe {
+            layout.GetClusterMetrics(Some(&mut metrics), &mut count)?;
+        }
+        let mut chars = text.char_indices();
+        let mut result = Vec::with_capacity(count as usize);
+        for cluster in metrics.into_iter().take(count as usize) {
+            let mut remaining = cluster.length as usize;
+            let mut end = 0;
+            while remaining > 0 {
+                let Some((offset, ch)) = chars.next() else {
+                    break;
+                };
+                end = offset + ch.len_utf8();
+                remaining = remaining.saturating_sub(ch.len_utf16());
+            }
+            result.push((end, cluster.width));
+        }
+        Ok(result)
+    }
+
     fn rasterize(&mut self, key: &Key, scale: f32) -> Result<Label> {
         let (w, h) = (key.width as u32, key.height as u32);
         let layout = self.layout(&key.text, key.style, w as f32 / scale, h as f32 / scale)?;

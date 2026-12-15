@@ -1,10 +1,10 @@
-use super::{paint::R, tool_labels};
+pub use super::links::PathId;
+use super::{links::Links, paint::R, tool_labels};
 use cart::gui_service::{
     self as service, GlobalSelection, LocalInstallation, LocalInventory, LocalSnapshot,
     OfficialPackage, RefreshReport, ReleaseCatalog,
 };
 use std::{
-    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
     sync::mpsc::{self, Receiver, Sender},
@@ -55,8 +55,7 @@ pub enum Action {
     Cancel,
     Ok,
     Expand,
-    CopyInstall(InstallField),
-    CopyInfo(InfoField),
+    PathLink(PathId),
     UndoGlobal,
     Toggle(usize),
     Rules,
@@ -77,7 +76,6 @@ pub enum Action {
     InstallProjectAll,
     ProjectOfficial,
     ProjectSource,
-    CopyProjectSource,
     ProjectDiagnostic,
     CopyProjectDiagnostic,
     Locate,
@@ -109,38 +107,6 @@ pub enum Modal {
     ProjectInstall,
     ProjectDiagnostic,
 }
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum InstallField {
-    Path,
-    Package,
-    Digest,
-}
-
-impl InstallField {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Path => "安装路径",
-            Self::Package => "文件名",
-            Self::Digest => "SHA-256",
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum InfoField {
-    Home,
-    Exe,
-}
-
-impl InfoField {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Home => "安装目录",
-            Self::Exe => "可执行文件",
-        }
-    }
-}
-
 pub struct VersionScrollbar {
     pub track: R,
     pub thumb: R,
@@ -229,8 +195,7 @@ pub struct App {
     install_feedback: Option<(Vec<service::install::Item>, Instant)>,
     pub error: String,
     pub expanded: bool,
-    pub copy_feedback: Option<(InstallField, bool)>,
-    pub info_copy_feedback: Option<(InfoField, bool)>,
+    pub links: Links,
     pub status: String,
     status_until: Option<Instant>,
     saved_until: Option<Instant>,
@@ -313,8 +278,7 @@ impl App {
             install_feedback: None,
             error: String::new(),
             expanded: false,
-            copy_feedback: None,
-            info_copy_feedback: None,
+            links: Links::default(),
             status: "就绪".into(),
             status_until: None,
             saved_until: None,
@@ -833,8 +797,7 @@ impl App {
         self.overlay_max_scroll = 0;
         self.error.clear();
         self.expanded = false;
-        self.copy_feedback = None;
-        self.info_copy_feedback = None;
+        self.links = Links::default();
         self.focus = Some(if m == Modal::Pick {
             Action::Tool(0)
         } else {
@@ -848,8 +811,7 @@ impl App {
         self.active_edit = None;
         self.focus = self.origin.take();
         self.error.clear();
-        self.copy_feedback = None;
-        self.info_copy_feedback = None;
+        self.links = Links::default();
     }
     pub fn detail(&mut self, i: usize, official: bool) {
         self.detail_from_project = self.page == Page::Project;
@@ -1056,14 +1018,7 @@ impl App {
             ScrollDown => {
                 self.overlay_scroll = (self.overlay_scroll + 1).min(self.overlay_max_scroll)
             }
-            Min
-            | Max
-            | Close
-            | Zip
-            | CopyInstall(_)
-            | CopyInfo(_)
-            | CopyProjectSource
-            | CopyProjectDiagnostic => {}
+            Min | Max | Close | Zip | PathLink(_) | CopyProjectDiagnostic => {}
         }
     }
     fn select_version(&mut self, action: Action) {
@@ -1222,36 +1177,35 @@ impl App {
             _ => "",
         }
     }
-    pub fn install_value(&self, field: InstallField) -> Option<Cow<'_, str>> {
-        if self.modal == Some(Modal::InstallProgress) && field == InstallField::Path {
-            return self
-                .task
-                .as_ref()?
-                .replace_path
-                .as_deref()
-                .map(Cow::Borrowed);
-        }
+    pub fn install_path(&self) -> Option<String> {
         if self.modal != Some(Modal::Install) {
             return None;
         }
         let package = self.selected_package.as_ref()?;
-        match field {
-            InstallField::Path => Some(
-                service::official_install_path(self.root.as_ref().ok()?, package)
-                    .to_string_lossy()
-                    .into_owned()
-                    .into(),
-            ),
-            InstallField::Package => Some(package.filename().into()),
-            InstallField::Digest => package.sha256().map(Cow::Borrowed),
-        }
+        Some(
+            service::official_install_path(self.root.as_ref().ok()?, package)
+                .to_string_lossy()
+                .into_owned(),
+        )
     }
-    pub fn info_value(&self, field: InfoField) -> Option<String> {
-        let install = self.selected_installation.as_ref()?;
-        Some(match field {
-            InfoField::Home => install.home.to_string_lossy().into_owned(),
-            InfoField::Exe => install.exe.to_string_lossy().into_owned(),
-        })
+    // Use the inventory snapshot instead of doing filesystem I/O on every frame.
+    pub fn can_open_path(&self, id: PathId) -> bool {
+        match id {
+            PathId::Package | PathId::Digest => false,
+            PathId::Target => match self.modal {
+                Some(Modal::Install) => self.installation(self.tool, &self.selected).is_some(),
+                Some(Modal::InstallProgress) => {
+                    self.task.as_ref().is_some_and(|t| t.replace_path.is_some())
+                }
+                _ => false,
+            },
+            PathId::Exe => self
+                .selected_installation
+                .as_ref()
+                .is_some_and(|i| i.executable_exists),
+            PathId::Rules => self.rules.as_ref().is_some_and(|file| file.exists()),
+            _ => true,
+        }
     }
     pub fn control_name(&self, id: Action) -> String {
         use Action::*;
@@ -1289,8 +1243,7 @@ impl App {
             }
             Ok => "确认",
             Expand => "安装包及校验值",
-            CopyInstall(field) => return format!("复制{}", field.label()),
-            CopyInfo(field) => return format!("复制{}", field.label()),
+            PathLink(id) => return self.links.value(id).into(),
             UndoGlobal => "撤销全局设置",
             Rules => "编辑 tools.toml",
             Shims => "刷新工具启动器",
@@ -1305,7 +1258,6 @@ impl App {
             InstallProjectAll => "补齐当前目录",
             ProjectOfficial => "查看官方版本",
             ProjectSource => "转到父配置目录",
-            CopyProjectSource => "复制解析来源路径",
             ProjectDiagnostic => "查看项目错误详情",
             CopyProjectDiagnostic => "复制错误详情",
             ProjectUp => "向上滚动工具列表",
@@ -1470,6 +1422,17 @@ mod tests {
             inventory: Ok(BTreeMap::from([("java".into(), inventory)])),
             globals: Ok(globals),
         }
+    }
+
+    #[test]
+    fn gui_install_target_becomes_a_link_only_for_existing_versions() {
+        let mut app = App::new(Err("fixture".into()), Err("fixture".into()), false);
+        app.update_local(local(&["21.0.9"], None));
+        app.open(Modal::Install);
+        app.selected = "25.0.1".into();
+        assert!(!app.can_open_path(PathId::Target));
+        app.selected = "21.0.9".into();
+        assert!(app.can_open_path(PathId::Target));
     }
 
     #[test]
