@@ -1,9 +1,9 @@
 use super::{model::*, paint::*};
 use Action::*;
 
-fn project_status_color(status: VersionStatus) -> u32 {
+fn project_status_color(status: VersionStatus, just_installed: bool) -> u32 {
     match status {
-        VersionStatus::Installed => GREEN,
+        VersionStatus::Installed if just_installed => GREEN,
         VersionStatus::Invalid | VersionStatus::Broken => RED,
         VersionStatus::Missing | VersionStatus::NoOfficial => 0xff81501a,
         _ => MUTED,
@@ -103,18 +103,9 @@ impl Ui<'_, '_> {
             let y = b.y + (b.h - size) / 2.;
             let saved = self.d.g.save();
             self.d.g.translate(x + 8., y + 8.);
-            self.d.g.rotate(match icon {
-                "refresh" => 35. * h,
-                "down"
-                    if matches!(
-                        (id, self.a.modal),
-                        (Draft, Some(Modal::Draft)) | (Projects, Some(Modal::Projects))
-                    ) =>
-                {
-                    180. * (self.a.start.elapsed().as_secs_f32() / 0.225).min(1.)
-                }
-                _ => 0.,
-            });
+            if icon == "refresh" {
+                self.d.g.rotate(35. * h);
+            }
             self.d.icon(
                 icon,
                 r(
@@ -1062,50 +1053,18 @@ impl Ui<'_, '_> {
         self.ring(id, b, 5.);
     }
     fn project(&mut self, b: R) {
-        let tight = b.h < 405.;
-        let header = if tight { 36. } else { 48. };
-        let top = b.y + (header - 36.) / 2.;
+        let tight = b.h < 430.;
+        let gap = if tight { 12. } else { 16. };
+        let header = if tight { 51. } else { 68. };
+        let bar = if tight { 42. } else { 56. };
+        let split = b.y + header;
+        let top = split + bar;
+        let lw = ((b.w - gap) * 0.46).round();
+        let right = r(b.x + lw + gap, top, b.w - lw - gap, b.y + b.h - top);
+        let size = if tight { 26. } else { 32. };
+        let mid = b.y + (header - if tight { 6. } else { 12. }) / 2.;
         self.d
-            .label(r(b.x, b.y, 100., header), "项目", Text::PAGE, INK, 0);
-        self.button(
-            Refresh,
-            r(b.x + b.w - 264., top, 36., 36.),
-            "",
-            "refresh",
-            Button::Soft,
-        );
-        self.button(
-            Projects,
-            r(b.x + b.w - 220., top, 106., 36.),
-            "我的项目",
-            "down",
-            Button::Soft,
-        );
-        self.button(
-            Folder,
-            r(b.x + b.w - 106., top, 106., 36.),
-            "选择目录",
-            "folder",
-            Button::Primary,
-        );
-
-        let hh = if tight { 64. } else { 85. };
-        let hero = r(b.x, b.y + header + 5., b.w, hh);
-        self.d
-            .gradient(hero, 18., 0xfff4e6cd, 0xfff7f0e4, 0xffe7dac4);
-        let ix = b.x + 18.;
-        let iy = hero.y + (hh - 36.) / 2.;
-        self.d.box_(r(ix, iy, 21., 10.), 4., 0xffc9903e, 0);
-        self.d.box_(r(ix, iy + 5., 46., 31.), 5., 0xffbf862f, 0);
-        self.d
-            .box_(r(ix + 4., iy + 8., 38., 18.), 3., 0xfffff9e8, 0);
-        self.d.gradient(
-            r(ix + 1., iy + 14., 46., 23.),
-            5.,
-            0xfff2c46c,
-            0xffe9a545,
-            0,
-        );
+            .icon("folder", r(b.x, mid - size / 2., size, size), 0xffb97821);
         let directory = self.a.projects.directory.as_ref().ok();
         let name = directory.map_or_else(
             || "选择项目目录".into(),
@@ -1113,24 +1072,43 @@ impl Ui<'_, '_> {
                 path.file_name()
                     .unwrap_or(path.as_os_str())
                     .to_string_lossy()
+                    .into_owned()
             },
-        );
-        self.d.label(
-            r(b.x + 72., hero.y + 6., b.w - 244., hh * 0.5),
-            &name,
-            Text::HEADLINE,
-            0xff493d2a,
-            0,
         );
         let path = directory
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default();
-        self.path_link(
-            PathId::Project,
-            r(b.x + 72., hero.y + hh * 0.49, b.w - 244., hh * 0.42),
-            &path,
+        let x = b.x + size + 10.;
+        let width = b.x + b.w - 166. - x;
+        let font = if tight { Text::DIALOG } else { Text::HEADLINE };
+        let title = r(
+            x - 5.,
+            b.y,
+            (self.d.text_width(&name, font).ceil() + 36.).min(width),
+            if tight { 26. } else { 30. },
         );
-        let cb = r(b.x + b.w - 168., hero.y + (hh - 33.) / 2., 153., 33.);
+        self.project_picker(Projects, title, &name, font, INK);
+        self.path_link(PathId::Project, r(x, title.y + title.h, width, 19.), &path);
+        self.button(
+            Refresh,
+            r(b.x + b.w - 150., mid - 17., 34., 34.),
+            "",
+            "refresh",
+            Button::Quiet,
+        );
+        self.button(
+            Folder,
+            r(b.x + b.w - 106., mid - 17., 106., 34.),
+            "选择目录",
+            "folder",
+            Button::Secondary,
+        );
+        self.d.line(b.x, split, b.x + b.w, split, LINE, 1.);
+
+        let y = split + (bar - 24.) / 2.;
+        self.d
+            .label(r(b.x, y, lw - 60., 24.), "项目工具", Text::SECTION, INK, 0);
+        let summary = r(right.x, split, right.w, bar);
         let count = self.a.project_issues();
         if self.a.projects.busy() || self.a.local_loading {
             let label = if self.a.projects.planning {
@@ -1140,30 +1118,76 @@ impl Ui<'_, '_> {
             } else {
                 "正在读取…"
             };
-            self.d.label(cb, label, Text::NOTE, MUTED, 1);
-        } else if count > 0 && self.a.project_can_install() {
+            self.d.label(summary, label, Text::NOTE, MUTED, 2);
+        } else if !self.a.projects.current_available() || self.a.inventory_error.is_some() {
+            self.d
+                .label(summary, "本目录安装状态不可用", Text::NOTE, RED, 2);
+        } else if count > 0 {
+            self.d.label(
+                r(right.x, split, right.w - 136., bar),
+                &format!("本目录有 {count} 项待处理"),
+                Text::NOTE,
+                MUTED,
+                2,
+            );
             self.button(
                 InstallProjectAll,
-                cb,
-                &format!("补齐本目录 ({count})"),
+                r(b.x + b.w - 124., y - 4., 124., 32.),
+                "补齐本目录",
                 "download",
-                Button::Primary,
+                if self.a.project_can_install() {
+                    Button::Primary
+                } else {
+                    Button::Disabled
+                },
             );
-        } else if !self.a.projects.current_available() || self.a.inventory_error.is_some() {
-            self.d.label(cb, "本目录安装状态不可用", Text::NOTE, RED, 1);
         } else {
-            self.d.label(cb, "本目录无需补齐", Text::NOTE, GREEN, 1);
+            self.d
+                .label(summary, "本目录无需补齐", Text::NOTE, MUTED, 2);
         }
-        let y = hero.y + hh + 12.;
-        let lw = b.w * 0.51;
-        let rh = if tight { 38. } else { 49. };
-        let available = (b.y + b.h - y - 38.).max(rh);
+        self.project_tools(r(b.x, top, lw, right.h), y, tight);
+        self.project_version(right, tight, count > 0);
+    }
+
+    fn project_picker(&mut self, id: Action, b: R, label: &str, font: Text, ink: u32) {
+        let title = id == Projects;
+        self.hit(id, b);
+        let open = matches!(
+            (id, self.a.modal),
+            (Draft, Some(Modal::Draft)) | (Projects, Some(Modal::Projects))
+        );
+        let hover = if open { 1. } else { self.hover(id) };
+        let border = if title { 0 } else { mix(LINE, MUTED, hover) };
+        self.d.box_(
+            b,
+            7.,
+            mix(if title { BG } else { PAPER }, SOFT, hover),
+            border,
+        );
+        let pad = if title { 5. } else { 10. };
+        self.d
+            .label(r(b.x + pad, b.y, b.w - pad - 30., b.h), label, font, ink, 0);
+        let saved = self.d.g.save();
+        self.d.g.translate(b.x + b.w - 15., b.y + b.h / 2.);
+        if open {
+            self.d
+                .g
+                .rotate(180. * (self.a.start.elapsed().as_secs_f32() / 0.225).min(1.));
+        }
+        self.d.icon("down", r(-8., -8., 16., 16.), MUTED);
+        self.d.g.restore(saved);
+        self.ring(id, b, 7.);
+    }
+
+    fn project_tools(&mut self, b: R, y: f32, tight: bool) {
+        let lw = b.w;
+        let rh = if tight { 44. } else { 56. };
+        let radius = if tight { 6. } else { 8. };
+        let available = b.h - 8.;
         let rows = ((available / rh).floor() as usize).min(self.a.tools.len());
         self.a.projects.visible_rows = rows;
         let max_offset = self.a.tools.len().saturating_sub(rows);
         self.a.projects.row_offset = self.a.projects.row_offset.min(max_offset);
-        self.d
-            .label(r(b.x, y, lw - 60., 26.), "项目工具", Text::ITEM, INK, 0);
         if max_offset > 0 {
             self.button(
                 ProjectUp,
@@ -1180,22 +1204,30 @@ impl Ui<'_, '_> {
                 Button::Soft,
             );
         }
-        self.d
-            .box_(r(b.x, y + 30., lw, rh * rows as f32 + 8.), 16., PAPER, LINE);
+        self.d.box_(
+            r(b.x, b.y, lw, rh * rows as f32 + 8.),
+            radius + 4.,
+            PAPER,
+            LINE,
+        );
         for (row_index, i) in (self.a.projects.row_offset..).take(rows).enumerate() {
-            let row = r(b.x + 4., y + 4. + 30. + rh * row_index as f32, lw - 8., rh);
+            let row = r(b.x + 4., b.y + 4. + rh * row_index as f32, lw - 8., rh);
             let id = ProjectTool(i);
             self.hit(id, row);
             self.d.box_(
                 row.inset(1.),
-                11.,
+                radius,
                 if self.a.tool == i {
-                    mix(tool_wash(i), PAPER, 0.28)
+                    mix(PEACH, PAPER, 0.2)
                 } else {
                     mix(PAPER, SOFT, self.hover(id))
                 },
                 0,
             );
+            if self.a.tool == i {
+                self.d
+                    .box_(r(row.x + 2., row.y + rh * 0.25, 3., rh * 0.5), 1.5, RED, 0);
+            }
             self.d
                 .art(i, r(row.x + 7., row.y + (rh - 33.) / 2., 33., 33.), 0.);
             let result = self.a.resolution(i);
@@ -1241,191 +1273,116 @@ impl Ui<'_, '_> {
                     result.status.label()
                 },
                 Text::NOTE,
-                project_status_color(result.status),
+                project_status_color(result.status, just_installed),
                 2,
             );
-            self.ring(id, row, 10.);
+            self.ring(id, row, radius);
         }
-        let right = r(b.x + lw + 13., y, b.w - lw - 13., b.y + b.h - y);
-        self.d
-            .label(r(right.x, y, right.w, 26.), "版本设置", Text::ITEM, INK, 0);
-        self.project_version(
-            r(right.x, y + 30., right.w, b.y + b.h - y - 30.),
-            tight,
-        );
     }
 
-    fn project_version(&mut self, b: R, tight: bool) {
+    fn project_version(&mut self, b: R, tight: bool, has_issues: bool) {
         let i = self.a.tool;
-        let head = if tight { 32. } else { 42. };
-        let x = b.x + 10.;
-        let w = b.w - 20.;
-        let y = b.y + head + 4.;
         let result = self.a.resolution(i);
-        let version = result.version.unwrap_or("—").to_owned();
         let status = result.status;
-        let just_installed =
-            status == VersionStatus::Installed && self.a.just_installed(i, &version);
-        let source = result.source;
-        let location = result.location.map(|path| path.into_owned());
+        let just_installed = result
+            .version
+            .is_some_and(|v| status == VersionStatus::Installed && self.a.just_installed(i, v));
+        let source = match result.source {
+            "当前目录" => "当前目录指定",
+            "父目录" => "继承自父目录",
+            "账户全局" => "来自账户全局",
+            _ => "",
+        };
+        let inherited_install = result.source == "父目录" && status == VersionStatus::Missing;
         let own = self.a.own_project_entry();
         let has_override = own.is_some();
-        let ready = self.a.projects.current_available() && !self.a.projects.busy();
-        let project_install = own.is_some_and(|version| {
-            self.a.project_version_status(i, version.as_deref()) == VersionStatus::Missing
+        let project_install = own.is_some_and(|v| {
+            self.a.project_version_status(i, v.as_deref()) == VersionStatus::Missing
         });
-        let override_label = if let Some(own) = own {
-            format!(
-                "当前目录覆盖 · {}",
-                own.as_deref().unwrap_or("版本配置无效")
-            )
-        } else if !self.a.projects.current_available() {
-            "当前目录覆盖不可用".into()
-        } else {
-            "当前目录未设置覆盖".into()
-        };
-        let inherited_install = source == "父目录" && status == VersionStatus::Missing;
-        let unused = status == VersionStatus::None;
-        let controls = if unused {
-            y + if tight { 48. } else { 54. }
-        } else {
-            let override_y = if location.is_some() { y + 41. } else { y + 24. };
-            override_y + 18. + if tight { 1. } else { 9. }
-        };
-        let step = if tight { 34. } else { 38. };
-        let rows = if project_install || inherited_install {
-            3.
-        } else {
-            2.
-        };
-        let card_h = controls - b.y + rows * step + if tight { 2. } else { 4. };
-        self.d.box_(r(b.x, b.y, b.w, card_h), 15., PAPER, LINE);
-        self.d
-            .box_(r(b.x + 1., b.y + 1., b.w - 2., head), 14., tool_wash(i), 0);
-        self.d
-            .art(i, r(b.x + 8., b.y + 2., head - 3., head - 3.), 0.);
+        let ready = self.a.projects.current_available() && !self.a.projects.busy();
+        let location = result.location.map(|p| p.into_owned());
+        let version = result.version.unwrap_or(match status {
+            VersionStatus::None => "本项目未使用",
+            VersionStatus::Unavailable => "无法读取项目版本",
+            _ => "未指定版本",
+        });
+
+        let pad = if tight { 10. } else { 16. };
+        let x = b.x + pad;
+        let w = b.w - pad * 2.;
+        let inset = if tight { 8. } else { pad };
+        let heading = if tight { 22. } else { 28. };
+        let line = if tight { 18. } else { 21. };
+        let button = if tight { 28. } else { 34. };
+        let gap = if tight { 5. } else { 8. };
+        let summary = b.y + inset + heading;
+        let origin = summary + if tight { 25. } else { 34. };
+        let mut end = origin;
+        if !source.is_empty() {
+            end += line;
+        }
+        if location.is_some() {
+            end += line;
+        }
+        let install = r(x, end + if tight { 2. } else { 6. }, 126., button);
+        if project_install || inherited_install {
+            end = install.y + button;
+        }
+        let spacing = if tight { 6. } else { 12. };
+        let divider = end + spacing;
+        let section = divider + spacing;
+        let picker = r(
+            x,
+            section + if tight { 20. } else { 26. },
+            w,
+            if tight { 30. } else { 36. },
+        );
+        let actions = picker.y + picker.h + gap;
+        let height = actions + button + inset - b.y;
+        self.d.box_(
+            r(b.x, b.y, b.w, height),
+            if tight { 10. } else { 12. },
+            PAPER,
+            LINE,
+        );
         self.d.label(
-            r(b.x + head + 10., b.y, b.w - head - 20., head),
-            &self.a.tools[i].name,
-            Text::VERSION,
-            tool_tone(i),
+            r(x, b.y + inset, w, heading),
+            &format!("{} 版本设置", self.a.tools[i].name),
+            Text::SECTION,
+            INK,
             0,
         );
-        if unused {
-            self.d
-                .label(r(x, y, w - 91., 22.), "本项目未使用", Text::NAV, INK, 0);
-            self.d.label(
-                r(x + w - 91., y, 91., 22.),
-                status.label(),
-                Text::NOTE,
-                project_status_color(status),
-                2,
-            );
-            self.d.label(
-                r(x, y + 24., w, 18.),
-                "改用本机版本并保存到当前目录",
-                Text::CAPTION,
-                MUTED,
-                0,
-            );
-        } else {
-            let title = if result.version.is_some() {
-                format!("{version} · {source}")
-            } else if source == "—" {
-                "无法读取项目版本".into()
+        self.d.label(
+            r(x, summary, w - 90., origin - summary),
+            version,
+            if result.version.is_none() {
+                Text::NAV
+            } else if tight {
+                Text::VERSION
             } else {
-                format!("未指定版本 · {source}")
-            };
-            self.d
-                .label(r(x, y, w - 91., 22.), &title, Text::NAV, INK, 0);
-            self.d.label(
-                r(x + w - 91., y, 91., 22.),
-                if just_installed {
-                    "刚安装"
-                } else {
-                    status.label()
-                },
-                Text::NOTE,
-                project_status_color(status),
-                2,
-            );
-            let has_location = location.is_some();
-            if let Some(path) = location {
-                self.path_link(PathId::Source, r(x, y + 22., w, 18.), &path);
-            }
-            let override_y = if has_location { y + 41. } else { y + 24. };
-            self.d.label(
-                r(x, override_y, w, 18.),
-                &override_label,
-                Text::CAPTION,
-                MUTED,
-                0,
-            );
-        }
-        let btn = r(x, controls, 126., 30.);
-        let draft = self.a.draft.clone();
-        if self.a.modal == Some(Modal::Draft) || (ready && !self.a.project_choices().is_empty()) {
-            self.button(Draft, btn, "改用本机版本", "down", Button::Secondary);
-            let selected: &str = if draft.is_empty() {
-                "请选择"
-            } else {
-                &draft
-            };
-            self.d.label(
-                r(x + 134., btn.y, w - 134., btn.h),
-                selected,
-                Text::NOTE,
-                if draft.is_empty() { MUTED } else { INK },
-                0,
-            );
-        } else {
-            self.d.label(
-                r(x, btn.y, w, btn.h),
-                if ready {
-                    "暂无可用的本机版本"
-                } else {
-                    "本机版本选择不可用"
-                },
-                Text::NOTE,
-                MUTED,
-                0,
-            );
-        }
-        let save = r(x, controls + step, 108., 30.);
-        self.button(
-            Save,
-            save,
-            "保存项目版本",
-            "",
-            if self.a.can_save_project() {
-                Button::Primary
-            } else {
-                Button::Disabled
+                Text::HEADLINE
             },
+            INK,
+            0,
         );
-        if self.a.just_saved() {
-            self.d.label(
-                r(x + 114., save.y, 45., save.h),
-                "已保存",
-                Text::NOTE,
-                GREEN,
-                0,
-            );
+        self.d.label(
+            r(x + w - 90., summary, 90., origin - summary),
+            if just_installed {
+                "刚安装"
+            } else {
+                status.label()
+            },
+            Text::NOTE,
+            project_status_color(status, just_installed),
+            2,
+        );
+        if !source.is_empty() {
+            self.d
+                .label(r(x, origin, w, line), source, Text::NOTE, MUTED, 0);
         }
-        if has_override {
-            self.button(
-                Remove,
-                r(x + w - 80., save.y, 80., 30.),
-                "移除覆盖",
-                "",
-                if ready {
-                    Button::Quiet
-                } else {
-                    Button::Disabled
-                },
-            );
+        if let Some(path) = location {
+            self.path_link(PathId::Source, r(x, origin + line, w, line), &path);
         }
-        let install = r(x, controls + 2. * step, 122., 30.);
         if project_install {
             self.button(
                 InstallProject,
@@ -1433,14 +1390,14 @@ impl Ui<'_, '_> {
                 "安装所需版本",
                 "",
                 if self.a.project_can_install() {
-                    Button::Primary
+                    Button::Accent
                 } else {
                     Button::Disabled
                 },
             );
             self.button(
                 ProjectOfficial,
-                r(x + 130., install.y, 81., 30.),
+                r(x + 132., install.y, 84., button),
                 "官方版本",
                 "",
                 Button::Quiet,
@@ -1458,6 +1415,72 @@ impl Ui<'_, '_> {
                 },
             );
         }
+
+        self.d.line(x, divider, x + w, divider, LINE, 1.);
+        self.d.label(
+            r(x, section, w, picker.y - section),
+            "当前目录覆盖",
+            Text::BODY,
+            INK,
+            0,
+        );
+        if self.a.modal == Some(Modal::Draft) || (ready && !self.a.project_choices().is_empty()) {
+            let draft = self.a.draft.clone();
+            let (label, ink) = if draft.is_empty() {
+                ("选择本机版本", MUTED)
+            } else {
+                (draft.as_str(), INK)
+            };
+            self.project_picker(Draft, picker, label, Text::BODY, ink);
+        } else {
+            self.d.box_(picker, 6., SOFT, 0);
+            self.d.label(
+                r(x + 10., picker.y, w - 20., picker.h),
+                if ready {
+                    "暂无可用的本机版本"
+                } else {
+                    "本机版本选择不可用"
+                },
+                Text::NOTE,
+                MUTED,
+                0,
+            );
+        }
+        if has_override {
+            self.button(
+                Remove,
+                r(x, actions, 80., button),
+                "移除覆盖",
+                "",
+                if ready {
+                    Button::Quiet
+                } else {
+                    Button::Disabled
+                },
+            );
+        }
+        if self.a.just_saved() {
+            self.d.label(
+                r(x + 84., actions, w - 184., button),
+                "已保存",
+                Text::NOTE,
+                GREEN,
+                2,
+            );
+        }
+        self.button(
+            Save,
+            r(x + w - 92., actions, 92., button),
+            "保存版本",
+            "",
+            if !self.a.can_save_project() {
+                Button::Disabled
+            } else if has_issues {
+                Button::Accent
+            } else {
+                Button::Primary
+            },
+        );
     }
     fn settings(&mut self, b: R) {
         let tight = b.h < 390.;
@@ -1729,7 +1752,12 @@ impl Ui<'_, '_> {
         };
         let rows = items.len().clamp(1, if folder { 6 } else { 4 });
         let height = head + rows as f32 * rh + foot;
-        let x = (b.x + b.w - width).clamp(8., self.w - width - 8.);
+        let anchor_x = if m == Modal::Projects {
+            b.x
+        } else {
+            b.x + b.w - width
+        };
+        let x = anchor_x.clamp(8., self.w - width - 8.);
         let y = if b.y + b.h + height + 6. < self.h {
             b.y + b.h + 5.
         } else {
