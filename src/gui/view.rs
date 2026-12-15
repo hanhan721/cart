@@ -1246,7 +1246,13 @@ impl Ui<'_, '_> {
             );
             self.ring(id, row, 10.);
         }
-        self.project_version(r(b.x + lw + 13., y, b.w - lw - 13., b.y + b.h - y), tight);
+        let right = r(b.x + lw + 13., y, b.w - lw - 13., b.y + b.h - y);
+        self.d
+            .label(r(right.x, y, right.w, 26.), "版本设置", Text::ITEM, INK, 0);
+        self.project_version(
+            r(right.x, y + 30., right.w, b.y + b.h - y - 30.),
+            tight,
+        );
     }
 
     fn project_version(&mut self, b: R, tight: bool) {
@@ -1279,7 +1285,13 @@ impl Ui<'_, '_> {
             "当前目录未设置覆盖".into()
         };
         let inherited_install = source == "父目录" && status == VersionStatus::Missing;
-        let controls = y + if tight { 60. } else { 68. };
+        let unused = status == VersionStatus::None;
+        let controls = if unused {
+            y + if tight { 48. } else { 54. }
+        } else {
+            let override_y = if location.is_some() { y + 41. } else { y + 24. };
+            override_y + 18. + if tight { 1. } else { 9. }
+        };
         let step = if tight { 34. } else { 38. };
         let rows = if project_install || inherited_install {
             3.
@@ -1299,47 +1311,71 @@ impl Ui<'_, '_> {
             tool_tone(i),
             0,
         );
-        self.d.label(
-            r(x, y, w - 91., 22.),
-            &format!("{version} · {source}"),
-            Text::NAV,
-            INK,
-            0,
-        );
-        self.d.label(
-            r(x + w - 91., y, 91., 22.),
-            if just_installed {
-                "刚安装"
+        if unused {
+            self.d
+                .label(r(x, y, w - 91., 22.), "本项目未使用", Text::NAV, INK, 0);
+            self.d.label(
+                r(x + w - 91., y, 91., 22.),
+                status.label(),
+                Text::NOTE,
+                project_status_color(status),
+                2,
+            );
+            self.d.label(
+                r(x, y + 24., w, 18.),
+                "改用本机版本并保存到当前目录",
+                Text::CAPTION,
+                MUTED,
+                0,
+            );
+        } else {
+            let title = if result.version.is_some() {
+                format!("{version} · {source}")
+            } else if source == "—" {
+                "无法读取项目版本".into()
             } else {
-                status.label()
-            },
-            Text::NOTE,
-            project_status_color(status),
-            2,
-        );
-        if let Some(path) = location {
-            self.path_link(PathId::Source, r(x, y + 22., w, 18.), &path);
+                format!("未指定版本 · {source}")
+            };
+            self.d
+                .label(r(x, y, w - 91., 22.), &title, Text::NAV, INK, 0);
+            self.d.label(
+                r(x + w - 91., y, 91., 22.),
+                if just_installed {
+                    "刚安装"
+                } else {
+                    status.label()
+                },
+                Text::NOTE,
+                project_status_color(status),
+                2,
+            );
+            let has_location = location.is_some();
+            if let Some(path) = location {
+                self.path_link(PathId::Source, r(x, y + 22., w, 18.), &path);
+            }
+            let override_y = if has_location { y + 41. } else { y + 24. };
+            self.d.label(
+                r(x, override_y, w, 18.),
+                &override_label,
+                Text::CAPTION,
+                MUTED,
+                0,
+            );
         }
-        self.d.label(
-            r(x, y + 41., w, 18.),
-            &override_label,
-            Text::CAPTION,
-            MUTED,
-            0,
-        );
         let btn = r(x, controls, 126., 30.);
         let draft = self.a.draft.clone();
         if self.a.modal == Some(Modal::Draft) || (ready && !self.a.project_choices().is_empty()) {
             self.button(Draft, btn, "改用本机版本", "down", Button::Secondary);
+            let selected: &str = if draft.is_empty() {
+                "请选择"
+            } else {
+                &draft
+            };
             self.d.label(
                 r(x + 134., btn.y, w - 134., btn.h),
-                if draft.is_empty() {
-                    "请选择"
-                } else {
-                    &draft
-                },
+                selected,
                 Text::NOTE,
-                INK,
+                if draft.is_empty() { MUTED } else { INK },
                 0,
             );
         } else {
