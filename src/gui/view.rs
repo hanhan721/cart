@@ -59,6 +59,9 @@ impl Ui<'_, '_> {
         if !disabled {
             self.hit(id, b);
         }
+        if !self.d.g.visible(b.inset(-2.)) {
+            return;
+        }
         let h = if disabled { 0. } else { self.hover(id) };
         let p = if disabled { 0. } else { self.press(id) };
         let (bg, ink, border) = match kind {
@@ -445,6 +448,9 @@ impl Ui<'_, '_> {
                 ch,
             );
             self.hit(id, origin);
+            if !self.d.g.visible(origin.inset(-12.)) {
+                continue;
+            }
             let hover = self.hover(id);
             let a = origin.shift(0., -2. * hover).inset(self.press(id) * 1.5);
             let rad = if compact { 13. } else { 19. };

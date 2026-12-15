@@ -116,10 +116,21 @@ impl Image {
         }
     }
     pub fn graphics(&self) -> Graphics {
+        self.graphics_at(1.)
+    }
+    pub fn graphics_at(&self, dpi_scale: f32) -> Graphics {
         unsafe {
             let mut g = null_mut();
             GdipGetImageGraphicsContext(self.0.cast(), &mut g);
-            Graphics::new(g)
+            let graphics = Graphics(g, dpi_scale);
+            GdipSetPageUnit(g, UnitPixel);
+            GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+            GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
+            GdipSetTextRenderingHint(g, TextRenderingHintAntiAliasGridFit);
+            if dpi_scale != 1. {
+                graphics.scale(dpi_scale, dpi_scale);
+            }
+            graphics
         }
     }
 }
@@ -132,16 +143,21 @@ impl Drop for Image {
         }
     }
 }
-pub struct Graphics(pub *mut GpGraphics);
+pub struct Graphics(pub *mut GpGraphics, f32);
 impl Graphics {
-    fn new(g: *mut GpGraphics) -> Self {
+    pub fn clear(&self, color: u32) {
         unsafe {
-            GdipSetPageUnit(g, UnitPixel);
-            GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-            GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
-            GdipSetTextRenderingHint(g, TextRenderingHintAntiAliasGridFit);
+            GdipGraphicsClear(self.0, color);
         }
-        Self(g)
+    }
+    pub fn dpi_scale(&self) -> f32 {
+        self.1
+    }
+    pub fn visible(&self, b: R) -> bool {
+        unsafe {
+            let mut visible = 0;
+            GdipIsVisibleRect(self.0, b.x, b.y, b.w, b.h, &mut visible) != 0 || visible != 0
+        }
     }
     pub fn image(&self, b: &Image, d: R, s: R) {
         self.image_alpha(b, d, s, 1.);
@@ -308,7 +324,7 @@ impl Draw<'_> {
         self.gradient(b, rad, color, color, border)
     }
     pub fn gradient(&self, b: R, rad: f32, a: u32, z: u32, border: u32) {
-        if b.w <= 0. || b.h <= 0. {
+        if b.w <= 0. || b.h <= 0. || !self.g.visible(b.inset(-2.)) {
             return;
         }
         unsafe {
@@ -403,7 +419,7 @@ impl Draw<'_> {
         }
     }
     pub fn label(&self, b: R, s: &str, style: Text, c: u32, align: i32) {
-        if s.is_empty() || b.w <= 0. || b.h <= 0. {
+        if s.is_empty() || b.w <= 0. || b.h <= 0. || !self.g.visible(b) {
             return;
         }
         if let Some(renderer) = &self.assets.text

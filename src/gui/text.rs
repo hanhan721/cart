@@ -28,7 +28,7 @@ impl Drop for Apartment {
     }
 }
 
-#[derive(Hash, PartialEq, Eq)]
+#[derive(Clone, Hash, PartialEq, Eq)]
 struct Key {
     text: String,
     style: Text,
@@ -40,6 +40,7 @@ struct Key {
 }
 
 struct Label {
+    last_use: u64,
     image: Image,
     // GDI+ borrows this memory until the image above is disposed.
     pixels: Vec<u8>,
@@ -52,6 +53,7 @@ pub(super) struct Renderer {
     imaging: IWICImagingFactory,
     formats: HashMap<Text, IDWriteTextFormat>,
     labels: HashMap<Key, Label>,
+    clock: u64,
     bytes: usize,
     _apartment: Apartment,
 }
@@ -78,6 +80,7 @@ impl Renderer {
                 imaging: CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?,
                 formats: HashMap::new(),
                 labels: HashMap::new(),
+                clock: 0,
                 bytes: 0,
                 _apartment: apartment,
             })
@@ -201,6 +204,7 @@ impl Renderer {
                 ));
             }
             Ok(Label {
+                last_use: self.clock,
                 image: Image(raw),
                 pixels,
             })
@@ -216,12 +220,13 @@ impl Renderer {
         color: u32,
         align: i32,
     ) -> bool {
-        // The UI translates and uniformly scales labels. Snap once after both transforms.
+        // Cache at monitor DPI. Dialog zoom changes only the destination rectangle.
+        let scale = g.dpi_scale();
         let mut points = [
             PointF { X: b.x, Y: b.y },
             PointF {
-                X: b.x + 1.,
-                Y: b.y,
+                X: b.x + b.w,
+                Y: b.y + b.h,
             },
         ];
         unsafe {
@@ -236,7 +241,6 @@ impl Renderer {
                 return false;
             }
         }
-        let scale = ((points[1].X - points[0].X) * 1024.).round() / 1024.;
         let (width, height) = ((b.w * scale).round() as i32, (b.h * scale).round() as i32);
         if width <= 0 || height <= 0 || i64::from(width) * i64::from(height) > 2_000_000 {
             return false;
@@ -250,15 +254,22 @@ impl Renderer {
             scale: scale.to_bits(),
             align,
         };
-        let label = if let Some(label) = self.labels.get(&key) {
+        self.clock += 1;
+        let label = if let Some(label) = self.labels.get_mut(&key) {
+            label.last_use = self.clock;
             label
         } else {
             let Ok(label) = self.rasterize(&key, scale) else {
                 return false;
             };
-            if self.bytes + label.pixels.len() > 16 * 1024 * 1024 || self.labels.len() >= 512 {
-                self.labels.clear();
-                self.bytes = 0;
+            // At most 512 entries. Only scan on eviction, never on a cache hit.
+            while self.bytes + label.pixels.len() > 16 * 1024 * 1024 || self.labels.len() >= 512 {
+                let Some((oldest, _)) = self.labels.iter().min_by_key(|(_, value)| value.last_use)
+                else {
+                    return false;
+                };
+                let oldest = oldest.clone();
+                self.bytes -= self.labels.remove(&oldest).unwrap().pixels.len();
             }
             self.bytes += label.pixels.len();
             self.labels.entry(key).or_insert(label)
@@ -271,12 +282,28 @@ impl Renderer {
                 label.image.0.cast(),
                 points[0].X.round() as i32,
                 points[0].Y.round() as i32,
-                width,
-                height,
+                (points[1].X - points[0].X).round() as i32,
+                (points[1].Y - points[0].Y).round() as i32,
             )
         };
         g.restore(state);
         status == 0
+    }
+}
+
+#[test]
+fn gui_zoom_reuses_the_label_at_each_monitor_dpi() {
+    use super::{Assets, INK, r};
+    let assets = Assets::new();
+    let layer = Image::blank(200, 60);
+    let mut renderer = assets.text.as_ref().unwrap().borrow_mut();
+    for (index, dpi) in [1., 1.25, 1.5].into_iter().enumerate() {
+        for zoom in [0.97, 0.985, 1.] {
+            let g = layer.graphics_at(dpi);
+            g.scale(zoom, zoom);
+            assert!(renderer.paint(&g, r(0., 0., 100., 32.), "确认安装", Text::BODY, INK, 1));
+            assert_eq!(renderer.labels.len(), index + 1);
+        }
     }
 }
 
@@ -288,8 +315,7 @@ fn gui_chinese_label_respects_scaled_clip_on_transparent_layer() {
     let assets = Assets::new();
     let layer = Image::blank(120, 48);
     {
-        let g = layer.graphics();
-        g.scale(1.5, 1.5);
+        let g = layer.graphics_at(1.5);
         g.translate(8., 0.);
         g.clip(r(0., 0., 28., 32.));
         let mut renderer = assets.text.as_ref().unwrap().borrow_mut();

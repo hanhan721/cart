@@ -41,6 +41,7 @@ struct Surface {
     frame: Option<Image>,
     dc: HDC,
     bitmap: HBITMAP,
+    bitmap_size: (i32, i32),
     width: i32,
     height: i32,
     dpi: u32,
@@ -55,7 +56,39 @@ impl Surface {
             BitBlt(dc, 0, 0, self.width, self.height, self.dc, 0, 0, SRCCOPY);
         }
     }
-    unsafe fn present(&mut self, frame: Image) {
+    unsafe fn present(&mut self, frame: Image, dirty: Option<&RECT>) {
+        use windows_sys::Win32::Graphics::GdiPlus::*;
+        // WM_PAINT and owner-drawn children read only this completed front buffer.
+        if self.bitmap_size == (self.width, self.height) && !self.bitmap.is_null() {
+            let mut g = null_mut();
+            if GdipCreateFromHDC(self.dc, &mut g) == 0 {
+                let (x, y, w, h) = dirty.map_or((0, 0, self.width, self.height), |b| {
+                    (b.left, b.top, b.right - b.left, b.bottom - b.top)
+                });
+                GdipSetPageUnit(g, UnitPixel);
+                let result = GdipDrawImageRectRectI(
+                    g,
+                    frame.0.cast(),
+                    x,
+                    y,
+                    w,
+                    h,
+                    x,
+                    y,
+                    w,
+                    h,
+                    UnitPixel,
+                    null(),
+                    0,
+                    null_mut(),
+                );
+                GdipDeleteGraphics(g);
+                if result == 0 {
+                    self.frame = Some(frame);
+                    return;
+                }
+            }
+        }
         let mut bitmap = null_mut();
         if windows_sys::Win32::Graphics::GdiPlus::GdipCreateHBITMAPFromBitmap(
             frame.0,
@@ -68,6 +101,7 @@ impl Surface {
                 DeleteObject(self.bitmap);
             }
             self.bitmap = bitmap;
+            self.bitmap_size = (self.width, self.height);
         }
         self.frame = Some(frame);
     }
@@ -247,12 +281,111 @@ struct Transition {
     to: Page,
     time: Instant,
 }
+
+// Inspect the animation state before tick removes finished entries. A fading
+// hover needs its final frame just as much as the newly hovered control.
+fn hover_region(a: &App, dpi: u32, width: i32, height: i32) -> Option<RECT> {
+    if a.modal.is_some()
+        || a.active_edit.is_some()
+        || a.pressed.is_some()
+        || !a.press_anim.is_empty()
+        || a.tab_t < 1.
+        || a.tree_t < 1.
+        || a.status_t < 1.
+        || a.switches != a.settings.map(|on| if on { 1. } else { 0. })
+    {
+        return None;
+    }
+    let scale = dpi as f32 / 96.;
+    let mut area = RECT {
+        left: width,
+        top: height,
+        right: 0,
+        bottom: 0,
+    };
+    for &(id, b) in &a.hits {
+        if a.hover != Some(id) && !a.hover_anim.contains_key(&id) {
+            continue;
+        }
+        // Include the floating card's shadow, stroke and antialiasing fringe.
+        let b = b.inset(-12.);
+        area.left = area.left.min((b.x * scale).floor() as i32).max(0);
+        area.top = area.top.min((b.y * scale).floor() as i32).max(0);
+        area.right = area
+            .right
+            .max(((b.x + b.w) * scale).ceil() as i32)
+            .min(width);
+        area.bottom = area
+            .bottom
+            .max(((b.y + b.h) * scale).ceil() as i32)
+            .min(height);
+    }
+    (area.left < area.right && area.top < area.bottom).then_some(area)
+}
+#[test]
+fn gui_hover_repaint_matches_full_frame_after_leaving_card() {
+    use windows_sys::Win32::Graphics::GdiPlus::GdipBitmapGetPixel;
+    let assets = Assets::new();
+    let mut app = App::new(Err("fixture".into()), Err("fixture".into()), false);
+    let draw = |a: &mut App, frame: &Image, clip: Option<RECT>| {
+        let d = Draw {
+            g: frame.graphics_at(1.25),
+            assets: &assets,
+        };
+        if let Some(b) = clip {
+            d.g.clip(r(
+                b.left as f32 / 1.25,
+                b.top as f32 / 1.25,
+                (b.right - b.left) as f32 / 1.25,
+                (b.bottom - b.top) as f32 / 1.25,
+            ));
+        }
+        a.hits.clear();
+        let mut ui = Ui {
+            a,
+            d: &d,
+            w: 900.,
+            h: 590.4,
+            clip: r(0., 0., 900., 590.4),
+        };
+        ui.shell();
+        ui.page();
+    };
+    let partial = Image::blank(1125, 738);
+    let full = Image::blank(1125, 738);
+    app.hover_anim.insert(Action::Tool(0), 1.);
+    draw(&mut app, &partial, None);
+    app.hover = Some(Action::Pick);
+    let region = hover_region(&app, 120, 1125, 738).unwrap();
+    assert!(region.bottom < 738);
+    app.tick(0.1);
+    draw(&mut app, &partial, Some(region));
+    draw(&mut app, &full, None);
+    let pixel = |image: &Image, x, y| {
+        let mut color = 0;
+        unsafe {
+            assert_eq!(GdipBitmapGetPixel(image.0, x, y, &mut color), 0);
+        }
+        color
+    };
+    for y in 0..738 {
+        for x in 0..1125 {
+            assert_eq!(
+                pixel(&partial, x, y),
+                pixel(&full, x, y),
+                "pixel ({x}, {y})"
+            );
+        }
+    }
+}
+
 struct Window {
     h: HWND,
     s: Box<Surface>,
     a: App,
     transition: Option<Transition>,
     backdrop: Option<Image>,
+    overlay: Option<Image>,
     buttons: Vec<NativeButton>,
     editor: HWND,
     editing: Option<Action>,
@@ -353,6 +486,8 @@ impl Window {
         self.transition = None;
         self.backdrop = None;
         if resized {
+            self.overlay = None;
+            self.s.frame = None;
             let radius = (26 * self.s.dpi / 96) as i32;
             let region = if IsZoomed(self.h) != 0 {
                 null_mut()
@@ -394,6 +529,9 @@ impl Window {
         }
     }
     unsafe fn render(&mut self) {
+        self.render_region(None);
+    }
+    unsafe fn render_region(&mut self, dirty: Option<RECT>) {
         self.s.global_work =
             self.a.global_work || self.a.projects.writing || self.a.settings_writing;
         self.s.task_work = self.a.task.is_some();
@@ -402,12 +540,19 @@ impl Window {
         let (w, h) = (pw as f32 / scale, ph as f32 / scale);
         let full = r(0., 0., w, h);
         let pixels = r(0., 0., pw as f32, ph as f32);
-        let frame = Image::blank(pw, ph);
+        let frame = self.s.frame.take().unwrap_or_else(|| Image::blank(pw, ph));
         let d = Draw {
-            g: frame.graphics(),
+            g: frame.graphics_at(scale),
             assets: &self.assets,
         };
-        d.g.scale(scale, scale);
+        if let Some(b) = &dirty {
+            d.g.clip(r(
+                b.left as f32 / scale,
+                b.top as f32 / scale,
+                (b.right - b.left) as f32 / scale,
+                (b.bottom - b.top) as f32 / scale,
+            ));
+        }
         self.a.hits.clear();
         self.a.edit = None;
         self.a.version_scrollbar = None;
@@ -500,81 +645,74 @@ impl Window {
                 let blur = Image::blank(bw, bh);
                 blur.graphics()
                     .image(&frame, r(0., 0., bw as f32, bh as f32), pixels);
-                self.backdrop = Some(blur);
+                // Upsample the static backdrop once, including its translucent edges.
+                let background = Image::blank(pw, ph);
+                {
+                    let g = background.graphics();
+                    g.clear(BG);
+                    g.image(&blur, pixels, r(0., 0., bw as f32, bh as f32));
+                }
+                self.backdrop = Some(background);
+                self.s.frame = Some(frame);
                 self.transition = None;
                 self.render();
                 return;
             }
             if let Some(blur) = &self.backdrop {
-                d.g.image(
-                    blur,
-                    full,
-                    r(0., 0., (pw / 6).max(1) as f32, (ph / 6).max(1) as f32),
-                );
+                d.g.image(blur, full, pixels);
             }
             let t = if ui.a.motion {
                 1. - (1. - (ui.a.start.elapsed().as_secs_f32() / 0.225).min(1.)).powi(3)
             } else {
                 1.
             };
-            if popup {
-                if t < 1. {
-                    let layer = Image::blank(pw, ph);
-                    let overlay = Draw {
-                        g: layer.graphics(),
-                        assets: &self.assets,
-                    };
-                    overlay.g.scale(scale, scale);
-                    {
-                        let mut pop = Ui {
-                            a: ui.a,
-                            d: &overlay,
-                            w,
-                            h,
-                            clip: full,
-                        };
-                        pop.popover(m, t);
-                    }
-                    drop(overlay);
-                    d.g.image_alpha(&layer, full, pixels, t);
-                } else {
-                    ui.popover(m, t);
-                }
-            } else if t < 1. {
-                let layer = Image::blank(pw, ph);
+            if t < 1. {
+                let layer = self.overlay.get_or_insert_with(|| Image::blank(pw, ph));
                 let overlay = Draw {
-                    g: layer.graphics(),
+                    g: layer.graphics_at(scale),
                     assets: &self.assets,
                 };
-                overlay.g.scale(scale, scale);
+                overlay.g.clear(0);
                 {
-                    let mut modal_ui = Ui {
+                    let mut animated = Ui {
                         a: ui.a,
                         d: &overlay,
                         w,
                         h,
                         clip: full,
                     };
-                    modal_ui.dialog(m, t);
+                    if popup {
+                        animated.popover(m, t);
+                    } else {
+                        animated.dialog(m, t);
+                    }
                 }
                 drop(overlay);
-                d.g.image_alpha(&layer, full, pixels, t);
+                d.g.image_alpha(layer, full, pixels, t);
             } else {
-                ui.dialog(m, t);
+                self.overlay = None;
+                if popup {
+                    ui.popover(m, t);
+                } else {
+                    ui.dialog(m, t);
+                }
             }
             self.s.modal = true;
         } else {
             self.s.modal = false;
+            self.overlay = None;
             self.backdrop = None;
         }
         self.s.title = ui.a.title_h as i32;
         drop(d);
-        self.s.present(frame);
-        self.sync_buttons();
-        self.sync_edit();
+        self.s.present(frame, dirty.as_ref());
+        if dirty.is_none() {
+            self.sync_buttons();
+            self.sync_edit();
+        }
         RedrawWindow(
             self.h,
-            null(),
+            dirty.as_ref().map_or(null(), |b| b),
             null_mut(),
             RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
         );
@@ -896,8 +1034,13 @@ impl Window {
                 let dt = (now - self.last).as_secs_f32();
                 self.last = now;
                 let modal = self.a.modal;
+                let dirty = if self.transition.is_none() && self.s.frame.is_some() {
+                    hover_region(&self.a, self.s.dpi, self.s.width, self.s.height)
+                } else {
+                    None
+                };
                 let active = self.a.tick(dt);
-                self.render();
+                self.render_region(dirty);
                 if modal != self.a.modal {
                     self.wheel_delta = 0;
                     self.restore_focus();
@@ -1013,9 +1156,13 @@ impl Window {
                     self.drag_scrollbar(y);
                     return true;
                 }
+                let hide_ring = self.a.keyboard;
                 self.a.keyboard = false;
                 self.a.pressed = self.hit(msg.lParam);
                 self.a.focus = self.a.pressed;
+                if hide_ring {
+                    self.render();
+                }
                 SetCapture(self.h);
                 self.arm();
             }
@@ -1290,6 +1437,7 @@ pub fn run() {
                 frame: None,
                 dc: CreateCompatibleDC(null_mut()),
                 bitmap: null_mut(),
+                bitmap_size: (0, 0),
                 width: 1,
                 height: 1,
                 dpi,
@@ -1300,6 +1448,7 @@ pub fn run() {
             }),
             transition: None,
             backdrop: None,
+            overlay: None,
             buttons: Vec::new(),
             editor: null_mut(),
             editing: None,
