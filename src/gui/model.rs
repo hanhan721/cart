@@ -4,12 +4,15 @@ use cart::gui_service::{
     self as service, GlobalSelection, LocalInstallation, LocalInventory, LocalSnapshot,
     OfficialPackage, RefreshReport, ReleaseCatalog,
 };
+pub use folders::FolderPlaceholder;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
     sync::mpsc::{self, Receiver, Sender},
     time::{Duration, Instant},
 };
+#[path = "folders.rs"]
+mod folders;
 #[path = "install.rs"]
 mod install;
 #[path = "project.rs"]
@@ -70,6 +73,7 @@ pub enum Action {
     Folder,
     Projects,
     FolderRow(usize),
+    FolderToggle(usize),
     ProjectUp,
     ProjectDown,
     InstallProject,
@@ -138,6 +142,7 @@ enum WorkResult {
     Cached(usize, ReleaseCatalog),
     Refreshed(usize, RefreshReport),
     Project(project::Reply),
+    Folder(project::FolderReply),
     Settings(settings::Reply),
 }
 
@@ -375,6 +380,7 @@ impl App {
             || self.global_work
             || self.task.is_some()
             || self.projects.busy()
+            || self.projects.tree.pending > 0
             || self.catalogs.iter().any(|catalog| catalog.work.is_some())
     }
 
@@ -417,6 +423,7 @@ impl App {
                 }
                 WorkResult::Cached(tool, data) => self.update_catalog(tool, data),
                 WorkResult::Project(reply) => self.receive_project(reply),
+                WorkResult::Folder(reply) => self.receive_folder(reply),
                 WorkResult::Settings(reply) => self.receive_settings(reply),
                 WorkResult::Refreshed(tool, mut report) => {
                     let name = self.tools[tool].name.clone();
@@ -810,6 +817,7 @@ impl App {
     pub fn dismiss(&mut self) {
         self.modal = None;
         self.projects.plan = None;
+        self.projects.tree.cancel();
         self.active_edit = None;
         self.focus = self.origin.take();
         self.error.clear();
@@ -987,12 +995,8 @@ impl App {
             Projects => self.open(Modal::Projects),
             Folder => self.show_folders(),
             Locate => self.locate_project_folder(&self.entered_folder()),
-            FolderRow(i) => {
-                if let Some(path) = self.projects.folders.get(i).cloned() {
-                    self.locate_project_folder(&path);
-                    self.focus = Some(Ok);
-                }
-            }
+            FolderRow(i) => self.select_folder_row(i),
+            FolderToggle(i) => self.toggle_folder_row(i),
             InstallProject => self.prepare_project_install(true),
             InstallProjectAll => self.prepare_project_install(false),
             ProjectOfficial => self.detail(self.tool, true),
@@ -1141,14 +1145,11 @@ impl App {
                 return;
             }
             Folder => {
-                let path = self
-                    .projects
-                    .folder_location
-                    .as_ref()
-                    .filter(|path| path.to_string_lossy() == self.address)
-                    .cloned()
-                    .unwrap_or_else(|| self.entered_folder());
-                self.select_project_directory(&path);
+                if let Some(path) = self.projects.tree.selected.clone() {
+                    self.select_project_directory(&path);
+                } else {
+                    self.dismiss();
+                }
                 return;
             }
             _ => {}
@@ -1326,10 +1327,23 @@ impl App {
             FolderRow(i) => {
                 return self
                     .projects
-                    .folders
+                    .tree
+                    .visible
                     .get(i)
-                    .map(|path| path.to_string_lossy().into_owned())
+                    .filter(|row| row.placeholder.is_none())
+                    .map(|row| row.path.to_string_lossy().into_owned())
                     .unwrap_or_default();
+            }
+            FolderToggle(i) => {
+                return format!(
+                    "展开或收起 {}",
+                    self.projects
+                        .tree
+                        .visible
+                        .get(i)
+                        .map(|row| row.path.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                );
             }
             Choice(i) => {
                 return if self.modal == Some(Modal::Projects) {
@@ -1574,11 +1588,14 @@ mod tests {
         app.update_local(snapshot);
         let settle = |app: &mut App| {
             let deadline = Instant::now() + Duration::from_secs(5);
-            while app.projects.busy() && Instant::now() < deadline {
+            while (app.projects.busy() || app.projects.tree.pending > 0)
+                && Instant::now() < deadline
+            {
                 app.receive_work();
                 std::thread::sleep(Duration::from_millis(5));
             }
             assert!(!app.projects.busy());
+            assert_eq!(app.projects.tree.pending, 0);
         };
         app.apply(Action::Project);
         settle(&mut app);
@@ -1615,13 +1632,24 @@ mod tests {
         assert_eq!(app.projects.notice, feedback);
 
         app.focus = Some(Action::Folder);
+        app.projects.last_folder = Some(parent.clone());
         app.apply(Action::Folder);
-        assert!(app.projects.folders.contains(&parent));
+        settle(&mut app);
+        assert!(app.projects.tree.is_selected(&parent));
+        assert!(
+            app.projects
+                .tree
+                .visible
+                .iter()
+                .any(|row| row.path == child)
+        );
         app.input(Action::Address, child.join("missing").display().to_string());
-        app.apply(Action::Ok);
+        app.apply(Action::Locate);
         assert!(app.projects.recent.is_empty());
         assert!(!app.error.is_empty());
         app.input(Action::Address, parent.display().to_string());
+        app.apply(Action::Locate);
+        settle(&mut app);
         app.apply(Action::Ok);
         settle(&mut app);
         assert_eq!(app.focus, Some(Action::Folder));

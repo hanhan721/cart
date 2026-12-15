@@ -1,9 +1,45 @@
-use super::{Action, App, HOME_TOOLS, Modal, WorkResult};
+use super::{Action, App, HOME_TOOLS, Modal, WorkResult, folders};
 use cart::gui_service::project::{self, InstallPlan, ProjectConfig};
 use std::borrow::Cow;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+pub(super) struct FolderReply {
+    pub generation: u64,
+    pub path: PathBuf,
+    pub result: Result<Vec<PathBuf>, String>,
+}
+
+fn folder_cache_file() -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .map(|profile| PathBuf::from(profile).join(".local").join("share"))
+        })?;
+    Some(base.join("Cart").join("last-folder.txt"))
+}
+
+fn load_cached_folder() -> Option<PathBuf> {
+    let file = folder_cache_file()?;
+    let text = std::fs::read_to_string(file).ok()?;
+    let text = text.trim();
+    (!text.is_empty()).then(|| folders::clean_path(Path::new(text)))
+}
+
+fn save_cached_folder(path: &Path) {
+    if cfg!(test) {
+        return;
+    }
+    let Some(file) = folder_cache_file() else {
+        return;
+    };
+    if let Some(parent) = file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(file, path.to_string_lossy().as_bytes());
+}
 
 pub(super) enum Reply {
     Read(u64, Result<ProjectConfig, String>),
@@ -25,8 +61,8 @@ pub struct Projects {
     pub plan: Option<InstallPlan>,
     pub notice: Option<(String, bool)>,
     pub(super) notice_deadline: Option<Instant>,
-    pub folders: Vec<PathBuf>,
-    pub folder_location: Option<PathBuf>,
+    pub tree: folders::FolderTree,
+    pub last_folder: Option<PathBuf>,
     pub row_offset: usize,
     pub visible_rows: usize,
     revision: u64,
@@ -49,8 +85,8 @@ impl Projects {
             plan: None,
             notice: None,
             notice_deadline: None,
-            folders: Vec::new(),
-            folder_location: None,
+            tree: folders::FolderTree::default(),
+            last_folder: None,
             row_offset: 0,
             visible_rows: 1,
             revision: 0,
@@ -223,6 +259,9 @@ impl App {
     pub(super) fn select_project_directory(&mut self, path: &Path) {
         match project::directory(path) {
             Ok(path) => {
+                let path = folders::clean_path(&path);
+                self.projects.last_folder = Some(path.clone());
+                save_cached_folder(&path);
                 self.dismiss();
                 self.projects.recent.retain(|previous| previous != &path);
                 self.projects.recent.insert(0, path.clone());
@@ -243,18 +282,41 @@ impl App {
     }
 
     pub(super) fn show_folders(&mut self) {
-        self.address.clear();
-        self.projects.folders.clear();
-        self.projects.folder_location = None;
         self.open(Modal::Folder);
-        let initial = self
+        self.address.clear();
+        self.error.clear();
+        let roots = folders::drive_roots();
+        let fallback_root = roots
+            .first()
+            .cloned()
+            .unwrap_or_else(|| PathBuf::from("C:\\"));
+        self.projects.tree.reset(roots);
+        if self.projects.last_folder.is_none() {
+            self.projects.last_folder = load_cached_folder();
+        }
+        let target = self
             .projects
-            .directory
-            .clone()
-            .ok()
-            .or_else(|| std::env::current_dir().ok());
-        if let Some(path) = initial {
-            self.locate_project_folder(&path);
+            .last_folder
+            .as_deref()
+            .and_then(folders::accessible_directory)
+            .or_else(|| {
+                folders::home_directory().and_then(|path| folders::accessible_directory(&path))
+            })
+            .or_else(|| {
+                std::env::current_dir()
+                    .ok()
+                    .and_then(|path| folders::accessible_directory(&path))
+            })
+            .unwrap_or(fallback_root);
+        self.projects.last_folder = Some(target.clone());
+        save_cached_folder(&target);
+        self.projects.tree.selected = Some(target.clone());
+        self.projects.tree.reveal_selected = true;
+        self.address = target.to_string_lossy().into_owned();
+        self.active_edit = Some(Action::Address);
+        let loads = self.projects.tree.expand_chain(&target);
+        for path in loads {
+            self.start_folder_load(path);
         }
     }
 
@@ -263,33 +325,63 @@ impl App {
     }
 
     pub(super) fn locate_project_folder(&mut self, path: &Path) {
-        let result = (|| {
-            let path = project::directory(path)?;
-            let mut children = Vec::new();
-            for entry in std::fs::read_dir(&path).map_err(|error| error.to_string())? {
-                let entry = entry.map_err(|error| error.to_string())?;
-                let kind = entry.file_type().map_err(|error| error.to_string())?;
-                if kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()) {
-                    children.push(entry.path());
-                }
-            }
-            children.sort_unstable();
-            let mut folders: Vec<_> = path.ancestors().map(Path::to_owned).collect();
-            folders.reverse();
-            folders.extend(children);
-            Ok::<_, String>((path, folders))
-        })();
-        match result {
-            Ok((path, folders)) => {
-                self.address = path.to_string_lossy().into_owned();
-                self.overlay_scroll = path.ancestors().count().saturating_sub(1);
-                self.projects.folders = folders;
-                self.projects.folder_location = Some(path);
-                self.tree_t = 0.;
+        match project::directory(path) {
+            Ok(path) => {
+                let path = folders::clean_path(&path);
                 self.error.clear();
+                self.projects.last_folder = Some(path.clone());
+                save_cached_folder(&path);
+                self.projects.tree.selected = Some(path.clone());
+                self.projects.tree.reveal_selected = true;
+                self.address = path.to_string_lossy().into_owned();
+                let loads = self.projects.tree.expand_chain(&path);
+                for load in loads {
+                    self.start_folder_load(load);
+                }
             }
             Err(error) => self.error = error,
         }
+    }
+
+    pub(super) fn select_folder_row(&mut self, index: usize) {
+        let Some(path) = self.projects.tree.selectable_row(index) else {
+            return;
+        };
+        self.projects.last_folder = Some(path.clone());
+        save_cached_folder(&path);
+        self.projects.tree.selected = Some(path.clone());
+        self.projects.tree.reveal_selected = false;
+        self.address = path.to_string_lossy().into_owned();
+        self.error.clear();
+    }
+
+    pub(super) fn toggle_folder_row(&mut self, index: usize) {
+        let Some(path) = self.projects.tree.toggle_target(index) else {
+            return;
+        };
+        if let Some(load) = self.projects.tree.toggle(&path) {
+            self.start_folder_load(load);
+        }
+    }
+
+    fn start_folder_load(&mut self, path: PathBuf) {
+        let generation = self.projects.tree.generation;
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            let result = folders::read_directories(&path);
+            let _ = sender.send(WorkResult::Folder(FolderReply {
+                generation,
+                path,
+                result,
+            }));
+        });
+    }
+
+    pub(super) fn receive_folder(&mut self, reply: FolderReply) {
+        if self.modal != Some(Modal::Folder) || reply.generation != self.projects.tree.generation {
+            return;
+        }
+        self.projects.tree.finish_load(&reply.path, reply.result);
     }
 
     pub fn resolution(&self, i: usize) -> Resolution<'_> {

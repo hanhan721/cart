@@ -1838,7 +1838,8 @@ impl Ui<'_, '_> {
         else {
             return;
         };
-        let items = match m {
+        let folder = m == Modal::Folder;
+        let items: Vec<String> = match m {
             Modal::Draft => self.a.project_choices(),
             Modal::Projects => self
                 .a
@@ -1847,43 +1848,62 @@ impl Ui<'_, '_> {
                 .iter()
                 .map(|p| p.to_string_lossy().into_owned())
                 .collect(),
-            _ => self
-                .a
-                .projects
-                .folders
-                .iter()
-                .map(|p| p.to_string_lossy().into_owned())
-                .collect(),
+            Modal::Folder => Vec::new(),
+            _ => Vec::new(),
         };
-        let folder = m == Modal::Folder;
-        let rh = if m == Modal::Projects { 47. } else { 32. };
-        let head = if folder { 49. } else { 6. };
+        let rh = if folder {
+            28.
+        } else if m == Modal::Projects {
+            47.
+        } else {
+            32.
+        };
+        let head = if folder { 54. } else { 6. };
         let foot = if folder {
-            if self.a.error.is_empty() { 48. } else { 73. }
+            30.
         } else if m == Modal::Projects && !self.a.error.is_empty() {
             31.
         } else {
             6.
         };
         let width = if folder {
-            355.
+            560f32.min(self.w - 16.)
         } else if m == Modal::Draft {
             b.w.max(164.)
         } else {
             256.
         };
-        let rows = items.len().clamp(1, if folder { 6 } else { 4 });
-        let height = head + rows as f32 * rh + foot;
+        let desired_rows = if folder {
+            self.a.projects.tree.visible.len().clamp(1, 14)
+        } else {
+            items.len().clamp(1, 4)
+        };
+        let (rows, height) = if folder {
+            let mut rows = desired_rows;
+            loop {
+                let height = head + rows as f32 * rh + foot;
+                let below = b.y + b.h + 5. + height <= self.h - 8.;
+                let above = b.y - height - 5. >= 8.;
+                if below || above || rows <= 1 {
+                    break (rows, height);
+                }
+                rows -= 1;
+            }
+        } else {
+            (desired_rows, head + desired_rows as f32 * rh + foot)
+        };
         let anchor_x = if m == Modal::Projects {
             b.x
         } else {
             b.x + b.w - width
         };
-        let x = anchor_x.clamp(8., self.w - width - 8.);
-        let y = if b.y + b.h + height + 6. < self.h {
+        let x = anchor_x.clamp(8., (self.w - width - 8.).max(8.));
+        let y = if b.y + b.h + 5. + height <= self.h - 8. {
             b.y + b.h + 5.
+        } else if b.y - height - 5. >= 8. {
+            b.y - height - 5.
         } else {
-            (b.y - height - 5.).max(8.)
+            (self.h - height - 8.).max(8.)
         };
         let panel = r(
             x,
@@ -1901,12 +1921,12 @@ impl Ui<'_, '_> {
         if folder {
             self.field(
                 Address,
-                r(x + 8., panel.y + 8., width - 86., 33.),
-                "输入 Windows 路径",
+                r(x + 10., panel.y + 10., width - 88., 34.),
+                "输入或粘贴目录路径",
             );
             self.button(
                 Locate,
-                r(x + width - 73., panel.y + 8., 64., 33.),
+                r(x + width - 72., panel.y + 10., 62., 34.),
                 "定位",
                 "",
                 Button::Secondary,
@@ -1921,6 +1941,123 @@ impl Ui<'_, '_> {
                 1,
             );
         }
+        if folder {
+            let total = self.a.projects.tree.visible.len();
+            let max_scroll = total.saturating_sub(rows);
+            self.a.overlay_max_scroll = max_scroll;
+            self.a.overlay_scroll = self.a.overlay_scroll.min(max_scroll);
+            if self.a.projects.tree.reveal_selected {
+                if let Some(index) = self.a.projects.tree.selected_index() {
+                    let start = self.a.overlay_scroll;
+                    if index < start || index >= start + rows {
+                        self.a.overlay_scroll = index.saturating_sub(rows / 3).min(max_scroll);
+                    }
+                    self.a.projects.tree.reveal_selected = false;
+                } else if self.a.projects.tree.pending == 0 {
+                    self.a.projects.tree.reveal_selected = false;
+                }
+            }
+            let row_w = width
+                - if self.a.overlay_max_scroll > 0 {
+                    29.
+                } else {
+                    10.
+                };
+            for slot in 0..rows {
+                let index = self.a.overlay_scroll + slot;
+                let Some(entry) = self.a.projects.tree.visible.get(index).cloned() else {
+                    break;
+                };
+                let row = r(x + 5., yy + slot as f32 * rh, row_w, rh - 1.);
+                if let Some(placeholder) = &entry.placeholder {
+                    let tx = row.x + 26. + entry.depth as f32 * 16.;
+                    let (label, ink) = match placeholder {
+                        FolderPlaceholder::Loading => ("正在读取…".to_owned(), MUTED),
+                        FolderPlaceholder::Error(error) => (format!("无法读取：{error}"), RED),
+                    };
+                    self.d.label(
+                        r(tx, row.y, row.x + row.w - tx - 8., row.h),
+                        &label,
+                        Text::NOTE,
+                        ink,
+                        0,
+                    );
+                    continue;
+                }
+                let on = self.a.projects.tree.is_selected(&entry.path);
+                let row_id = FolderRow(index);
+                let toggle_id = FolderToggle(index);
+                self.hit(row_id, row);
+                let indent = 2. + entry.depth as f32 * 16.;
+                let toggle = r(row.x + indent, row.y, 22., row.h);
+                if entry.has_children {
+                    self.hit(toggle_id, toggle);
+                }
+                let hover = self.hover(row_id).max(self.hover(toggle_id));
+                self.d.box_(
+                    row,
+                    7.,
+                    if on {
+                        0xfff4dccf
+                    } else {
+                        mix(PAPER, SOFT, hover)
+                    },
+                    0,
+                );
+                if entry.has_children {
+                    self.d.icon(
+                        if entry.expanded { "down" } else { "next" },
+                        r(toggle.x + 4., row.y + (row.h - 14.) / 2., 14., 14.),
+                        if on {
+                            RED
+                        } else {
+                            mix(MUTED, INK, self.hover(toggle_id))
+                        },
+                    );
+                }
+                let label = if entry.depth == 0 {
+                    entry.path.to_string_lossy().into_owned()
+                } else {
+                    entry
+                        .path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| entry.path.to_string_lossy().into_owned())
+                };
+                let tx = toggle.x + 24.;
+                self.d.label(
+                    r(tx, row.y, row.x + row.w - tx - 8., row.h),
+                    &label,
+                    Text::BODY,
+                    INK,
+                    0,
+                );
+                self.ring(row_id, row, 7.);
+            }
+            if self.a.overlay_max_scroll > 0 {
+                let area = r(x, yy, width, rows as f32 * rh);
+                self.overlay_arrows(area);
+                self.popover_scrollbar(area, rows);
+            }
+            if self.a.error.is_empty() {
+                self.d.label(
+                    r(x + 12., panel.y + height - 26., width - 24., 20.),
+                    "单击选中 · 双击确认 · 点击箭头展开或收起",
+                    Text::CAPTION,
+                    MUTED,
+                    0,
+                );
+            } else {
+                self.d.label(
+                    r(x + 12., panel.y + height - 26., width - 24., 20.),
+                    &self.a.error,
+                    Text::NOTE,
+                    RED,
+                    0,
+                );
+            }
+            return;
+        }
         self.a.overlay_max_scroll = items.len().saturating_sub(rows);
         self.a.overlay_scroll = self.a.overlay_scroll.min(self.a.overlay_max_scroll);
         for (idx, s) in items
@@ -1931,19 +2068,8 @@ impl Ui<'_, '_> {
         {
             let id = if folder { FolderRow(idx) } else { Choice(idx) };
             let row = r(
-                x + 5.
-                    - if folder {
-                        5. * (1. - self.a.tree_t)
-                    } else {
-                        0.
-                    },
-                yy + (idx - self.a.overlay_scroll) as f32
-                    * rh
-                    * if folder {
-                        0.88 + 0.12 * self.a.tree_t
-                    } else {
-                        1.
-                    },
+                x + 5.,
+                yy + (idx - self.a.overlay_scroll) as f32 * rh,
                 width
                     - if self.a.overlay_max_scroll > 0 {
                         29.
@@ -1957,7 +2083,7 @@ impl Ui<'_, '_> {
                 Modal::Projects => {
                     self.a.projects.recent.get(idx) == self.a.projects.directory.as_ref().ok()
                 }
-                _ => self.a.projects.folders.get(idx) == self.a.projects.folder_location.as_ref(),
+                _ => false,
             };
             self.hit(id, row);
             self.d.box_(
@@ -1970,26 +2096,16 @@ impl Ui<'_, '_> {
                 },
                 0,
             );
-            let inset = if folder {
-                std::path::Path::new(s)
-                    .components()
-                    .count()
-                    .saturating_sub(2)
-                    .min(8) as f32
-                    * 12.
-            } else {
-                0.
-            };
             self.d.icon(
                 if m == Modal::Draft {
                     "package"
                 } else {
                     "folder"
                 },
-                r(row.x + 7. + inset, row.y + (rh - 17.) / 2., 17., 17.),
+                r(row.x + 7., row.y + (rh - 17.) / 2., 17., 17.),
                 if on { RED } else { MUTED },
             );
-            let label = if folder || m == Modal::Projects {
+            let label = if m == Modal::Projects {
                 std::path::Path::new(s)
                     .file_name()
                     .and_then(|n| n.to_str())
@@ -1997,12 +2113,12 @@ impl Ui<'_, '_> {
             } else {
                 s
             };
-            let tx = row.x + 32. + inset;
+            let tx = row.x + 32.;
             self.d.label(
                 r(
                     tx,
                     row.y,
-                    row.w - 63. - inset,
+                    row.w - 63.,
                     if m == Modal::Projects { 26. } else { rh },
                 ),
                 label,
@@ -2011,11 +2127,7 @@ impl Ui<'_, '_> {
                 0,
             );
             if m == Modal::Projects {
-                self.path_link(
-                    PathId::Recent(idx),
-                    r(tx, row.y + 23., row.w - 44. - inset, 21.),
-                    s,
-                );
+                self.path_link(PathId::Recent(idx), r(tx, row.y + 23., row.w - 44., 21.), s);
             }
             if on {
                 self.d.icon(
@@ -2038,24 +2150,6 @@ impl Ui<'_, '_> {
                 Text::NOTE,
                 RED,
                 0,
-            );
-        }
-        if folder {
-            if !self.a.error.is_empty() {
-                self.d.label(
-                    r(x + 10., panel.y + height - 66., width - 20., 24.),
-                    &self.a.error,
-                    Text::NOTE,
-                    RED,
-                    0,
-                );
-            }
-            self.button(
-                Ok,
-                r(x + 9., panel.y + height - 40., width - 18., 32.),
-                "选择此目录",
-                "",
-                Button::Primary,
             );
         }
     }

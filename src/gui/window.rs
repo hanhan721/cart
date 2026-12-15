@@ -239,8 +239,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             PostMessageW(h, EDITED, 0, l);
             0
         }
-        WM_COMMAND if w >> 16 == 0 && l != 0 => {
-            PostMessageW(h, CLICKED, 0, l);
+        WM_COMMAND if matches!(w >> 16, 0 | 5) && l != 0 => {
+            PostMessageW(h, CLICKED, w >> 16, l);
             0
         }
         WM_DRAWITEM if l != 0 => {
@@ -396,6 +396,7 @@ struct Window {
     last: Instant,
     armed: bool,
     scrollbar_grab: Option<ScrollbarGrab>,
+    folder_click: Option<(Action, Instant)>,
     wheel_delta: i32,
     assets: Assets,
 }
@@ -831,6 +832,33 @@ impl Window {
             1,
         );
     }
+    unsafe fn activate_item(&mut self, id: Action, double_notify: bool) {
+        if double_notify && !matches!(id, Action::FolderRow(_)) {
+            return;
+        }
+        if matches!(id, Action::FolderRow(_)) && self.a.modal == Some(Modal::Folder) {
+            let repeated = self
+                .folder_click
+                .is_some_and(|(last, at)| last == id && at.elapsed().as_millis() <= 500);
+            let double = double_notify || repeated;
+            self.folder_click = if double {
+                None
+            } else {
+                Some((id, Instant::now()))
+            };
+            if double {
+                self.activate(id);
+                if self.a.modal == Some(Modal::Folder) {
+                    self.activate(Action::Ok);
+                }
+            } else {
+                self.activate(id);
+            }
+            return;
+        }
+        self.folder_click = None;
+        self.activate(id);
+    }
     unsafe fn activate(&mut self, id: Action) {
         if let Action::PathLink(path) = id
             && !self.a.can_open_path(path)
@@ -1077,7 +1105,7 @@ impl Window {
                     .find(|b| b.h == msg.lParam as HWND)
                     .map(|b| b.id)
                 {
-                    self.activate(id);
+                    self.activate_item(id, msg.wParam == 5);
                 }
             }
             REFLOW if ours => self.size(msg.wParam as u32),
@@ -1311,8 +1339,9 @@ impl Window {
                 let hit = self.hit(msg.lParam);
                 let press = self.a.pressed.take();
                 if let Some(id) = hit.filter(|v| Some(*v) == press) {
-                    self.activate(id);
+                    self.activate_item(id, false);
                 } else {
+                    self.folder_click = None;
                     self.arm();
                 }
             }
@@ -1643,6 +1672,7 @@ pub fn run() {
             last: Instant::now(),
             armed: false,
             scrollbar_grab: None,
+            folder_click: None,
             wheel_delta: 0,
             assets,
         };
