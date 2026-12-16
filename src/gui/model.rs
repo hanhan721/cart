@@ -106,6 +106,7 @@ pub enum Modal {
     InstallProgress,
     InstallError,
     Info,
+    SetGlobal { allow_undo: bool },
     UndoGlobal,
     Import,
     Log,
@@ -407,7 +408,12 @@ impl App {
                     };
                     self.local_loading = false;
                     self.global_work = false;
-                    if global_work && self.modal == Some(Modal::UndoGlobal) {
+                    if global_work
+                        && matches!(
+                            self.modal,
+                            Some(Modal::SetGlobal { .. } | Modal::UndoGlobal)
+                        )
+                    {
                         self.dismiss();
                     }
                     self.update_local(snapshot);
@@ -953,12 +959,11 @@ impl App {
             }
             Quick(_) => {}
             RestoreDefault if self.can_restore_default() => {
-                if let Some((_, previous)) = self.previous_default.take() {
+                if let Some((_, previous)) = self.previous_default.clone() {
                     if let Some(version) = previous {
                         self.choose_default(version, false);
                     } else {
-                        self.selected_global_bin = self.global(self.tool).map(|g| g.bin.clone());
-                        self.change_global(true);
+                        self.apply(UndoGlobal);
                     }
                 }
             }
@@ -1195,6 +1200,11 @@ impl App {
         self.selected_installation = Some(install.clone());
         self.selected = version;
         self.selected_package = None;
+        self.open(Modal::SetGlobal { allow_undo });
+    }
+
+    fn confirm_default(&mut self, allow_undo: bool) {
+        self.clear_status();
         self.change_global(false);
         if allow_undo && self.global_work {
             let old = self.global_label(self.tool);
@@ -1308,7 +1318,12 @@ impl App {
                 self.confirm_project_install();
                 return;
             }
+            SetGlobal { allow_undo } => {
+                self.confirm_default(allow_undo);
+                return;
+            }
             UndoGlobal => {
+                self.clear_status();
                 self.change_global(true);
                 return;
             }
@@ -1665,6 +1680,9 @@ mod tests {
         app.apply(Action::Quick(0));
         app.apply(Action::Choice(1));
         assert_eq!(app.selected, "21");
+        assert!(matches!(app.modal, Some(Modal::SetGlobal { .. })));
+        assert!(app.error.is_empty());
+        app.apply(Action::Ok);
         assert_eq!(app.error, "测试目录不可用");
         assert_eq!(app.global_label(0), "21.0.9");
     }
@@ -1678,6 +1696,8 @@ mod tests {
         app.official = true;
         app.apply(Action::RestoreDefault);
         assert_eq!(app.selected, "25");
+        assert!(matches!(app.modal, Some(Modal::SetGlobal { .. })));
+        app.apply(Action::Ok);
         assert_eq!(app.error, "测试目录不可用");
     }
 
@@ -1688,8 +1708,11 @@ mod tests {
         app.official = false;
         let current = app.local[0].iter().position(|v| v == "21").unwrap();
         app.apply(app.global_action(1 - current));
-        assert_eq!(app.error, "测试目录不可用");
-        assert!(app.modal.is_none());
+        assert!(matches!(app.modal, Some(Modal::SetGlobal { .. })));
+        assert_eq!(app.selected, "25");
+        app.apply(Action::Cancel);
+        assert_eq!(app.global_label(0), "21");
+        assert!(app.error.is_empty());
         app.apply(app.global_action(current));
         assert!(app.modal == Some(Modal::UndoGlobal));
     }

@@ -2381,6 +2381,7 @@ impl Ui<'_, '_> {
                         });
                 (format!("{tool} {v} 安装详情"), "本机安装记录", height, true)
             }
+            Modal::SetGlobal { .. } => ("设置全局默认版本".into(), &tool, 280., true),
             Modal::UndoGlobal => ("撤销账户全局版本".into(), &tool, 218., true),
             Modal::Import => (
                 format!("导入 {tool} ZIP"),
@@ -2705,6 +2706,40 @@ impl Ui<'_, '_> {
                 }
                 cancel = "关闭";
             }
+            Modal::SetGlobal { .. } => {
+                let current = self.a.global_label(i);
+                let cell = (cw - 36.) / 2.;
+                for (left, label, version, bg, ink) in [
+                    (x, "当前版本", &current, SOFT, INK),
+                    (x + cell + 36., "设为默认", &v, PRIMARY_SOFT, PRIMARY),
+                ] {
+                    self.d.box_(r(left, y, cell, 72.), 10., bg, 0);
+                    self.d.label(
+                        r(left + 14., y + 7., cell - 28., 22.),
+                        label,
+                        Text::NOTE,
+                        MUTED,
+                        0,
+                    );
+                    self.d.label(
+                        r(left + 14., y + 30., cell - 28., 32.),
+                        version,
+                        Text::VERSION,
+                        ink,
+                        0,
+                    );
+                }
+                self.d
+                    .icon("next", r(x + cell + 10., y + 28., 16., 16.), MUTED);
+                self.d.label(
+                    r(x, y + 82., cw, 26.),
+                    "此设置对当前账户生效，已指定版本的项目不受影响。",
+                    Text::NOTE,
+                    MUTED,
+                    0,
+                );
+                ok = "确认设置";
+            }
             Modal::UndoGlobal | Modal::Remove => {
                 self.d.label(
                     r(x, y, cw, 45.),
@@ -2885,7 +2920,13 @@ impl Ui<'_, '_> {
                 let pending = self.a.global_work
                     || self.a.projects.writing
                     || self.a.local_loading
-                        && matches!(m, Modal::UndoGlobal | Modal::Install | Modal::Import);
+                        && matches!(
+                            m,
+                            Modal::SetGlobal { .. }
+                                | Modal::UndoGlobal
+                                | Modal::Install
+                                | Modal::Import
+                        );
                 let disabled =
                     pending || matches!(m, Modal::Install | Modal::Import) && self.a.root.is_err();
                 self.button(
