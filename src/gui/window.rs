@@ -397,6 +397,7 @@ struct Window {
     buttons: Vec<NativeButton>,
     editor: HWND,
     editing: Option<Action>,
+    editor_bounds: [i32; 4],
     font: HFONT,
     last: Instant,
     armed: bool,
@@ -436,7 +437,7 @@ impl Window {
                     WS_EX_TRANSPARENT,
                     wide("BUTTON").as_ptr(),
                     wide(&name).as_ptr(),
-                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32,
+                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS | BS_OWNERDRAW as u32,
                     0,
                     0,
                     0,
@@ -466,9 +467,27 @@ impl Window {
         for button in old {
             DestroyWindow(button.h);
         }
+        self.raise_editor();
+    }
+    unsafe fn raise_editor(&self) {
+        if !self.editor.is_null() {
+            SetWindowPos(
+                self.editor,
+                HWND_TOP,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            );
+        }
     }
     unsafe fn restore_focus(&self) {
-        if self.editing.is_none() {
+        if self.editing.is_some() {
+            if !self.editor.is_null() {
+                SetFocus(self.editor);
+            }
+        } else {
             let target = self
                 .buttons
                 .iter()
@@ -746,10 +765,6 @@ impl Window {
             null_mut(),
             RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
         );
-        if !folder_scroll && !self.editor.is_null() {
-            InvalidateRect(self.editor, null(), 1);
-            UpdateWindow(self.editor);
-        }
         if elapsed >= 1. {
             self.transition = None;
         }
@@ -767,6 +782,7 @@ impl Window {
             DestroyWindow(self.editor);
             self.editor = null_mut();
             self.editing = None;
+            self.editor_bounds = [0; 4];
         }
     }
     unsafe fn sync_edit(&mut self) {
@@ -777,7 +793,8 @@ impl Window {
         let Some((id, b)) = want else { return };
         let f = self.s.dpi as f32 / 96.;
         let at = |n: f32| (n * f).round() as i32;
-        if self.editor.is_null() {
+        let created = self.editor.is_null();
+        if created {
             let multi = id == Action::Rules;
             let style = if multi {
                 ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN
@@ -787,8 +804,12 @@ impl Window {
             self.editor = CreateWindowExW(
                 0,
                 wide("EDIT").as_ptr(),
-                wide(self.a.value(id)).as_ptr(),
-                WS_CHILD | WS_VISIBLE | style as u32 | if multi { WS_VSCROLL } else { 0 },
+                wide("").as_ptr(),
+                WS_CHILD
+                    | WS_VISIBLE
+                    | WS_CLIPSIBLINGS
+                    | style as u32
+                    | if multi { WS_VSCROLL } else { 0 },
                 0,
                 0,
                 0,
@@ -826,8 +847,6 @@ impl Window {
                     0,
                 );
             }
-            SendMessageW(self.editor, EM_SETSEL as u32, 0, -1);
-            SetFocus(self.editor);
         }
         // Borderless single-line EDIT starts at the top of its client rectangle.
         let mut height = at(b.h);
@@ -843,14 +862,17 @@ impl Window {
                 ReleaseDC(self.editor, dc);
             }
         }
-        MoveWindow(
-            self.editor,
-            at(b.x),
-            at(b.y) + (at(b.h) - height) / 2,
-            at(b.w),
-            height,
-            1,
-        );
+        let bounds = [at(b.x), at(b.y) + (at(b.h) - height) / 2, at(b.w), height];
+        if created || bounds != self.editor_bounds {
+            MoveWindow(self.editor, bounds[0], bounds[1], bounds[2], bounds[3], 1);
+            self.editor_bounds = bounds;
+        }
+        if created {
+            SetWindowTextW(self.editor, wide(self.a.value(id)).as_ptr());
+            SendMessageW(self.editor, EM_SETSEL as u32, 0, -1);
+            SetFocus(self.editor);
+        }
+        self.raise_editor();
     }
     unsafe fn activate_item(&mut self, id: Action, double_notify: bool) {
         if double_notify && !matches!(id, Action::FolderRow(_)) {
@@ -1706,7 +1728,12 @@ pub fn run() {
             WS_EX_APPWINDOW,
             name.as_ptr(),
             wide("Cart").as_ptr(),
-            WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU,
+            WS_POPUP
+                | WS_THICKFRAME
+                | WS_MINIMIZEBOX
+                | WS_MAXIMIZEBOX
+                | WS_SYSMENU
+                | WS_CLIPCHILDREN,
             work.left + (work.right - work.left - width).max(0) / 2,
             work.top + (work.bottom - work.top - height).max(0) / 2,
             width,
@@ -1756,6 +1783,7 @@ pub fn run() {
             buttons: Vec::new(),
             editor: null_mut(),
             editing: None,
+            editor_bounds: [0; 4],
             font: null_mut(),
             last: Instant::now(),
             armed: false,

@@ -300,7 +300,7 @@ impl App {
     pub(super) fn show_folders(&mut self) {
         self.open(Modal::Folder);
         self.address.clear();
-        self.active_edit = Some(Action::Address);
+        self.focus = Some(Action::Address);
         let roots = folders::drive_roots();
         let fallback = roots[0].clone();
         self.projects.tree.reset(roots);
