@@ -205,12 +205,13 @@ impl Ui<'_, '_> {
         self.a.title_h = title;
         self.d.box_(r(0., 0., w, h), 0., BG, 0);
         self.d.line(0., title, w, title, LINE, 1.);
-        let saved = self.d.g.save();
-        self.d.g.translate(29., title / 2.);
-        self.d.g.rotate(-5.);
-        self.d.box_(r(-14., -14., 28., 28.), 8., 0xffc24124, 0);
-        self.d.icon("package", r(-10., -10., 20., 20.), PAPER);
-        self.d.g.restore(saved);
+        if let Some(logo) = &self.d.assets.logo {
+            self.d.g.image(
+                logo,
+                r(15., (title - 28.) / 2., 28., 28.),
+                r(0., 0., 96., 96.),
+            );
+        }
         self.d
             .label(r(51., 0., 100., title), "Cart", Text::HEADLINE, INK, 0);
         for (i, (id, icon)) in [(Min, "min"), (Max, "max"), (Close, "close")]

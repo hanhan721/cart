@@ -11,6 +11,7 @@ ArchitecturesInstallIn64BitMode=x64os
 ChangesEnvironment=yes
 CloseApplications=no
 WizardStyle=modern
+SetupIconFile=..\src\gui\cart.ico
 ShowLanguageDialog=yes
 LanguageDetectionMethod=none
 UsePreviousLanguage=no

@@ -1694,6 +1694,7 @@ pub fn run() {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(proc),
             hInstance: instance,
+            hIcon: LoadIconW(instance, CART_ICON),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             lpszClassName: name.as_ptr(),
             ..zeroed()

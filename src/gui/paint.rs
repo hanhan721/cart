@@ -4,11 +4,16 @@ use std::{
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::Graphics::GdiPlus::*;
+use windows_sys::Win32::{
+    System::LibraryLoader::GetModuleHandleW,
+    UI::WindowsAndMessaging::{IMAGE_ICON, LR_SHARED, LoadImageW},
+};
 
 #[path = "text.rs"]
 mod text;
 
 pub const FONT_FACE: &str = "Microsoft YaHei UI";
+pub const CART_ICON: *const u16 = 1 as *const u16;
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
 pub struct Text {
     pub size: i32,
@@ -253,6 +258,7 @@ pub struct Assets {
     mono_font: *mut GpFont,
     mono_format: *mut GpStringFormat,
     art: Image,
+    pub logo: Option<Image>,
     token: usize,
 }
 impl Assets {
@@ -291,6 +297,18 @@ impl Assets {
             let mut b = null_mut();
             let art = include_bytes!("tool-art.bgra");
             GdipCreateBitmapFromScan0(320, 320, 1280, 0x26200a, art.as_ptr(), &mut b);
+            let icon = LoadImageW(
+                GetModuleHandleW(null()),
+                CART_ICON,
+                IMAGE_ICON,
+                96,
+                96,
+                LR_SHARED,
+            );
+            let mut logo = null_mut();
+            if !icon.is_null() {
+                GdipCreateBitmapFromHICON(icon, &mut logo);
+            }
             Self {
                 text: text::Renderer::new().ok().map(RefCell::new),
                 family,
@@ -298,6 +316,7 @@ impl Assets {
                 mono_font,
                 mono_format,
                 art: Image(b),
+                logo: (!logo.is_null()).then_some(Image(logo)),
                 token,
             }
         }
@@ -307,6 +326,7 @@ impl Drop for Assets {
     fn drop(&mut self) {
         unsafe {
             drop(self.text.take());
+            drop(self.logo.take());
             for (_, f) in self.fonts.get_mut().drain() {
                 GdipDeleteFont(f);
             }
