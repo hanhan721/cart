@@ -857,8 +857,10 @@ impl App {
                         *v == self.draft
                     }
                 });
-                self.overlay_scroll = current.unwrap_or(0).saturating_sub(1);
-                if choices.is_empty() {
+                self.overlay_scroll = current.unwrap_or(0);
+                // If an inherited version is unavailable, Enter must not silently
+                // pin the first installed alternative to this directory.
+                if choices.is_empty() || (m == Modal::Draft && current.is_none()) {
                     Action::Cancel
                 } else {
                     Action::Choice(current.unwrap_or(0))
@@ -1083,13 +1085,15 @@ impl App {
                         self.choose_default(version, true);
                     }
                 } else if self.modal == Some(Modal::Draft) {
-                    if let Some(version) = self.project_choices().get(i)
-                        && self.draft != *version
-                    {
-                        self.saved_until = None;
-                        self.draft.clone_from(version);
-                    }
+                    let Some(version) = self.project_choices().get(i).cloned() else {
+                        return;
+                    };
                     self.dismiss();
+                    if version == self.draft {
+                        return;
+                    }
+                    self.saved_until = None;
+                    self.draft = version;
                     if !self.projects.current_available() {
                         self.project_note("无法读取当前目录配置，未保存版本。", true);
                     } else if self.can_save_project() {
@@ -1101,7 +1105,12 @@ impl App {
                     self.select_project_directory(&path);
                 }
             }
-            Save => self.change_project(false),
+            Save => {
+                if self.modal == Some(Modal::Draft) {
+                    self.dismiss();
+                }
+                self.change_project(false);
+            }
             Remove => self.open(Modal::Remove),
             Projects => self.open(Modal::Projects),
             Folder => self.show_folders(),
@@ -1432,7 +1441,7 @@ impl App {
             SettingsDetails => "查看设置详情",
             Diagnose => "诊断当前项目",
             Draft => "改用本机版本",
-            Save => "保存项目版本",
+            Save => "固定到当前目录",
             Remove => "移除本目录设置",
             Folder => "选择目录",
             Projects => "最近项目",
@@ -1882,7 +1891,12 @@ mod tests {
         assert!(app.own_project_entry().is_none());
 
         app.apply(Action::Draft);
+        assert_eq!(app.draft, "21");
         app.apply(Action::Choice(0));
+        settle(&mut app);
+        assert_eq!(app.resolution(0).source, "账户全局");
+        assert_eq!(fs::read_to_string(&child_file).unwrap(), child_text);
+        app.apply(Action::Draft);
         app.apply(Action::Save);
         settle(&mut app);
         assert_eq!(app.resolution(0).source, "当前目录");

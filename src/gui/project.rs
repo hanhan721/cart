@@ -479,12 +479,16 @@ impl App {
     }
 
     pub(super) fn reset_draft(&mut self) {
-        self.draft = self
-            .own_project_entry()
-            .and_then(Option::as_ref)
-            .filter(|version| self.is_installed(self.tool, version))
-            .cloned()
-            .unwrap_or_default();
+        let resolved = self.resolution(self.tool);
+        self.draft = resolved
+            .version
+            .filter(|version| {
+                resolved.status == VersionStatus::Installed
+                    && self.is_installed(self.tool, version)
+                    && (resolved.source != "账户全局" || self.is_current(self.tool, version))
+            })
+            .unwrap_or_default()
+            .to_owned();
     }
 
     pub fn can_save_project(&self) -> bool {

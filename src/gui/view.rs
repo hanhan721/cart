@@ -1398,7 +1398,7 @@ impl Ui<'_, '_> {
                     ProjectFix(i),
                     end,
                     if source == "上级目录" {
-                        "到上级安装"
+                        "前往上级"
                     } else {
                         "安装"
                     },
@@ -1748,6 +1748,7 @@ impl Ui<'_, '_> {
         };
         let removable = draft && self.a.own_project_entry().is_some();
         let inherited = draft && self.a.resolution(tool).source == "父目录";
+        let pin = draft && !removable && self.a.can_save_project();
         let tree = self.a.projects.tree_view;
         let rh = if folder {
             if tree { 32. } else { 42. }
@@ -1768,7 +1769,10 @@ impl Ui<'_, '_> {
         } else if m == Modal::Projects {
             if self.a.error.is_empty() { 48. } else { 76. }
         } else {
-            8. + 37. * (usize::from(tool < HOME_TOOLS) + usize::from(removable || inherited)) as f32
+            8. + 37.
+                * (usize::from(tool < HOME_TOOLS)
+                    + usize::from(removable || inherited)
+                    + usize::from(pin)) as f32
         };
         let width = if folder {
             560f32.min(self.w - 20.)
@@ -1930,6 +1934,16 @@ impl Ui<'_, '_> {
             );
         }
         let mut action_y = yy + rows as f32 * rh;
+        if pin {
+            self.button(
+                Save,
+                r(x + 7., action_y, width - 14., 35.),
+                "固定到当前目录",
+                "",
+                Button::Quiet,
+            );
+            action_y += 37.;
+        }
         if removable || inherited {
             self.button(
                 if removable { Remove } else { ProjectSource },
@@ -2193,11 +2207,33 @@ impl Ui<'_, '_> {
                 );
             }
             let tx = row.x + if version { 14. } else { 32. };
+            let source = on && m == Modal::Draft;
+            if source {
+                let label = match self.a.resolution(self.a.tool).source {
+                    "账户全局" => "全局默认",
+                    "父目录" => "上级目录",
+                    other => other,
+                };
+                self.d.label(
+                    r(row.x + row.w - 110., row.y, 77., rh),
+                    label,
+                    Text::NOTE,
+                    PRIMARY,
+                    2,
+                );
+            }
             self.d.label(
                 r(
                     tx,
                     row.y,
-                    row.w - if version { 48. } else { 63. },
+                    row.w
+                        - if source {
+                            130.
+                        } else if version {
+                            48.
+                        } else {
+                            63.
+                        },
                     if m == Modal::Projects { 26. } else { rh },
                 ),
                 label,
