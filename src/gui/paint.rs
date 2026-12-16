@@ -12,18 +12,22 @@ pub const FONT_FACE: &str = "Microsoft YaHei UI";
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
 pub struct Text {
     pub size: i32,
-    bold: bool,
+    weight: u16,
 }
 impl Text {
     const fn regular(size: i32) -> Self {
-        Self { size, bold: false }
+        Self { size, weight: 400 }
+    }
+    const fn medium(size: i32) -> Self {
+        Self { size, weight: 600 }
     }
     const fn strong(size: i32) -> Self {
-        Self { size, bold: true }
+        Self { size, weight: 700 }
     }
     pub const CAPTION: Self = Self::regular(12);
     pub const NOTE: Self = Self::regular(13);
     pub const BODY: Self = Self::regular(14);
+    pub const BODY_MEDIUM: Self = Self::medium(14);
     pub const NAV: Self = Self::regular(15);
     pub const ITEM: Self = Self::regular(16);
     pub const SECTION: Self = Self::strong(16);
@@ -413,7 +417,8 @@ impl Draw<'_> {
         {
             return width;
         }
-        let Text { size, bold } = style;
+        let Text { size, weight } = style;
+        let bold = weight >= 600;
         unsafe {
             let mut fmt = null_mut();
             GdipCreateStringFormat(StringFormatFlagsNoWrap, 0, &mut fmt);
@@ -443,7 +448,8 @@ impl Draw<'_> {
             return;
         }
         // Retain GDI+ if the native text renderer is unavailable.
-        let Text { size, bold } = style;
+        let Text { size, weight } = style;
+        let bold = weight >= 600;
         unsafe {
             let font = self.font(size, bold);
             let mut fmt = null_mut();

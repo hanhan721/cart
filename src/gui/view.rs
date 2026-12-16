@@ -1015,12 +1015,13 @@ impl Ui<'_, '_> {
             Button::Soft,
         );
     }
-    fn popover_scrollbar(&mut self, b: R, rows: usize) {
+    fn popover_scrollbar(&mut self, b: R, rows: usize, arrows: bool) {
         let max_offset = self.a.overlay_max_scroll;
         if max_offset == 0 {
             return;
         }
-        let track = r(b.x + b.w - 20., b.y + 28., 17., (b.h - 56.).max(16.));
+        let pad = if arrows { 28. } else { 4. };
+        let track = r(b.x + b.w - 20., b.y + pad, 17., (b.h - 2. * pad).max(16.));
         let view = rows as f32 / (rows + max_offset) as f32;
         let height = (track.h * view).clamp(16., track.h);
         let top = (track.h - height) * self.a.overlay_scroll as f32 / max_offset as f32;
@@ -1553,7 +1554,17 @@ impl Ui<'_, '_> {
             } else {
                 (draft.as_str(), INK)
             };
-            self.project_picker(Draft, picker, label, Text::BODY, ink);
+            self.project_picker(
+                Draft,
+                picker,
+                label,
+                if draft.is_empty() {
+                    Text::BODY
+                } else {
+                    Text::BODY_MEDIUM
+                },
+                ink,
+            );
         } else {
             self.d.box_(picker, 6., SOFT, 0);
             self.d.label(
@@ -2038,7 +2049,7 @@ impl Ui<'_, '_> {
             if self.a.overlay_max_scroll > 0 {
                 let area = r(x, yy, width, rows as f32 * rh);
                 self.overlay_arrows(area);
-                self.popover_scrollbar(area, rows);
+                self.popover_scrollbar(area, rows, true);
             }
             if self.a.error.is_empty() {
                 self.d.label(
@@ -2101,15 +2112,6 @@ impl Ui<'_, '_> {
                 },
                 0,
             );
-            self.d.icon(
-                if m == Modal::Draft {
-                    "package"
-                } else {
-                    "folder"
-                },
-                r(row.x + 7., row.y + (rh - 17.) / 2., 17., 17.),
-                if on { RED } else { MUTED },
-            );
             let label = if m == Modal::Projects {
                 std::path::Path::new(s)
                     .file_name()
@@ -2118,16 +2120,24 @@ impl Ui<'_, '_> {
             } else {
                 s
             };
-            let tx = row.x + 32.;
+            let draft = m == Modal::Draft;
+            if !draft {
+                self.d.icon(
+                    "folder",
+                    r(row.x + 7., row.y + (rh - 17.) / 2., 17., 17.),
+                    if on { RED } else { MUTED },
+                );
+            }
+            let tx = row.x + if draft { 14. } else { 32. };
             self.d.label(
                 r(
                     tx,
                     row.y,
-                    row.w - 63.,
+                    row.w - if draft { 48. } else { 63. },
                     if m == Modal::Projects { 26. } else { rh },
                 ),
                 label,
-                Text::BODY,
+                if draft { Text::BODY_MEDIUM } else { Text::BODY },
                 INK,
                 0,
             );
@@ -2145,8 +2155,10 @@ impl Ui<'_, '_> {
         }
         if self.a.overlay_max_scroll > 0 {
             let area = r(x, yy, width, rows as f32 * rh);
-            self.overlay_arrows(area);
-            self.popover_scrollbar(area, rows);
+            if m != Modal::Draft {
+                self.overlay_arrows(area);
+            }
+            self.popover_scrollbar(area, rows, m != Modal::Draft);
         }
         if m == Modal::Projects && !self.a.error.is_empty() {
             self.d.label(

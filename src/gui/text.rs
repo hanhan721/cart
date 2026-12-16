@@ -99,8 +99,10 @@ impl Renderer {
                 let format = self.write.CreateTextFormat(
                     PCWSTR(wide(FONT_FACE).as_ptr()),
                     None,
-                    if style.bold {
+                    if style.weight >= 700 {
                         DWRITE_FONT_WEIGHT_BOLD
+                    } else if style.weight >= 600 {
+                        DWRITE_FONT_WEIGHT_SEMI_BOLD
                     } else {
                         DWRITE_FONT_WEIGHT_NORMAL
                     },
