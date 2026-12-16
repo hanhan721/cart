@@ -45,7 +45,6 @@ pub enum Action {
     Pick,
     Tool(usize),
     Quick(usize),
-    More(usize),
     RestoreDefault,
     Back,
     Import,
@@ -102,13 +101,11 @@ pub enum Action {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Modal {
     Quick,
-    More,
     Pick,
     Install,
     InstallProgress,
     InstallError,
     Info,
-    Global,
     UndoGlobal,
     Import,
     Log,
@@ -218,6 +215,7 @@ pub struct App {
     pub hits: Vec<(Action, R)>,
     pub focus: Option<Action>,
     pub origin: Option<Action>,
+    origin_keyboard: bool,
     pub hover: Option<Action>,
     pub pressed: Option<Action>,
     pub keyboard: bool,
@@ -307,6 +305,7 @@ impl App {
                 Action::Tool(0)
             }),
             origin: None,
+            origin_keyboard: false,
             hover: None,
             pressed: None,
             keyboard: false,
@@ -408,7 +407,7 @@ impl App {
                     };
                     self.local_loading = false;
                     self.global_work = false;
-                    if global_work {
+                    if global_work && self.modal == Some(Modal::UndoGlobal) {
                         self.dismiss();
                     }
                     self.update_local(snapshot);
@@ -452,6 +451,7 @@ impl App {
                         if previous.cached_sections > 0 {
                             report.catalog.cached_sections = previous.cached_sections;
                             report.catalog.oldest_age_minutes = previous.oldest_age_minutes;
+                            report.catalog.oldest_fetched_at = previous.oldest_fetched_at;
                             report.catalog.packages = previous.packages;
                         }
                     }
@@ -837,6 +837,7 @@ impl App {
         }
         if self.modal.is_none() {
             self.origin = self.focus;
+            self.origin_keyboard = self.keyboard;
         }
         self.modal = Some(m);
         self.active_edit = None;
@@ -868,6 +869,10 @@ impl App {
         self.start = Instant::now();
     }
     pub fn dismiss(&mut self) {
+        if self.modal == Some(Modal::Info) {
+            // Escape alone should not turn a mouse-opened row into a keyboard selection.
+            self.keyboard &= self.origin_keyboard;
+        }
         self.modal = None;
         self.projects.plan = None;
         self.projects.close_folders();
@@ -900,7 +905,7 @@ impl App {
     }
     pub fn apply(&mut self, a: Action) {
         use Action::*;
-        if (self.global_work || self.settings_writing) && self.modal.is_some() {
+        if self.global_work || (self.settings_writing && self.modal.is_some()) {
             return;
         }
         if self.projects.writing || self.projects.planning {
@@ -938,26 +943,20 @@ impl App {
                 self.detail_from_project = false;
                 self.scroll = 0;
             }
-            Quick(i) | More(i) if i < self.tools.len() && self.page == Page::Home => {
+            Quick(i) if i < self.tools.len() && self.page == Page::Home => {
                 self.clear_status();
                 self.tool = i;
                 self.official = false;
-                self.open(if a == Quick(i) {
-                    Modal::Quick
-                } else {
-                    Modal::More
-                });
+                self.open(Modal::Quick);
             }
-            Quick(_) | More(_) => {}
+            Quick(_) => {}
             RestoreDefault if self.can_restore_default() => {
                 if let Some((_, previous)) = self.previous_default.take() {
                     if let Some(version) = previous {
-                        self.choose_default(&version);
+                        self.choose_default(version, false);
                     } else {
-                        self.apply(UndoGlobal);
-                        if self.modal == Some(Modal::UndoGlobal) {
-                            self.change_global(true);
-                        }
+                        self.selected_global_bin = self.global(self.tool).map(|g| g.bin.clone());
+                        self.change_global(true);
                     }
                 }
             }
@@ -1081,18 +1080,7 @@ impl App {
                     if let Some(version) = version
                         && !self.is_current(self.tool, &version)
                     {
-                        let old = self.global_label(self.tool);
-                        let previous =
-                            if self.global(self.tool).is_none() && self.globals_error.is_none() {
-                                Some(None)
-                            } else {
-                                self.is_current(self.tool, &old).then_some(Some(old))
-                            };
-                        self.choose_default(&version);
-                        if self.global_work {
-                            self.previous_default =
-                                previous.map(|v| (self.tools[self.tool].id.clone(), v));
-                        }
+                        self.choose_default(version, true);
                     }
                 } else if self.modal == Some(Modal::Draft) {
                     if let Some(version) = self.project_choices().get(i)
@@ -1185,12 +1173,28 @@ impl App {
             Min | Max | Close | Zip | PathLink(_) | CopyProjectDiagnostic => {}
         }
     }
-    fn choose_default(&mut self, version: &str) {
-        if let Some(index) = self.local[self.tool].iter().position(|v| v == version) {
-            self.select_version(self.global_action(index));
-            if self.modal == Some(Modal::Global) {
-                self.change_global(false);
-            }
+    fn choose_default(&mut self, version: String, allow_undo: bool) {
+        if self.local_loading || self.global_work || self.is_current(self.tool, &version) {
+            return;
+        }
+        let Some(install) = self
+            .installation(self.tool, &version)
+            .filter(|v| v.executable_exists)
+        else {
+            return;
+        };
+        self.selected_installation = Some(install.clone());
+        self.selected = version;
+        self.selected_package = None;
+        self.change_global(false);
+        if allow_undo && self.global_work {
+            let old = self.global_label(self.tool);
+            let previous = if self.global(self.tool).is_none() && self.globals_error.is_none() {
+                Some(None)
+            } else {
+                self.is_current(self.tool, &old).then_some(Some(old))
+            };
+            self.previous_default = previous.map(|v| (self.tools[self.tool].id.clone(), v));
         }
     }
     fn select_version(&mut self, action: Action) {
@@ -1214,21 +1218,18 @@ impl App {
                 let Some(version) = self.local[self.tool].get(i) else {
                     return;
                 };
-                let Some(install) = self.installation(self.tool, version).cloned() else {
-                    return;
-                };
-                let make_global = matches!(action, Action::Global(..));
-                if make_global && (self.local_loading || !install.executable_exists) {
-                    return;
+                if matches!(action, Action::Global(..)) {
+                    if self.is_current(self.tool, version) {
+                        self.apply(Action::UndoGlobal);
+                    } else {
+                        self.choose_default(version.clone(), true);
+                    }
+                } else if let Some(install) = self.installation(self.tool, version).cloned() {
+                    self.selected.clone_from(version);
+                    self.selected_installation = Some(install);
+                    self.selected_package = None;
+                    self.open(Modal::Info);
                 }
-                self.selected.clone_from(version);
-                self.selected_installation = Some(install);
-                self.selected_package = None;
-                self.open(if make_global {
-                    Modal::Global
-                } else {
-                    Modal::Info
-                });
             }
             _ => {}
         }
@@ -1298,8 +1299,8 @@ impl App {
                 self.confirm_project_install();
                 return;
             }
-            Global | UndoGlobal => {
-                self.change_global(m == UndoGlobal);
+            UndoGlobal => {
+                self.change_global(true);
                 return;
             }
             Rules => {
@@ -1406,7 +1407,6 @@ impl App {
             Clear => "清除筛选",
             Log => "操作记录",
             Quick(_) => "切换默认版本",
-            More(_) => "更多操作",
             RestoreDefault => "撤销版本切换",
             ProjectFix(_) => "处理缺少的版本",
             Ancestor(_) => "定位到上级目录",
@@ -1499,6 +1499,7 @@ impl App {
                     match id {
                         Install(..) => "安装",
                         Info(..) => "安装详情",
+                        _ if self.is_current(self.tool, version) => "撤销全局",
                         _ => "设为默认",
                     },
                 );
@@ -1660,6 +1661,31 @@ mod tests {
     }
 
     #[test]
+    fn gui_version_restore_uses_local_installation_from_official_tab() {
+        let mut app = App::new(Err("测试目录不可用".into()), Err("fixture".into()), false);
+        app.update_local(local(&["25", "21"], Some("21")));
+        app.note("已切换");
+        app.previous_default = Some((app.tools[0].id.clone(), Some("25".into())));
+        app.official = true;
+        app.apply(Action::RestoreDefault);
+        assert_eq!(app.selected, "25");
+        assert_eq!(app.error, "测试目录不可用");
+    }
+
+    #[test]
+    fn gui_version_row_revokes_only_the_current_default() {
+        let mut app = App::new(Err("测试目录不可用".into()), Err("fixture".into()), false);
+        app.update_local(local(&["25", "21"], Some("21")));
+        app.official = false;
+        let current = app.local[0].iter().position(|v| v == "21").unwrap();
+        app.apply(app.global_action(1 - current));
+        assert_eq!(app.error, "测试目录不可用");
+        assert!(app.modal.is_none());
+        app.apply(app.global_action(current));
+        assert!(app.modal == Some(Modal::UndoGlobal));
+    }
+
+    #[test]
     fn gui_install_target_becomes_a_link_only_for_existing_versions() {
         let mut app = App::new(Err("fixture".into()), Err("fixture".into()), false);
         app.update_local(local(&["21.0.9"], None));
@@ -1689,6 +1715,24 @@ mod tests {
         app.receive_folders();
         assert!(app.modal.is_none());
         assert_eq!(app.projects.tree.len, 0);
+    }
+
+    #[test]
+    fn gui_version_details_escape_restores_the_opening_input_mode() {
+        let mut app = App::new(Err("fixture".into()), Err("fixture".into()), false);
+        app.update_local(local(&["21"], None));
+        app.official = false;
+        let row = app.row_action(0);
+        for keyboard in [false, true] {
+            app.keyboard = keyboard;
+            app.focus = Some(row);
+            app.apply(row);
+            assert!(app.modal == Some(Modal::Info));
+            app.keyboard = true;
+            app.apply(Action::Cancel);
+            assert_eq!(app.focus, Some(row));
+            assert_eq!(app.keyboard, keyboard);
+        }
     }
 
     #[test]

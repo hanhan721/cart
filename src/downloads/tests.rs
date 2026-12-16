@@ -122,12 +122,15 @@ fn gui_cache_reads_shared_java_go_and_node_catalogs() {
         ..older.clone()
     };
     cache::write(&dir, "java-21", &Catalog::new(vec![older, newest.clone()])).unwrap();
-    cache::write(&dir, "java-8", &Catalog::new(vec![java8])).unwrap();
+    let mut older_section = Catalog::new(vec![java8]);
+    older_section.fetched -= 30;
+    cache::write(&dir, "java-8", &older_section).unwrap();
     cache::write(&dir, "java-17", &Catalog::new(Vec::new())).unwrap();
     fs::write(dir.join("java-11.bin"), b"broken catalog").unwrap();
     let java = cached_official_releases(root, "java");
     assert_eq!(java.cached_sections, 3);
     assert_eq!(java.oldest_age_minutes, Some(0));
+    assert_eq!(java.oldest_fetched_at, Some(older_section.fetched));
     assert_eq!(java.read_errors.len(), 1);
     assert!(java.read_errors[0].contains("java-11.bin"));
     let [first, last] = java.packages.as_slice() else {

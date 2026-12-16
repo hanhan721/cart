@@ -1,6 +1,38 @@
 use super::{model::*, paint::*};
 use Action::*;
 
+fn local_cache_time(seconds: u64) -> Option<String> {
+    use windows_sys::Win32::{
+        Foundation::{FILETIME, SYSTEMTIME},
+        System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
+    };
+    // FILETIME counts 100 ns intervals since 1601-01-01 UTC.
+    let ticks = seconds
+        .checked_add(11_644_473_600)?
+        .checked_mul(10_000_000)?;
+    let file = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut utc: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    let mut local = utc;
+    unsafe {
+        if FileTimeToSystemTime(&file, &mut utc) == 0
+            || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) == 0
+        {
+            return None;
+        }
+    }
+    Some(format!(
+        "{:02}/{:02}/{:02} {:02}:{:02}",
+        local.wYear % 100,
+        local.wMonth,
+        local.wDay,
+        local.wHour,
+        local.wMinute
+    ))
+}
+
 fn project_status_color(status: VersionStatus) -> u32 {
     match status {
         VersionStatus::Installed => SUCCESS,
@@ -544,8 +576,6 @@ impl Ui<'_, '_> {
                 INK,
                 0,
             );
-            let more = r(a.x + a.w - 45., a.y + 6., 34., 29.);
-            self.button(More(i), more, "···", "", Button::Quiet);
             let count = self.a.local[i]
                 .iter()
                 .filter(|v| self.a.is_installed(i, v))
@@ -802,12 +832,12 @@ impl Ui<'_, '_> {
             } else {
                 "刷新官方版本"
             };
-            let mut cache_status = match (
-                catalog.data.oldest_age_minutes,
-                catalog.data.cached_sections,
-            ) {
-                (Some(age), n) if n > 1 => format!("{n} 个系列 · 最旧缓存 {age} 分钟前"),
-                (Some(age), _) => format!("缓存更新于 {age} 分钟前"),
+            let mut cache_status = match catalog.data.oldest_fetched_at {
+                Some(seconds) => match local_cache_time(seconds) {
+                    Some(time) if catalog.data.cached_sections > 1 => format!("最早更新于 {time}"),
+                    Some(time) => format!("更新于 {time}"),
+                    None => "缓存时间不可用".into(),
+                },
                 _ if self.a.root.is_err() => "安装根目录不可用".into(),
                 _ if work == Some(CatalogWork::Read) => "正在读取缓存…".into(),
                 _ if catalog.data.read_errors.is_empty() => "无官方版本缓存".into(),
@@ -958,18 +988,13 @@ impl Ui<'_, '_> {
             self.d
                 .label(r(b.x + 40., yy, 150., rh), ver, Text::VERSION, INK, 0);
             let right = b.x + b.w - 12. - gutter;
-            if current {
-                let badge = if self.a.official {
-                    r(b.x + 196., yy, 100., rh)
-                } else {
-                    r(right - 145., yy, 100., rh)
-                };
+            if current && self.a.official {
                 self.d.label(
-                    badge,
+                    r(b.x + 196., yy, 100., rh),
                     "全局默认",
                     Text::NOTE,
                     SUCCESS,
-                    if self.a.official { 0 } else { 2 },
+                    0,
                 );
             }
             if !current && (self.a.official == installed) {
@@ -990,22 +1015,43 @@ impl Ui<'_, '_> {
             if self.a.official {
                 let replace = self.a.installation(i, ver).is_some();
                 let button = r(right - 96., yy + (rh - 31.) / 2., 96., 31.);
-                self.draw_button(
-                    id,
-                    button,
-                    if replace { "重新安装" } else { "安装" },
-                    if replace { "" } else { "download" },
-                    if replace {
-                        Button::Quiet
-                    } else {
-                        Button::Accent
-                    },
-                );
+                if opacity > 0. {
+                    self.draw_button(
+                        id,
+                        button,
+                        if replace { "重新安装" } else { "安装" },
+                        if replace { "" } else { "download" },
+                        if replace {
+                            Button::Quiet
+                        } else {
+                            Button::Accent
+                        },
+                    );
+                    self.fade_action(button, fill, opacity);
+                }
             } else {
-                if installed && !current && !self.a.local_loading {
-                    let button = r(right - 138., yy + (rh - 30.) / 2., 89., 30.);
+                let button = r(right - 138., yy + (rh - 30.) / 2., 89., 30.);
+                let actionable = installed && !self.a.local_loading;
+                if actionable {
                     self.hit(global, button);
-                    self.draw_button(global, button, "设为默认", "", Button::Quiet);
+                }
+                if current && (!actionable || opacity == 0.) {
+                    self.d.label(button, "全局默认", Text::BODY, SUCCESS, 1);
+                } else if actionable && opacity > 0. {
+                    self.draw_button(
+                        global,
+                        button,
+                        if current {
+                            "撤销全局"
+                        } else {
+                            "设为默认"
+                        },
+                        "",
+                        Button::Accent,
+                    );
+                    if !current {
+                        self.fade_action(button, fill, opacity);
+                    }
                 }
                 // The row itself opens the details; the chevron only signals that.
                 self.d.icon(
@@ -1044,6 +1090,16 @@ impl Ui<'_, '_> {
         }
     }
 
+    fn fade_action(&self, b: R, fill: u32, opacity: f32) {
+        if opacity < 1. {
+            self.d.box_(
+                b.inset(-1.),
+                0.,
+                with_alpha(fill, ((1. - opacity) * 255.) as u8),
+                0,
+            );
+        }
+    }
     fn overlay_arrows(&mut self, b: R) {
         let x = b.x + b.w - 20.;
         self.button(ScrollUp, r(x, b.y + 4., 17., 20.), "⌃", "", Button::Soft);
@@ -1655,7 +1711,6 @@ impl Ui<'_, '_> {
     pub fn popover(&mut self, m: Modal, t: f32) {
         let anchor = match m {
             Modal::Quick => Quick(self.a.tool),
-            Modal::More => More(self.a.tool),
             Modal::Draft => Draft,
             Modal::Projects => Projects,
             _ => Folder,
@@ -1686,7 +1741,6 @@ impl Ui<'_, '_> {
         let tool = self.a.tool;
         let draft = m == Modal::Draft;
         let quick = m == Modal::Quick;
-        let more = m == Modal::More;
         let location = if draft {
             self.a.resolution(tool).location.map(|s| s.into_owned())
         } else {
@@ -1704,8 +1758,6 @@ impl Ui<'_, '_> {
         };
         let head = if folder {
             124.
-        } else if more {
-            7.
         } else if location.is_some() {
             62.
         } else {
@@ -1716,10 +1768,7 @@ impl Ui<'_, '_> {
         } else if m == Modal::Projects {
             if self.a.error.is_empty() { 48. } else { 76. }
         } else {
-            8. + 37.
-                * (usize::from(tool < HOME_TOOLS)
-                    + usize::from(removable || inherited)
-                    + usize::from(more)) as f32
+            8. + 37. * (usize::from(tool < HOME_TOOLS) + usize::from(removable || inherited)) as f32
         };
         let width = if folder {
             560f32.min(self.w - 20.)
@@ -1730,8 +1779,6 @@ impl Ui<'_, '_> {
         };
         let rows = if folder {
             ((self.h - head - foot - 44.) / rh).floor().clamp(4., 9.) as usize
-        } else if more {
-            0
         } else {
             let space = (b.y.max(self.h - b.y - b.h) - head - foot - 14.).max(rh);
             let limit = if m == Modal::Projects { 4 } else { 6 };
@@ -1740,13 +1787,7 @@ impl Ui<'_, '_> {
                 .clamp(1, ((space / rh).floor() as usize).clamp(1, limit))
         };
         let height = head + rh * rows as f32 + foot;
-        let anchor_x = if folder {
-            (self.w - width) / 2.
-        } else if more {
-            b.x + b.w - width
-        } else {
-            b.x
-        };
+        let anchor_x = if folder { (self.w - width) / 2. } else { b.x };
         let x = anchor_x.clamp(8., (self.w - width - 8.).max(8.));
         let y = if folder {
             (self.h - height) / 2.
@@ -1856,7 +1897,7 @@ impl Ui<'_, '_> {
                     }
                 }
             }
-        } else if !more {
+        } else {
             let title = if quick {
                 format!("切换 {} 默认版本", self.a.tools[tool].name)
             } else if draft {
@@ -1889,16 +1930,6 @@ impl Ui<'_, '_> {
             );
         }
         let mut action_y = yy + rows as f32 * rh;
-        if more {
-            self.button(
-                Tool(tool),
-                r(x + 7., action_y, width - 14., 35.),
-                "管理版本",
-                "",
-                Button::Quiet,
-            );
-            action_y += 37.;
-        }
         if removable || inherited {
             self.button(
                 if removable { Remove } else { ProjectSource },
@@ -2218,6 +2249,8 @@ impl Ui<'_, '_> {
         let cw = w - 42.;
         let head = 78.;
         let body_top = head + 13.;
+        const INFO_GAP: f32 = 24.;
+        const INFO_FOOTER: f32 = 50. + INFO_GAP;
         let path = self.a.install_path();
         let package = if path.is_some() && self.a.expanded {
             self.a.selected_package.as_ref().map(|pkg| {
@@ -2283,12 +2316,10 @@ impl Ui<'_, '_> {
                                 + self.value_height(PathId::Home, cw, &home)
                                 + 6.
                                 + self.value_height(PathId::Exe, cw, &exe)
-                                + 50.
-                                + if self.a.is_current(i, &v) { 39. } else { 0. }
+                                + INFO_FOOTER
                         });
                 (format!("{tool} {v} 安装详情"), "本机安装记录", height, true)
             }
-            Modal::Global => ("切换全局版本".into(), &tool, 256., true),
             Modal::UndoGlobal => ("撤销账户全局版本".into(), &tool, 218., true),
             Modal::Import => (
                 format!("导入 {tool} ZIP"),
@@ -2306,7 +2337,7 @@ impl Ui<'_, '_> {
                 false,
             ),
             Modal::Projects => ("最近项目".into(), "已选择的目录", 298., false),
-            Modal::Draft | Modal::Quick | Modal::More => ("改用本机版本".into(), &tool, 300., true),
+            Modal::Draft | Modal::Quick => ("改用本机版本".into(), &tool, 300., true),
             Modal::Remove => ("撤销当前目录覆盖".into(), &tool, 215., true),
             Modal::ProjectInstall => (
                 "确认项目安装".into(),
@@ -2596,9 +2627,7 @@ impl Ui<'_, '_> {
                     let home = install.home.to_string_lossy().into_owned();
                     let exe = install.exe.to_string_lossy().into_owned();
                     let executable_exists = install.executable_exists;
-                    let undo = self.a.is_current(i, &v);
-                    let extra = if undo { 39. } else { 0. };
-                    let budget = ((h - body_top - 50. - 6. - extra) / 2.).max(31.);
+                    let budget = ((h - body_top - INFO_FOOTER - 6.) / 2.).max(31.);
                     let first = self.value_height(PathId::Home, cw, &home).min(budget);
                     let second = self.value_height(PathId::Exe, cw, &exe).min(budget);
                     self.value_block(PathId::Home, r(x, y, cw, first), "安装目录", &home);
@@ -2612,32 +2641,8 @@ impl Ui<'_, '_> {
                         },
                         &exe,
                     );
-                    if undo {
-                        self.button(
-                            UndoGlobal,
-                            r(x + 108., y + first + 6. + second + 6., 120., 33.),
-                            "撤销全局设置",
-                            "",
-                            Button::Quiet,
-                        );
-                    }
                 }
                 cancel = "关闭";
-            }
-            Modal::Global => {
-                let global = self.a.global_label(i);
-                self.meta(r(x, y, cw * 0.45, 52.), "当前版本", &global);
-                self.d
-                    .icon("next", r(x + cw * 0.47, y + 17., 17., 17.), MUTED);
-                self.meta(r(x + cw * 0.54, y, cw * 0.46, 52.), "切换到", &v);
-                self.d.label(
-                    r(x, y + 64., cw, 31.),
-                    "新打开的终端和 IDE 会加载更新后的账户环境。",
-                    Text::NOTE,
-                    MUTED,
-                    0,
-                );
-                ok = "设为默认";
             }
             Modal::UndoGlobal | Modal::Remove => {
                 self.d.label(
@@ -2761,7 +2766,7 @@ impl Ui<'_, '_> {
                 self.scroll_text(r(x, y, cw, b.y + h - 58. - y), &text);
                 cancel = "关闭";
             }
-            Modal::Folder | Modal::Projects | Modal::Draft | Modal::Quick | Modal::More => {
+            Modal::Folder | Modal::Projects | Modal::Draft | Modal::Quick => {
                 unreachable!("rendered by popover")
             }
             Modal::Log => {
@@ -2811,14 +2816,15 @@ impl Ui<'_, '_> {
         if m != Modal::Pick {
             let right = b.x + w - 21.;
             let by = b.y + h - 50.;
+            if m == Modal::Info {
+                let divider = by - INFO_GAP / 2.;
+                self.d.line(x, divider, right, divider, LINE, 1.);
+            }
             if !ok.is_empty() {
                 let pending = self.a.global_work
                     || self.a.projects.writing
                     || self.a.local_loading
-                        && matches!(
-                            m,
-                            Modal::Global | Modal::UndoGlobal | Modal::Install | Modal::Import
-                        );
+                        && matches!(m, Modal::UndoGlobal | Modal::Install | Modal::Import);
                 let disabled =
                     pending || matches!(m, Modal::Install | Modal::Import) && self.a.root.is_err();
                 self.button(
@@ -2855,6 +2861,15 @@ impl Ui<'_, '_> {
                     },
                 );
             } else if !cancel.is_empty() {
+                if m == Modal::Info && self.a.is_current(i, &v) {
+                    self.button(
+                        UndoGlobal,
+                        r(right - 218., by, 105., 36.),
+                        "撤销全局",
+                        "",
+                        Button::Accent,
+                    );
+                }
                 self.button(
                     Cancel,
                     r(right - 105., by, 105., 36.),
@@ -2895,24 +2910,6 @@ impl Ui<'_, '_> {
             .mono_label(r(text.x, text.y - offset, text.w, height), value);
         self.d.g.restore(clip);
         self.overlay_arrows(area);
-    }
-    fn meta(&self, b: R, label: &str, value: &str) {
-        self.d.box_(b, 10., SOFT, 0);
-        let lw = if b.w < 220. { 69. } else { 92. };
-        self.d.label(
-            r(b.x + 10., b.y, lw - 10., b.h),
-            label,
-            Text::NOTE,
-            MUTED,
-            0,
-        );
-        self.d.label(
-            r(b.x + lw, b.y, b.w - lw - 8., b.h),
-            value,
-            Text::BODY,
-            INK,
-            0,
-        );
     }
 }
 

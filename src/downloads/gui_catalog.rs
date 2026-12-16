@@ -80,6 +80,8 @@ pub struct ReleaseCatalog {
     pub cached_sections: usize,
     /// Age of the oldest successfully read catalog (Java has one per major).
     pub oldest_age_minutes: Option<u64>,
+    /// Unix seconds for the oldest successfully read catalog.
+    pub oldest_fetched_at: Option<u64>,
     pub read_errors: Vec<String>,
 }
 
@@ -107,6 +109,12 @@ pub fn cached_official_releases(root: &Path, name: &str) -> ReleaseCatalog {
         match cache::read(&dir, &key) {
             Ok(Some(mut catalog)) => {
                 snapshot.cached_sections += 1;
+                snapshot.oldest_fetched_at = Some(
+                    snapshot
+                        .oldest_fetched_at
+                        .unwrap_or(u64::MAX)
+                        .min(catalog.fetched),
+                );
                 snapshot.oldest_age_minutes = Some(
                     snapshot
                         .oldest_age_minutes

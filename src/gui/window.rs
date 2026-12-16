@@ -594,7 +594,7 @@ impl Window {
         let modal = self.a.modal;
         let popup = matches!(
             modal,
-            Some(Modal::Draft | Modal::Quick | Modal::More | Modal::Projects | Modal::Folder)
+            Some(Modal::Draft | Modal::Quick | Modal::Projects | Modal::Folder)
         );
         let mut ui = Ui {
             a: &mut self.a,
@@ -1009,6 +1009,15 @@ impl Window {
             self.wheel_delta = 0;
         }
         self.render();
+        // The list's hit targets are available again only after the dialog is gone.
+        if modal == Some(Modal::Info) && self.a.modal.is_none() && !self.a.keyboard {
+            let mut pt: POINT = zeroed();
+            if GetCursorPos(&mut pt) != 0 && ScreenToClient(self.h, &mut pt) != 0 {
+                let scale = self.s.dpi as f32 / 96.;
+                self.a.hover = self.hit_at(pt.x as f32 / scale, pt.y as f32 / scale);
+                self.update_cursor(self.a.hover);
+            }
+        }
         self.restore_focus();
         self.arm();
         self.schedule_feedback();
@@ -1021,6 +1030,9 @@ impl Window {
     }
     fn hit(&self, l: isize) -> Option<Action> {
         let (x, y) = self.client_point(l);
+        self.hit_at(x, y)
+    }
+    fn hit_at(&self, x: f32, y: f32) -> Option<Action> {
         self.a
             .hits
             .iter()

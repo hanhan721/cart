@@ -13,7 +13,7 @@ const HEADER: usize = 8 + 4 + 32;
 
 pub(super) struct Catalog {
     pub assets: Vec<Asset>,
-    fetched: u64,
+    pub(super) fetched: u64,
 }
 
 impl Catalog {
