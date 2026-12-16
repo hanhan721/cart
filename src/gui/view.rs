@@ -182,6 +182,31 @@ impl Ui<'_, '_> {
         );
         self.ring(action, b.inset(-3.), 4.);
     }
+    pub fn path_tooltip(&self) {
+        let Some(PathLink(id)) = self.a.hover else {
+            return;
+        };
+        if self.a.links.dragging().is_some() || !self.a.hits.iter().any(|(a, _)| *a == PathLink(id))
+        {
+            return;
+        }
+        let Some((anchor, value)) = self.a.links.tooltip(id) else {
+            return;
+        };
+        let width = (self.w - 32.).min(560.);
+        let height = (self.d.mono_height(width - 24., value) + 16.).min(self.h - 20.);
+        let x = anchor.x.clamp(8., self.w - width - 8.);
+        let y = if anchor.y > height + 12. {
+            anchor.y - height - 5.
+        } else {
+            (anchor.y + anchor.h + 5.).min(self.h - height - 8.)
+        };
+        let panel = r(x, y, width, height);
+        self.shadow(panel, 10., 1.);
+        self.d.box_(panel, 10., PAPER, BORDER);
+        self.d
+            .mono_label(r(x + 12., y + 8., width - 24., height - 16.), value);
+    }
     fn value_height(&mut self, id: PathId, width: f32, value: &str) -> f32 {
         31. + self.a.links.height(self.d, id, width - 20., value)
     }

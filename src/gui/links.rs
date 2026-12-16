@@ -47,6 +47,7 @@ struct Field {
     value: String,
     bounds: R,
     lines: Vec<Line>,
+    abbreviated: Option<String>,
     first: usize,
 }
 impl Field {
@@ -70,8 +71,46 @@ impl Field {
             value: value.into(),
             bounds: r(0., 0., width, 0.),
             lines,
+            abbreviated: None,
             first: 0,
         }
+    }
+    // Keep caret offsets in the original string. Dragging across the ellipsis
+    // selects the entire omitted section, including Unicode path components.
+    fn abbreviate(&mut self, d: &Draw) {
+        if self.lines.len() < 2 {
+            return;
+        }
+        let dots = d.text_width("…", Text::NOTE);
+        let budget = (self.bounds.w - dots - 5.).max(0.);
+        let mut stops = vec![(0, 0.)];
+        let mut prefix = 0.;
+        let clusters = d.path_clusters(&self.value);
+        for &(end, width) in &clusters {
+            if prefix + width > budget * 0.35 {
+                break;
+            }
+            prefix += width;
+            stops.push((end, prefix));
+        }
+        let left = stops.last().unwrap().0;
+        let mut right = self.value.len();
+        let mut suffix = 0.;
+        for (index, &(_, width)) in clusters.iter().enumerate().rev() {
+            if prefix + suffix + width > budget || index == 0 || clusters[index - 1].0 <= left {
+                break;
+            }
+            suffix += width;
+            right = clusters[index - 1].0;
+        }
+        let mut x = prefix + dots;
+        stops.push((right, x));
+        for (end, width) in clusters.into_iter().filter(|(end, _)| *end > right) {
+            x += width;
+            stops.push((end, x));
+        }
+        self.abbreviated = Some(format!("{}…{}", &self.value[..left], &self.value[right..]));
+        self.lines = vec![Line { stops }];
     }
     fn rows(&self) -> usize {
         ((self.bounds.h / LINE_HEIGHT).floor() as usize).max(1)
@@ -127,7 +166,11 @@ impl Links {
             {
                 self.clear();
             }
-            self.fields.insert(id, Field::new(d, value, width));
+            let mut field = Field::new(d, value, width);
+            if matches!(id, PathId::Project | PathId::Source | PathId::Recent(_)) {
+                field.abbreviate(d);
+            }
+            self.fields.insert(id, field);
         }
         self.fields.get_mut(&id).unwrap()
     }
@@ -180,7 +223,7 @@ impl Links {
             let end = line.stops.last().unwrap().0;
             d.label(
                 area,
-                &value[start..end],
+                field.abbreviated.as_deref().unwrap_or(&value[start..end]),
                 Text::NOTE,
                 if clickable { LINK } else { INK },
                 0,
@@ -189,6 +232,11 @@ impl Links {
                 d.line(b.x, y + h - 2., b.x + line.width(), y + h - 2., LINK, 1.);
             }
         }
+    }
+    pub fn tooltip(&self, id: PathId) -> Option<(R, &str)> {
+        let field = self.fields.get(&id)?;
+        field.abbreviated.as_ref()?;
+        Some((field.bounds, &field.value))
     }
     pub fn contains(&self, id: PathId, x: f32, y: f32) -> bool {
         self.fields.get(&id).is_some_and(|f| {
@@ -316,6 +364,26 @@ pub fn reveal(value: &str) -> Result<(), &'static str> {
 mod tests {
     use super::super::paint::{Assets, Image};
     use super::*;
+
+    #[test]
+    fn gui_project_path_keeps_original_when_selecting_across_ellipsis() {
+        let assets = Assets::new();
+        let frame = Image::blank(260, 80);
+        let d = Draw {
+            g: frame.graphics(),
+            assets: &assets,
+        };
+        let mut links = Links::default();
+        let id = PathId::Source;
+        let value = r"D:\开发工具\🧰\applications\workspace\storefront\cart.toml";
+        links.draw(&d, id, r(0., 0., 230., 24.), value, true, true);
+        assert_eq!(links.tooltip(id).unwrap().1, value);
+        let abbreviated = links.fields[&id].abbreviated.as_deref().unwrap();
+        assert!(abbreviated.starts_with("D:") && abbreviated.ends_with("cart.toml"));
+        links.begin(id, 0., 10.);
+        links.finish(230., 10.);
+        assert_eq!(links.selected(id), Some(value));
+    }
 
     #[test]
     fn gui_drag_across_wrapped_path_copies_original_and_consumes_next_click() {
