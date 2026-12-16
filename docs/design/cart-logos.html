@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cart · 应用图标选稿</title>
+<style>
+*{box-sizing:border-box}
+body{--bg:#f2f4f1;--paper:#fff;--ink:#182e26;--note:#62716b;--line:#dde4de;--bar:#f8f9f7;--active:#285747;--on:#fff;--deep:#164737;--mid:#307b61;--light:#73bb96;--mint:#bbecd1;--tile:#1a503f;--hi:#338065;--white:#fff;--gold:#f6c969;--cut:#fff;margin:0;background:var(--bg);color:var(--ink);font:14px 'Segoe UI','Microsoft YaHei UI',sans-serif}
+body[data-mode=dark]{--bg:#101714;--paper:#18231f;--ink:#f0f6f1;--note:#acbeb4;--line:#30403a;--bar:#202d27;--active:#b3eacb;--on:#183b2a;--cut:#18231f;--deep:#78bc98;--mid:#4a9e7d;--light:#c0eed2;--tile:#1c6049;--hi:#38916c}
+body[data-mode=mono]{--deep:#202522;--mid:#202522;--light:#202522;--mint:#fff;--tile:#202522;--hi:#202522;--gold:#fff;--active:#202522}
+button{font:inherit;color:inherit;cursor:pointer;border:0;background:transparent;padding:0}
+button:focus-visible{outline:3px solid #62b58c;outline-offset:3px}
+.wrap{max-width:1240px;margin:auto;padding:26px 36px 20px}
+header,.line,.controls,.tabs,.foot,.titlebar,.sizes,.top,.actions,.sample{display:flex;align-items:center}
+header,.line,.foot,.top,.actions{justify-content:space-between;gap:12px}
+header{margin-bottom:22px;flex-wrap:wrap}
+h1,h2,p{margin:0}h1{font-size:24px;font-weight:650;letter-spacing:-.7px}h1 strong{font-size:30px;letter-spacing:-1.5px}h1 span{margin:0 14px;color:var(--line);font-weight:400}
+header p,footer,.description,.sample small{color:var(--note);font-size:13px;line-height:1.7}
+header p{margin-top:4px}.controls{gap:12px;flex-wrap:wrap}.tabs{border:1px solid var(--line);padding:4px;border-radius:12px;background:var(--paper);gap:2px}
+.tabs button,.actions button{font-size:13px;border-radius:8px;padding:8px 16px}.tabs button[aria-pressed=true]{background:var(--active);color:var(--on)}
+main{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.card,dialog{color:var(--ink);border:1px solid var(--line);border-radius:20px;background:var(--paper);overflow:hidden}
+.card{text-align:left;position:relative;transition:border-color .15s,box-shadow .15s}
+.card:hover{border-color:var(--active);box-shadow:0 5px 18px #173e2a0a}
+.line{padding:18px 20px 0}.line span{color:var(--note);font:600 14px Consolas,monospace;letter-spacing:1px}
+.line i{font:18px 'Segoe UI';color:var(--note)}.card:hover .line i{color:var(--active)}
+.hero{height:clamp(130px,18vh,190px);display:grid;place-items:center}
+.hero svg{width:clamp(108px,14vh,144px);height:auto;transition:transform .18s}.card:hover .hero svg{transform:translateY(-3px)}
+svg{display:block;flex:none;overflow:visible}
+.name{padding:8px 20px 16px;text-align:center;font-size:17px;font-weight:600}.name small{display:block;font-size:12px;font-weight:400;margin-top:4px;color:var(--note)}
+.foot{padding:13px 20px;border-top:1px solid var(--line);background:var(--bar)}
+.titlebar{gap:9px;font-size:20px;font-weight:700;letter-spacing:-.6px}.sizes{gap:13px}.sizes span{font:11px Consolas,monospace;color:var(--note)}
+footer{text-align:center;padding:17px 0 0}
+dialog{width:min(560px,94vw);padding:22px;max-height:94dvh;overflow:auto}
+dialog::backdrop{background:#0a19158c;backdrop-filter:blur(5px)}
+.close{width:34px;height:34px;border-radius:50%;font-size:22px;background:var(--bg)}
+h2{font-size:20px}.description{margin-top:6px}.big{display:grid;place-items:center;padding:30px 0}.big svg{width:min(230px,42vh,60vw);height:auto}
+.mock{border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:18px}
+.mock .titlebar{height:51px;padding:0 14px;background:var(--bar);font-size:22px}.mock .titlebar span{margin-left:auto;font:16px 'Segoe UI';color:var(--note)}
+.sample{padding:14px 16px;gap:20px;justify-content:center;flex-wrap:wrap}.sample div{display:grid;justify-items:center;gap:7px}.sample small{font-size:11px}
+.actions button{background:var(--bg)}.actions button:hover{background:var(--active);color:var(--on)}.actions span{color:var(--note);font-size:13px}
+@media(max-width:940px){main{grid-template-columns:repeat(2,minmax(0,1fr))}.wrap{padding:20px}}
+@media(max-width:610px){main{grid-template-columns:1fr}.wrap{padding:15px}.tabs button{padding:7px 13px}header{margin-bottom:14px}h1{font-size:21px}.sample{gap:12px}dialog{padding:16px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<div class="wrap">
+ <header>
+  <div><h1><strong>Cart</strong><span>/</span>应用图标选稿</h1><p>点击放大，查看标题栏和不同尺寸下的效果。</p></div>
+  <div class="tabs" aria-label="预览环境"><button data-mode="light" aria-pressed="true">浅色</button><button data-mode="dark" aria-pressed="false">深色</button><button data-mode="mono" aria-pressed="false">单色</button></div>
+ </header>
+ <main></main>
+ <footer>卡片下方依次展示 28 px 标题栏图标、32 px 和 16 px 图标。放大后按 ← / → 切换，按 Esc 关闭。</footer>
+</div>
+<dialog aria-labelledby="label">
+ <div class="top"><h2 id="label"></h2><button class="close" aria-label="关闭">×</button></div>
+ <p class="description"></p><div class="big"></div><div class="mock"></div>
+ <div class="actions"><button id="prev">← 上一个</button><span></span><button id="next">下一个 →</button></div>
+</dialog>
+<script>
+const tile = `<rect x="3" y="3" width="122" height="122" rx="31" fill="url(#jade)"/>`;
+const designs=[
+ ['折带 C','字母 C · 折叠纸带','把 Cart 的首字母折成一条带子。右侧开口在小尺寸下依然能辨认。',`
+  <path fill="var(--mid)" d="M60 6Q64 4 68 6L116 33 93 47 64 31 34 48 11 34Z"/>
+  <path fill="var(--deep)" d="M11 34 34 48V80L64 97V123L15 95Q11 93 11 88Z"/>
+  <path fill="var(--light)" d="M34 80 64 97 94 80 117 94 68 122Q64 124 60 122L34 107Z"/>
+  <path fill="var(--deep)" d="M93 47 116 33V55L93 68Z"/>`],
+ ['轻推车','Cart 字面含义 · 终端光标','用两只车轮和简化的车斗呼应 Cart，车斗中的命令提示符点明开发工具的用途。',`
+  ${tile}
+  <path d="M19 31H31L44 83H91L105 42H36" stroke="var(--white)" stroke-linejoin="round" stroke-linecap="round" stroke-width="8" fill="none"/>
+  <path d="M54 54 63 62 54 70M72 70H83" stroke="var(--mint)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <g fill="var(--white)"><circle cx="51" cy="98" r="6"/><circle cx="86" cy="98" r="6"/></g>`],
+ ['版本栈','版本层叠 · 当前版本','三层模块代表同一工具的多个版本。最上方的一层代表当前正在使用的版本。',`
+  <path fill="var(--deep)" d="M9 84 59 110Q64 113 69 110L119 84V94Q119 98 115 100L69 124Q64 127 59 124L13 100Q9 98 9 94Z"/>
+  <path fill="var(--mid)" d="M9 57 59 83Q64 86 69 83L119 57V68Q119 72 115 74L69 98Q64 101 59 98L13 74Q9 72 9 68Z"/>
+  <path fill="url(#leaf)" d="M59 5Q64 2 69 5L116 30Q124 35 116 40L69 65Q64 68 59 65L12 40Q4 35 12 30Z"/>
+  <path d="m48 35 12 7 22-13" fill="none" stroke="var(--white)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>`],
+ ['终端 C','字母 C · 命令行','把命令提示符嵌在粗线条的 C 中。深绿底保留清晰的应用图标轮廓。',`
+  ${tile}
+  <path d="M89 37A38 38 0 1 0 89 91" fill="none" stroke="var(--white)" stroke-width="15" stroke-linecap="round"/>
+  <path d="M59 51 73 64 59 77" stroke="var(--mint)" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <rect x="83" y="72" width="22" height="8" rx="4" fill="var(--gold)"/>`],
+ ['工具箱','提手 · 分类收纳','紧凑的工具箱代表集中管理，正面的搭扣呼应安装包和本机工具。',`
+  <path d="M44 37V25Q44 17 52 17H76Q84 17 84 25V37" stroke="var(--deep)" fill="none" stroke-width="10"/>
+  <path fill="var(--deep)" d="M10 72 49 81V87Q49 96 58 96H70Q79 96 79 87V81L118 72V98Q118 113 103 113H25Q10 113 10 98Z"/>
+  <path fill="url(#leaf)" d="M7 48Q7 33 22 33H106Q121 33 121 48V63L79 73V70Q79 63 72 63H56Q49 63 49 70V73L7 63Z"/>
+  <rect x="56" y="70" width="16" height="19" rx="4" fill="var(--mid)"/>`],
+ ['切换','双向箭头 · 环形切换','两个相向的箭头组合成紧凑的环，突出切换工具版本这个核心动作。',`
+  ${tile}
+  <path fill="var(--white)" d="M21 67V59Q21 29 51 29H68V16L97 37 68 59V46H52Q38 46 38 60V67Z"/>
+  <path fill="var(--mint)" transform="rotate(180 64 64)" d="M21 67V59Q21 29 51 29H68V16L97 37 68 59V46H52Q38 46 38 60V67Z"/>`]
+];
+let serial=0;
+function mark(i,size){
+ const id=`logo${serial++}`;
+ const paths=designs[i][3].replaceAll('url(#',`url(#${id}`);
+ return `<svg viewBox="0 0 128 128" width="${size}" height="${size}" aria-hidden="true"><defs>
+  <linearGradient id="${id}jade" x2=".85" y2="1"><stop stop-color="var(--hi)"/><stop offset="1" stop-color="var(--tile)"/></linearGradient>
+  <linearGradient id="${id}leaf" x2=".9" y2=".8"><stop stop-color="var(--light)"/><stop offset="1" stop-color="var(--mid)"/></linearGradient>
+ </defs>${paths}</svg>`;
+}
+const letter=i=>'ABCDEF'[i];
+const main=document.querySelector('main');
+main.innerHTML=designs.map(([name,tag],i)=>`<button class="card" data-id="${i}">
+ <div class="line"><span>${letter(i)}</span><i>↗</i></div><div class="hero">${mark(i,128)}</div>
+ <div class="name">${name}<small>${tag}</small></div>
+ <div class="foot"><div class="titlebar">${mark(i,28)}Cart</div><div class="sizes">${mark(i,32)}${mark(i,16)}</div></div></button>`).join('');
+const modal=document.querySelector('dialog');
+let current=0;
+function select(i){
+ current=(i+designs.length)%designs.length;
+ const [name,,description]=designs[current];
+ modal.querySelector('h2').textContent=`${letter(current)}　${name}`;
+ modal.querySelector('.description').textContent=description;
+ modal.querySelector('.big').innerHTML=mark(current,256);
+ modal.querySelector('.mock').innerHTML=`<div class="titlebar">${mark(current,28)}Cart<span>−　　 □　　 ×</span></div><div class="sample">${[16,20,24,32,48,64].map(s=>`<div>${mark(current,s)}<small>${s} px</small></div>`).join('')}</div>`;
+ modal.querySelector('.actions span').textContent=`${current+1} / ${designs.length}`;
+}
+main.onclick=e=>{const b=e.target.closest('.card');if(b){select(+b.dataset.id);modal.showModal()}};
+document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{
+ document.body.dataset.mode=b.dataset.mode;
+ for(const option of b.parentElement.children)option.setAttribute('aria-pressed',option===b);
+});
+modal.querySelector('.close').onclick=()=>modal.close();
+modal.querySelector('#prev').onclick=()=>select(current-1);
+modal.querySelector('#next').onclick=()=>select(current+1);
+modal.onkeydown=e=>{if(e.key==='ArrowLeft')select(current-1);if(e.key==='ArrowRight')select(current+1)};
+</script>
+</html>
