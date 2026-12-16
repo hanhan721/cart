@@ -206,6 +206,9 @@ impl Links {
     pub fn dragging(&self) -> Option<PathId> {
         self.drag.as_ref().map(|d| d.id)
     }
+    pub fn selecting(&self) -> bool {
+        self.drag.as_ref().is_some_and(|drag| drag.moved)
+    }
     pub fn begin(&mut self, id: PathId, x: f32, y: f32) {
         self.drag = Some(Drag {
             id,

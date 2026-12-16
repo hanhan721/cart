@@ -1031,6 +1031,23 @@ impl Window {
             })
             .map(|(a, _)| *a)
     }
+    unsafe fn update_cursor(&self, hit: Option<Action>) {
+        let cursor = match hit {
+            Some(Action::PathLink(id)) if !self.a.links.selecting() && self.a.can_open_path(id) => {
+                IDC_HAND
+            }
+            Some(
+                Action::PathLink(_)
+                | Action::Search
+                | Action::Address
+                | Action::Version
+                | Action::Hash,
+            ) => IDC_IBEAM,
+            Some(Action::Rules) if self.a.modal == Some(Modal::Rules) => IDC_IBEAM,
+            _ => IDC_ARROW,
+        };
+        SetCursor(LoadCursorW(null_mut(), cursor));
+    }
     fn focused_version(&self) -> Option<usize> {
         if self.a.modal.is_none() && self.a.page == Page::Detail {
             self.a.focus.and_then(|action| self.a.row_index(action))
@@ -1278,14 +1295,7 @@ impl Window {
                 if let Some(id) = self.a.links.dragging() {
                     if GetCapture() == self.h {
                         self.a.links.update(x, y);
-                        SetCursor(LoadCursorW(
-                            null_mut(),
-                            if self.a.can_open_path(id) {
-                                IDC_HAND
-                            } else {
-                                IDC_IBEAM
-                            },
-                        ));
+                        self.update_cursor(Some(Action::PathLink(id)));
                         self.redraw_link(id);
                         return true;
                     }
@@ -1299,38 +1309,11 @@ impl Window {
                     self.scrollbar_grab = None;
                 }
                 let hit = self.hit(msg.lParam);
-                let over_track = [
-                    self.a.version_scrollbar.as_ref(),
-                    self.a.overlay_scrollbar.as_ref(),
-                ]
-                .into_iter()
-                .flatten()
-                .any(|bar| bar.track.contains(x, y));
                 if hit != self.a.hover {
                     self.a.hover = hit;
                     self.arm();
                 }
-                SetCursor(LoadCursorW(
-                    null_mut(),
-                    if matches!(hit, Some(Action::PathLink(id)) if !self.a.can_open_path(id))
-                        || matches!(
-                            hit,
-                            Some(
-                                Action::Search
-                                    | Action::Address
-                                    | Action::Version
-                                    | Action::Hash
-                                    | Action::Rules
-                            )
-                        )
-                    {
-                        IDC_IBEAM
-                    } else if hit.is_some() || over_track {
-                        IDC_HAND
-                    } else {
-                        IDC_ARROW
-                    },
-                ));
+                self.update_cursor(hit);
                 let mut track = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                     dwFlags: TME_LEAVE,
@@ -1417,6 +1400,7 @@ impl Window {
                         ReleaseCapture();
                     }
                     self.a.hover = self.hit(msg.lParam);
+                    self.update_cursor(self.a.hover);
                     if captured
                         && open == Some(id)
                         && self.a.can_open_path(id)
