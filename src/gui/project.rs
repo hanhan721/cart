@@ -190,6 +190,7 @@ impl App {
         self.projects.revision += 1;
         let revision = self.projects.revision;
         self.projects.reading = true;
+        self.project_delay.start();
         let prefer_daemon = self.settings[1];
         let sender = self.sender.clone();
         std::thread::spawn(move || {
@@ -270,6 +271,7 @@ impl App {
     }
 
     fn navigate(&mut self, nav: Navigation) {
+        self.folder_delay.start();
         self.error.clear();
         self.projects
             .loader
@@ -354,6 +356,7 @@ impl App {
     }
 
     fn start_folder_load(&mut self, path: PathBuf) {
+        self.folder_delay.start();
         if let Err(path) = self
             .projects
             .loader
@@ -544,6 +547,7 @@ impl App {
         let prefer_daemon = self.settings[1];
         let sender = self.sender.clone();
         self.projects.writing = true;
+        self.project_delay.start();
         self.clear_project_notice();
         self.saved_until = None;
         std::thread::spawn(move || {
@@ -593,6 +597,7 @@ impl App {
             return;
         };
         self.projects.planning = true;
+        self.project_delay.start();
         self.clear_project_notice();
         let sender = self.sender.clone();
         std::thread::spawn(move || {
@@ -628,7 +633,7 @@ impl App {
         let message = message.into();
         self.projects.notice = Some((message.clone(), failed));
         self.projects.notice_deadline = (!failed).then(|| Instant::now() + Duration::from_secs(5));
-        self.note(message);
+        self.feedback(message, failed);
     }
 
     pub(super) fn clear_project_notice(&mut self) {

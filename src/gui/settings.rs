@@ -22,6 +22,7 @@ impl App {
 
     fn settings_job(&mut self, writing: bool, work: impl FnOnce() -> Reply + Send + 'static) {
         self.settings_work = true;
+        self.settings_delay.start();
         self.settings_writing = writing;
         let sender = self.sender.clone();
         std::thread::spawn(move || {
@@ -185,14 +186,14 @@ impl App {
             Reply::RulesRejected(file, error) => {
                 self.rules = Some(file);
                 self.error.clone_from(&error);
-                self.note(error);
+                self.feedback(error, true);
             }
             Reply::Updated(result, status) => {
                 self.update_settings(status);
                 match result {
                     Ok(text) => self.note(text),
                     Err(error) => {
-                        self.note(error.clone());
+                        self.feedback(error.clone(), true);
                         if self.page == Page::Settings && self.modal.is_none() {
                             self.show_settings_report("设置更新未完成", vec![error]);
                         }

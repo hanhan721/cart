@@ -108,6 +108,7 @@ impl App {
             installed: Vec::new(),
             existing: 0,
         });
+        self.install_delay.start();
         self.open(Modal::InstallProgress);
         Ok(())
     }
@@ -262,7 +263,7 @@ impl App {
         if project {
             self.project_note(feedback, failed);
         } else {
-            self.note(feedback);
+            self.feedback(feedback, failed);
         }
     }
 }

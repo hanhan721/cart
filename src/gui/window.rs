@@ -538,6 +538,7 @@ impl Window {
         }
         let focused = !GetFocus().is_null();
         self.render();
+        self.refresh_hover();
         if focused {
             self.restore_focus();
         }
@@ -573,6 +574,19 @@ impl Window {
         self.s.global_work =
             self.a.global_work || self.a.projects.writing || self.a.settings_writing;
         self.s.task_work = self.a.task.is_some();
+        // Keep the confirmation frame during short operations. Do not delay
+        // replacement prompts, cancellation, or the window-close decision.
+        if self.s.frame.is_some()
+            && self.a.modal == Some(Modal::InstallProgress)
+            && !self.a.install_delay.elapsed()
+            && self.a.task.as_ref().is_some_and(|task| {
+                !task.close_offer && task.replace_path.is_none() && !task.cancelling
+            })
+        {
+            self.a.hits.clear();
+            self.end_edit();
+            return;
+        }
         let (pw, ph) = (self.s.width, self.s.height);
         let scale = self.s.dpi as f32 / 96.;
         let (w, h) = (pw as f32 / scale, ph as f32 / scale);
@@ -1014,19 +1028,38 @@ impl Window {
             self.wheel_delta = 0;
         }
         self.render();
-        // The list's hit targets are available again only after the dialog is gone.
-        if modal == Some(Modal::Info) && self.a.modal.is_none() && !self.a.keyboard {
-            let mut pt: POINT = zeroed();
-            if GetCursorPos(&mut pt) != 0 && ScreenToClient(self.h, &mut pt) != 0 {
-                let scale = self.s.dpi as f32 / 96.;
-                self.a.hover = self.hit_at(pt.x as f32 / scale, pt.y as f32 / scale);
-                self.update_cursor(self.a.hover);
-            }
+        if self.a.modal.is_none() {
+            self.refresh_hover();
         }
         self.restore_focus();
         self.arm();
         self.schedule_feedback();
         self.schedule_work();
+    }
+    // Hit-test the freshly rendered controls, even when Windows hasn't sent a mouse move.
+    unsafe fn refresh_hover(&mut self) {
+        if self.a.keyboard || self.scrollbar_grab.is_some() || self.a.links.dragging().is_some() {
+            return;
+        }
+        let mut pt: POINT = zeroed();
+        if GetCursorPos(&mut pt) == 0 {
+            return;
+        }
+        let target = WindowFromPoint(pt);
+        let inside = target == self.h || IsChild(self.h, target) != 0;
+        let hit = if inside && ScreenToClient(self.h, &mut pt) != 0 {
+            let scale = self.s.dpi as f32 / 96.;
+            self.hit_at(pt.x as f32 / scale, pt.y as f32 / scale)
+        } else {
+            None
+        };
+        if inside {
+            self.update_cursor(hit);
+        }
+        if self.a.hover != hit {
+            self.a.hover = hit;
+            self.arm();
+        }
     }
     fn client_point(&self, l: isize) -> (f32, f32) {
         let (x, y) = coord(l);
@@ -1079,8 +1112,8 @@ impl Window {
         if self.a.scroll != offset {
             let focused = !GetFocus().is_null();
             self.a.scroll = offset;
-            self.a.hover = None;
             self.render();
+            self.refresh_hover();
             self.arm();
             if focused {
                 self.restore_focus();
@@ -1120,6 +1153,7 @@ impl Window {
                 }));
             } else {
                 self.render();
+                self.refresh_hover();
                 self.arm();
             }
             if focused {
@@ -1247,6 +1281,7 @@ impl Window {
             WM_TIMER if ours && msg.wParam == FEEDBACK_TIMER => {
                 if self.a.expire_feedback(Instant::now()) {
                     self.render();
+                    self.refresh_hover();
                 }
                 self.schedule_feedback();
             }
@@ -1274,6 +1309,7 @@ impl Window {
                     let focused = !GetFocus().is_null();
                     self.a.hover = None;
                     self.render();
+                    self.refresh_hover();
                     if focused {
                         self.restore_focus();
                     }
@@ -1298,6 +1334,7 @@ impl Window {
                         self.backdrop = None;
                     }
                     self.render();
+                    self.refresh_hover();
                     if focused {
                         self.restore_focus();
                     }
@@ -1330,6 +1367,10 @@ impl Window {
                     self.scrollbar_grab = None;
                 }
                 let hit = self.hit(msg.lParam);
+                if self.a.keyboard && !editor && hit != self.a.hover {
+                    self.a.keyboard = false;
+                    self.render();
+                }
                 if hit != self.a.hover {
                     self.a.hover = hit;
                     self.arm();
@@ -1396,15 +1437,8 @@ impl Window {
                 }
                 let hide_ring = self.a.keyboard;
                 self.a.keyboard = false;
-                self.a.pressed = match hit {
-                    Some(Action::Global(i, revision))
-                        if !self.a.hover_anim.contains_key(&Action::Info(i, revision))
-                            && !hide_ring =>
-                    {
-                        Some(Action::Info(i, revision))
-                    }
-                    _ => hit,
-                };
+                self.a.hover = hit;
+                self.a.pressed = hit;
                 self.a.focus = self.a.pressed;
                 if hide_ring {
                     self.render();
@@ -1439,6 +1473,7 @@ impl Window {
                         ReleaseCapture();
                     }
                     self.scrollbar_grab = None;
+                    self.refresh_hover();
                     return true;
                 }
                 ReleaseCapture();
@@ -1458,6 +1493,11 @@ impl Window {
                 self.wheel_delta %= WHEEL_STEP;
                 if steps == 0 {
                     return true;
+                }
+                if self.a.keyboard {
+                    self.a.keyboard = false;
+                    self.render();
+                    self.refresh_hover();
                 }
                 let mut pt = msg.pt;
                 ScreenToClient(self.h, &mut pt);
@@ -1495,10 +1535,12 @@ impl Window {
                     } else {
                         self.a.overlay_scroll = offset;
                         self.render();
+                        self.refresh_hover();
                     }
                 } else if self.a.modal.is_none() && self.a.page == Page::Project {
                     self.a.scroll_project_tools(-steps as isize);
                     self.render();
+                    self.refresh_hover();
                 }
             }
             WM_KEYDOWN => {

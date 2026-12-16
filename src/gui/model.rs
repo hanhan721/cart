@@ -131,8 +131,27 @@ impl VersionScrollbar {
     }
 }
 
+// Keep controls locked immediately, but only draw progress for sustained work.
+#[derive(Default)]
+pub struct LoadingDelay(Option<Instant>);
+impl LoadingDelay {
+    fn start(&mut self) {
+        self.0 = Some(Instant::now() + Duration::from_millis(200));
+    }
+    pub fn elapsed(&self) -> bool {
+        self.0.is_none()
+    }
+    fn poll(&mut self, busy: bool, now: Instant) -> bool {
+        if !busy || self.0.is_some_and(|deadline| now >= deadline) {
+            return self.0.take().is_some() && busy;
+        }
+        false
+    }
+}
+
 #[derive(Default)]
 pub struct CatalogState {
+    pub delay: LoadingDelay,
     pub data: ReleaseCatalog,
     pub work: Option<CatalogWork>,
     pub refresh_notice: Option<(String, bool)>,
@@ -174,6 +193,12 @@ pub struct App {
     pub inventory_error: Option<String>,
     pub globals_error: Option<String>,
     pub local_loading: bool,
+    pub local_delay: LoadingDelay,
+    pub global_delay: LoadingDelay,
+    pub settings_delay: LoadingDelay,
+    pub project_delay: LoadingDelay,
+    pub folder_delay: LoadingDelay,
+    pub install_delay: LoadingDelay,
     pub global_work: bool,
     catalogs: [CatalogState; HOME_TOOLS],
     messages: Receiver<WorkResult>,
@@ -210,6 +235,7 @@ pub struct App {
     pub expanded: bool,
     pub links: Links,
     pub status: String,
+    pub status_failed: bool,
     status_until: Option<Instant>,
     saved_until: Option<Instant>,
     pub logs: Vec<String>,
@@ -260,6 +286,12 @@ impl App {
             inventory_error: None,
             globals_error: None,
             local_loading: false,
+            local_delay: LoadingDelay::default(),
+            global_delay: LoadingDelay::default(),
+            settings_delay: LoadingDelay::default(),
+            project_delay: LoadingDelay::default(),
+            folder_delay: LoadingDelay::default(),
+            install_delay: LoadingDelay::default(),
             global_work: false,
             catalogs: Default::default(),
             messages,
@@ -296,6 +328,7 @@ impl App {
             expanded: false,
             links: Links::default(),
             status: "就绪".into(),
+            status_failed: false,
             status_until: None,
             saved_until: None,
             logs: vec![],
@@ -342,6 +375,7 @@ impl App {
             return;
         }
         self.local_loading = true;
+        self.local_delay.start();
         let root = self.root.clone();
         let daemon = self.settings[1];
         let sender = self.sender.clone();
@@ -369,6 +403,7 @@ impl App {
             return;
         }
         state.work = Some(work);
+        state.delay.start();
         let root = root.clone();
         let name = self.tools[tool].id.clone();
         let sender = self.sender.clone();
@@ -387,6 +422,7 @@ impl App {
 
     pub fn work_pending(&self) -> bool {
         self.local_loading
+            || !self.folder_delay.elapsed()
             || self.settings_work
             || self.global_work
             || self.task.is_some()
@@ -431,7 +467,7 @@ impl App {
                         } else {
                             errors.join("；")
                         };
-                        self.note(status);
+                        self.feedback(status, !errors.is_empty());
                         if self.is_current(self.tool, &self.selected) {
                             self.previous_default = previous;
                         }
@@ -443,7 +479,7 @@ impl App {
                     self.previous_default = None;
                     self.global_work = false;
                     self.error.clone_from(&error);
-                    self.note(error);
+                    self.feedback(error, true);
                 }
                 WorkResult::Cached(tool, data) => self.update_catalog(tool, data),
                 WorkResult::Project(reply) => self.receive_project(reply),
@@ -486,11 +522,26 @@ impl App {
                         );
                     }
                     self.update_catalog(tool, report.catalog);
-                    self.note(feedback);
+                    self.feedback(feedback, failed);
                 }
             }
         }
-        self.receive_install() || changed
+        changed |= self.receive_install();
+        let now = Instant::now();
+        changed |= self.install_delay.poll(self.task.is_some(), now);
+        changed |= self.local_delay.poll(self.local_loading, now);
+        changed |= self.settings_delay.poll(self.settings_work, now);
+        changed |= self.global_delay.poll(self.global_work, now);
+        changed |= self.project_delay.poll(self.projects.busy(), now);
+        changed |= self.folder_delay.poll(
+            self.modal == Some(Modal::Folder)
+                && (self.projects.navigating() || self.projects.tree.pending > 0),
+            now,
+        );
+        for state in &mut self.catalogs {
+            changed |= state.delay.poll(state.work.is_some(), now);
+        }
+        changed
     }
 
     fn update_local(&mut self, snapshot: LocalSnapshot) {
@@ -769,6 +820,10 @@ impl App {
             .max((index + 1).saturating_sub(self.version_rows));
     }
     pub fn note(&mut self, s: impl Into<String>) {
+        self.feedback(s, false);
+    }
+    pub fn feedback(&mut self, s: impl Into<String>, failed: bool) {
+        self.status_failed = failed;
         self.previous_default = None;
         self.status = s.into();
         self.logs.push(self.status.clone());
@@ -829,6 +884,7 @@ impl App {
     fn clear_status(&mut self) {
         self.previous_default = None;
         self.status_until = None;
+        self.status_failed = false;
         self.status = "就绪".into();
         self.status_t = 1.;
     }
@@ -877,8 +933,8 @@ impl App {
         self.start = Instant::now();
     }
     pub fn dismiss(&mut self) {
-        if self.modal == Some(Modal::Info) {
-            // Escape alone should not turn a mouse-opened row into a keyboard selection.
+        if self.modal.is_some() {
+            // Escape alone should not turn a mouse-opened control into a keyboard selection.
             self.keyboard &= self.origin_keyboard;
         }
         self.modal = None;
@@ -951,7 +1007,7 @@ impl App {
                 self.detail_from_project = false;
                 self.scroll = 0;
             }
-            Quick(i) if i < self.tools.len() && self.page == Page::Home => {
+            Quick(i) if i < self.tools.len() && self.page == Page::Home && !self.local_loading => {
                 self.clear_status();
                 self.tool = i;
                 self.official = false;
@@ -1262,10 +1318,14 @@ impl App {
             Ok(root) => root.clone(),
             Err(error) => {
                 self.error.clone_from(error);
+                if self.modal.is_none() {
+                    self.feedback(self.error.clone(), true);
+                }
                 return;
             }
         };
         self.global_work = true;
+        self.global_delay.start();
         self.error.clear();
         let tool = self.tools[self.tool].id.clone();
         let name = self.tools[self.tool].name.clone();
@@ -1417,7 +1477,7 @@ impl App {
             Max => "最大化或还原",
             Close => "关闭窗口",
             Refresh => "刷新",
-            RefreshOfficial => "刷新官方版本",
+            RefreshOfficial => "刷新版本库",
             PreviousTools => "上一组工具",
             NextTools => "下一组工具",
             Pick => "安装版本",
@@ -1765,6 +1825,28 @@ mod tests {
             assert_eq!(app.focus, Some(row));
             assert_eq!(app.keyboard, keyboard);
         }
+    }
+
+    #[test]
+    fn gui_loading_delay_only_signals_work_still_running_after_deadline() {
+        let now = Instant::now();
+        let mut delay = LoadingDelay(Some(now + Duration::from_millis(200)));
+        assert!(!delay.poll(true, now + Duration::from_millis(199)));
+        assert!(delay.poll(true, now + Duration::from_millis(200)));
+        assert!(!delay.poll(true, now + Duration::from_secs(1)));
+        delay.start();
+        assert!(!delay.poll(false, now + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn gui_version_escape_from_install_confirmation_keeps_mouse_mode() {
+        let mut app = App::new(Err("fixture".into()), Err("fixture".into()), false);
+        app.focus = Some(Action::Official);
+        app.open(Modal::Install);
+        app.keyboard = true;
+        app.apply(Action::Cancel);
+        assert_eq!(app.focus, Some(Action::Official));
+        assert!(!app.keyboard);
     }
 
     #[test]
