@@ -7,13 +7,19 @@ use std::{
 pub(super) struct Entry {
     path: PathBuf,
     key: String,
+    has_children: bool,
 }
 
 impl Entry {
     fn new(path: PathBuf) -> Self {
+        Self::with_children(path, true)
+    }
+
+    fn with_children(path: PathBuf, has_children: bool) -> Self {
         Self {
             key: folder_key(&path),
             path,
+            has_children,
         }
     }
 }
@@ -56,6 +62,7 @@ pub struct VisibleFolder {
 pub struct FolderTree {
     blocks: BTreeMap<usize, Vec<Entry>>,
     branches: HashMap<String, Branch>,
+    revealed_children: HashMap<String, Vec<PathBuf>>,
     next_id: usize,
     clock: u64,
     spans: Vec<Span>,
@@ -139,12 +146,56 @@ pub(super) fn read_directories(
         let kind = entry
             .file_type()
             .map_err(|error| format!("无法读取目录 · {error}"))?;
-        if kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()) {
-            children.push(Entry::new(entry.path()));
+        if (kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()))
+            && !is_hidden_directory(&entry)
+        {
+            let path = entry.path();
+            let has_children = contains_directory(&path, &cancelled);
+            children.push(Entry::with_children(path, has_children));
         }
     }
     children.sort_unstable_by(|a, b| a.key.cmp(&b.key));
     Ok(children)
+}
+
+fn is_hidden_directory(entry: &fs::DirEntry) -> bool {
+    if entry.file_name().to_string_lossy().starts_with('.') {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
+        if let Ok(metadata) = entry.metadata() {
+            return metadata.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)
+                != 0;
+        }
+    }
+    false
+}
+
+fn contains_directory(path: &Path, cancelled: &impl Fn() -> bool) -> bool {
+    let Ok(entries) = fs::read_dir(path) else {
+        return false;
+    };
+    for entry in entries {
+        if cancelled() {
+            return false;
+        }
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if (kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()))
+            && !is_hidden_directory(&entry)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 impl FolderTree {
@@ -202,7 +253,82 @@ impl FolderTree {
                 roots.push(Entry::new(root.clone()));
             }
         }
+        for pair in chain.windows(2) {
+            let parent_key = folder_key(&pair[0]);
+            let child_key = folder_key(&pair[1]);
+            let extra = self.revealed_children.entry(parent_key).or_default();
+            if !extra.iter().any(|path| folder_key(path) == child_key) {
+                extra.push(pair[1].clone());
+            }
+        }
+        for pair in chain.windows(2) {
+            self.ensure_revealed_entry(&pair[0], &pair[1]);
+        }
         chain.into_iter().filter(|part| self.expand(part)).collect()
+    }
+
+    fn ensure_revealed_entry(&mut self, parent: &Path, child: &Path) {
+        let parent_key = folder_key(parent);
+        let Some(base) = self
+            .branches
+            .get(&parent_key)
+            .and_then(|branch| branch.children.as_ref().ok().copied())
+        else {
+            return;
+        };
+        let child_key = folder_key(child);
+        let added = if let Some(entries) = self.blocks.get_mut(&base) {
+            if entries.iter().any(|entry| entry.key == child_key) {
+                false
+            } else {
+                entries.push(Entry::new(child.to_owned()));
+                entries.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+                true
+            }
+        } else {
+            false
+        };
+        if added {
+            self.mark_has_children(parent);
+        }
+    }
+
+    fn mark_has_children(&mut self, path: &Path) {
+        let Some(parent) = path.parent() else {
+            return;
+        };
+        let parent_key = folder_key(parent);
+        let Some(base) = self
+            .branches
+            .get(&parent_key)
+            .and_then(|branch| branch.children.as_ref().ok().copied())
+        else {
+            return;
+        };
+        let key = folder_key(path);
+        if let Some(entries) = self.blocks.get_mut(&base)
+            && let Some(entry) = entries.iter_mut().find(|entry| entry.key == key)
+        {
+            entry.has_children = true;
+        }
+    }
+
+    fn merge_revealed(&self, parent_key: &str, entries: &mut Vec<Entry>) -> bool {
+        let Some(extra) = self.revealed_children.get(parent_key) else {
+            return false;
+        };
+        let mut added = false;
+        for child in extra {
+            let key = folder_key(child);
+            if entries.iter().all(|entry| entry.key != key) {
+                entries.push(Entry::new(child.clone()));
+                added = true;
+            }
+        }
+        if added {
+            entries.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+        }
+        added
     }
 
     pub fn toggle(&mut self, path: &Path) -> Option<PathBuf> {
@@ -238,21 +364,31 @@ impl FolderTree {
     }
 
     pub(super) fn finish_load(&mut self, path: &Path, result: Result<Vec<Entry>, String>) {
-        let Some(branch) = self.branches.get_mut(&folder_key(path)) else {
-            return;
-        };
-        if !matches!(branch.children, Err(FolderPlaceholder::Loading)) {
+        let key = folder_key(path);
+        if !self
+            .branches
+            .get(&key)
+            .is_some_and(|branch| matches!(branch.children, Err(FolderPlaceholder::Loading)))
+        {
             return;
         }
         self.pending -= 1;
-        branch.children = result
-            .map(|entries| {
+        let children = match result {
+            Ok(mut entries) => {
+                let added = self.merge_revealed(&key, &mut entries);
                 let id = self.next_id;
                 self.next_id += entries.len().max(1);
                 self.blocks.insert(id, entries);
-                id
-            })
-            .map_err(FolderPlaceholder::Error);
+                if added {
+                    self.mark_has_children(path);
+                }
+                Ok(id)
+            }
+            Err(error) => Err(FolderPlaceholder::Error(error)),
+        };
+        if let Some(branch) = self.branches.get_mut(&key) {
+            branch.children = children;
+        }
     }
 
     // Index runs of consecutive siblings. An unopened sibling, regardless of
@@ -371,14 +507,16 @@ impl FolderTree {
         let id = span.first_id + (index - span.start);
         let entry = self.entry(id)?;
         let branch = self.branches.get(&entry.key);
+        let has_children = entry.has_children
+            && !branch
+                .is_some_and(|b| matches!(b.children, Ok(base) if self.blocks[&base].is_empty()));
         Some(VisibleFolder {
             id,
             selected: self.selected_key == entry.key,
             path: entry.path.clone(),
             depth: span.depth,
             expanded: branch.is_some_and(|b| b.open),
-            has_children: !branch
-                .is_some_and(|b| matches!(b.children, Ok(base) if self.blocks[&base].is_empty())),
+            has_children,
             placeholder: span.placeholder.clone(),
         })
     }
@@ -466,6 +604,80 @@ impl FolderTree {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gui_folder_scan_marks_only_nonempty_directories_expandable() {
+        let root = std::env::temp_dir().join(format!("cart-folder-probe-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("empty")).unwrap();
+        fs::create_dir_all(root.join("parent").join("child")).unwrap();
+        fs::create_dir_all(root.join(".dot-hidden")).unwrap();
+        fs::create_dir_all(root.join("hidden-only").join(".secret")).unwrap();
+        let attributed = root.join("attributed-hidden");
+        fs::create_dir_all(&attributed).unwrap();
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("attrib")
+                .arg("+h")
+                .arg(&attributed)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        fs::write(root.join("file.txt"), b"x").unwrap();
+
+        let entries = read_directories(&root, || false).unwrap();
+        let flag = |name: &str| {
+            entries
+                .iter()
+                .find(|entry| entry.path == root.join(name))
+                .map(|entry| entry.has_children)
+                .unwrap()
+        };
+        assert!(!flag("empty"));
+        assert!(flag("parent"));
+        assert!(!flag("hidden-only"));
+        assert!(!entries.iter().any(|entry| entry.path.ends_with("file.txt")));
+        assert!(
+            !entries
+                .iter()
+                .any(|entry| entry.path.ends_with(".dot-hidden"))
+        );
+        #[cfg(windows)]
+        assert!(!entries.iter().any(|entry| entry.path == attributed));
+        #[cfg(windows)]
+        let _ = std::process::Command::new("attrib")
+            .arg("-h")
+            .arg(&attributed)
+            .status();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn gui_folder_reveals_hidden_path_only_when_targeted() {
+        let root = PathBuf::from(r"C:\");
+        let visible = PathBuf::from(r"C:\visible");
+        let hidden = PathBuf::from(r"C:\.hidden");
+        let child = PathBuf::from(r"C:\.hidden\child");
+        let mut tree = FolderTree::default();
+        tree.reset(vec![root.clone()]);
+        let loads = tree.expand_chain(&hidden);
+        assert_eq!(loads, vec![root.clone(), hidden.clone()]);
+        tree.select(hidden.clone(), true);
+        tree.complete(&root, Ok(vec![visible.clone()]));
+        assert!(!tree.rows().any(|row| row.path == child));
+        assert!(
+            tree.rows()
+                .any(|row| row.path == hidden && row.selected && row.has_children)
+        );
+        tree.complete(&hidden, Ok(vec![child.clone()]));
+        let paths: Vec<_> = tree
+            .rows()
+            .filter(|row| row.placeholder.is_none())
+            .map(|row| row.path)
+            .collect();
+        assert_eq!(paths, vec![root, hidden, child, visible]);
+    }
 
     #[test]
     fn gui_folder_deep_restore_resumes_after_queue_saturation() {
