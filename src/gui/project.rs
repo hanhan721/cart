@@ -57,6 +57,7 @@ pub struct Projects {
     pub notice: Option<(String, bool)>,
     pub(super) notice_deadline: Option<Instant>,
     pub tree: folders::FolderTree,
+    pub tree_view: bool,
     loader: Loader,
     pub folder_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     pub folder_area: Option<super::R>,
@@ -84,6 +85,7 @@ impl Projects {
             notice: None,
             notice_deadline: None,
             tree: folders::FolderTree::default(),
+            tree_view: false,
             loader: Loader::default(),
             folder_wake: None,
             folder_area: None,
@@ -377,6 +379,9 @@ impl App {
                 }
                 Response::Target(Err(error), _) => self.error = error,
                 Response::Target(Ok(path), false) => {
+                    if !self.projects.tree_view {
+                        self.overlay_scroll = 0;
+                    }
                     let loads = self.projects.tree.expand_chain(&path);
                     self.highlight_folder(path, true);
                     for load in loads {

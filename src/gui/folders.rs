@@ -214,6 +214,13 @@ impl FolderTree {
         self.reveal_selected = reveal;
     }
 
+    pub fn clear_selection(&mut self) {
+        self.selected = None;
+        self.selected_key.clear();
+        self.selected_row = None;
+        self.reveal_selected = false;
+    }
+
     #[cfg(test)]
     pub fn is_selected(&self, path: &Path) -> bool {
         self.selected_key == folder_key(path)
@@ -488,6 +495,20 @@ impl FolderTree {
 
     pub fn selected_index(&self) -> Option<usize> {
         self.selected_row
+    }
+
+    // Reuse the tree's stable entry IDs when browsing just one directory.
+    pub fn children(&self) -> Result<(usize, usize), FolderPlaceholder> {
+        let base = if self.selected.is_none() {
+            0
+        } else {
+            self.branches
+                .get(&self.selected_key)
+                .ok_or(FolderPlaceholder::Loading)?
+                .children
+                .clone()?
+        };
+        Ok((base, self.blocks.get(&base).map_or(0, Vec::len)))
     }
 
     fn entry(&self, id: usize) -> Option<&Entry> {

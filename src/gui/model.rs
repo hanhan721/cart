@@ -44,6 +44,9 @@ pub enum Action {
     NextTools,
     Pick,
     Tool(usize),
+    Quick(usize),
+    More(usize),
+    RestoreDefault,
     Back,
     Import,
     Local,
@@ -66,6 +69,11 @@ pub enum Action {
     SettingsDetails,
     Diagnose,
     ProjectTool(usize),
+    ProjectFix(usize),
+    Ancestor(usize),
+    Drives,
+    FolderView,
+    EnterFolder(usize),
     Draft,
     Choice(usize),
     Save,
@@ -93,6 +101,8 @@ pub enum Action {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Modal {
+    Quick,
+    More,
     Pick,
     Install,
     InstallProgress,
@@ -178,6 +188,7 @@ pub struct App {
     pub selected_package: Option<OfficialPackage>,
     pub selected_installation: Option<LocalInstallation>,
     selected_global_bin: Option<String>,
+    previous_default: Option<(String, Option<String>)>,
     pub projects: project::Projects,
     pub draft: String,
     pub address: String,
@@ -262,6 +273,7 @@ impl App {
             selected_package: None,
             selected_installation: None,
             selected_global_bin: None,
+            previous_default: None,
             projects: project::Projects::new(directory, explicit),
             draft: String::new(),
             address: String::new(),
@@ -389,6 +401,11 @@ impl App {
             match result {
                 WorkResult::Local(snapshot, feedback) => {
                     let global_work = self.global_work;
+                    let previous = if global_work {
+                        self.previous_default.take()
+                    } else {
+                        None
+                    };
                     self.local_loading = false;
                     self.global_work = false;
                     if global_work {
@@ -410,11 +427,15 @@ impl App {
                             errors.join("；")
                         };
                         self.note(status);
+                        if self.is_current(self.tool, &self.selected) {
+                            self.previous_default = previous;
+                        }
                     } else {
                         self.logs.extend(errors);
                     }
                 }
                 WorkResult::GlobalError(error) => {
+                    self.previous_default = None;
                     self.global_work = false;
                     self.error.clone_from(&error);
                     self.note(error);
@@ -742,13 +763,29 @@ impl App {
             .max((index + 1).saturating_sub(self.version_rows));
     }
     pub fn note(&mut self, s: impl Into<String>) {
+        self.previous_default = None;
         self.status = s.into();
         self.logs.push(self.status.clone());
         self.status_until = Some(Instant::now() + Duration::from_secs(5));
         self.status_t = 0.;
     }
+    pub fn can_restore_default(&self) -> bool {
+        self.previous_default
+            .as_ref()
+            .is_some_and(|(tool, _)| tool == &self.tools[self.tool].id)
+            && self.status_until.is_some()
+            && !self.global_work
+            && !self.local_loading
+    }
     pub fn just_saved(&self) -> bool {
         self.saved_until.is_some()
+    }
+    pub fn project_picker_action(&self, index: usize) -> Action {
+        if self.tool == index {
+            Action::Draft
+        } else {
+            Action::ProjectTool(index)
+        }
     }
     pub fn feedback_deadline(&self) -> Option<Instant> {
         self.status_until
@@ -784,6 +821,7 @@ impl App {
         status_expired || inline_expired || install_expired || project_expired
     }
     fn clear_status(&mut self) {
+        self.previous_default = None;
         self.status_until = None;
         self.status = "就绪".into();
         self.status_t = 1.;
@@ -807,10 +845,25 @@ impl App {
         self.error.clear();
         self.expanded = false;
         self.links = Links::default();
-        self.focus = Some(if m == Modal::Pick {
-            Action::Tool(0)
-        } else {
-            Action::Cancel
+        self.focus = Some(match m {
+            Modal::Pick => Action::Tool(0),
+            Modal::Quick | Modal::Draft => {
+                let choices = self.project_choices();
+                let current = choices.iter().position(|v| {
+                    if m == Modal::Quick {
+                        self.is_current(self.tool, v)
+                    } else {
+                        *v == self.draft
+                    }
+                });
+                self.overlay_scroll = current.unwrap_or(0).saturating_sub(1);
+                if choices.is_empty() {
+                    Action::Cancel
+                } else {
+                    Action::Choice(current.unwrap_or(0))
+                }
+            }
+            _ => Action::Cancel,
         });
         self.start = Instant::now();
     }
@@ -885,6 +938,30 @@ impl App {
                 self.detail_from_project = false;
                 self.scroll = 0;
             }
+            Quick(i) | More(i) if i < self.tools.len() && self.page == Page::Home => {
+                self.clear_status();
+                self.tool = i;
+                self.official = false;
+                self.open(if a == Quick(i) {
+                    Modal::Quick
+                } else {
+                    Modal::More
+                });
+            }
+            Quick(_) | More(_) => {}
+            RestoreDefault if self.can_restore_default() => {
+                if let Some((_, previous)) = self.previous_default.take() {
+                    if let Some(version) = previous {
+                        self.choose_default(&version);
+                    } else {
+                        self.apply(UndoGlobal);
+                        if self.modal == Some(Modal::UndoGlobal) {
+                            self.change_global(true);
+                        }
+                    }
+                }
+            }
+            RestoreDefault => {}
             Tool(i) if i < self.tools.len() => self.detail(
                 i,
                 self.modal == Some(Modal::Pick) || (i < HOME_TOOLS && self.local[i].is_empty()),
@@ -971,15 +1048,53 @@ impl App {
                     self.saved_until = None;
                     self.reset_draft();
                 }
+                if !self.projects.busy() && !self.local_loading {
+                    self.focus = Some(Draft);
+                    self.apply(Draft);
+                }
             }
             ProjectTool(_) => {}
+            ProjectFix(i) => {
+                if i < self.tools.len() && self.project_can_install() {
+                    self.tool = i;
+                    self.reset_draft();
+                    if self.resolution(i).source == "父目录" {
+                        self.apply(ProjectSource);
+                    } else {
+                        self.apply(InstallProject);
+                    }
+                }
+            }
             ProjectUp | ProjectDown => {
                 let delta = if a == ProjectUp { -1 } else { 1 };
                 self.scroll_project_tools(delta);
             }
-            Draft => self.open(Modal::Draft),
+            Draft if !self.projects.busy() && !self.local_loading => {
+                self.reset_draft();
+                self.open(Modal::Draft);
+            }
+            Draft => {}
             Choice(i) => {
-                if self.modal == Some(Modal::Draft) {
+                if self.modal == Some(Modal::Quick) {
+                    let version = self.project_choices().get(i).cloned();
+                    self.dismiss();
+                    if let Some(version) = version
+                        && !self.is_current(self.tool, &version)
+                    {
+                        let old = self.global_label(self.tool);
+                        let previous =
+                            if self.global(self.tool).is_none() && self.globals_error.is_none() {
+                                Some(None)
+                            } else {
+                                self.is_current(self.tool, &old).then_some(Some(old))
+                            };
+                        self.choose_default(&version);
+                        if self.global_work {
+                            self.previous_default =
+                                previous.map(|v| (self.tools[self.tool].id.clone(), v));
+                        }
+                    }
+                } else if self.modal == Some(Modal::Draft) {
                     if let Some(version) = self.project_choices().get(i)
                         && self.draft != *version
                     {
@@ -987,7 +1102,14 @@ impl App {
                         self.draft.clone_from(version);
                     }
                     self.dismiss();
-                } else if let Some(path) = self.projects.recent.get(i).cloned() {
+                    if !self.projects.current_available() {
+                        self.project_note("无法读取当前目录配置，未保存版本。", true);
+                    } else if self.can_save_project() {
+                        self.apply(Save);
+                    }
+                } else if self.modal == Some(Modal::Projects)
+                    && let Some(path) = self.projects.recent.get(i).cloned()
+                {
                     self.select_project_directory(&path);
                 }
             }
@@ -995,13 +1117,48 @@ impl App {
             Remove => self.open(Modal::Remove),
             Projects => self.open(Modal::Projects),
             Folder => self.show_folders(),
+            FolderView => {
+                self.projects.tree_view = !self.projects.tree_view;
+                self.overlay_scroll = 0;
+                if let Some(path) = self.projects.tree.selected.clone() {
+                    self.locate_project_folder(&path);
+                }
+            }
+            Drives => {
+                self.cancel_navigation();
+                self.projects.tree.clear_selection();
+                self.address.clear();
+                self.error.clear();
+                self.overlay_scroll = 0;
+            }
+            EnterFolder(id) => {
+                if let Some(path) = self.projects.tree.path(id) {
+                    self.locate_project_folder(&path);
+                }
+            }
+            Ancestor(depth) => {
+                if let Some(path) = self
+                    .projects
+                    .tree
+                    .selected
+                    .as_ref()
+                    .and_then(|p| p.ancestors().nth(depth))
+                    .map(|p| p.to_owned())
+                {
+                    self.locate_project_folder(&path);
+                }
+            }
             Locate => self.locate_project_folder(&self.entered_folder()),
             FolderRow(i) => self.select_folder_row(i),
             FolderToggle(i) => self.toggle_folder_row(i),
             InstallProject => self.prepare_project_install(true),
             InstallProjectAll => self.prepare_project_install(false),
-            ProjectOfficial => self.detail(self.tool, true),
+            ProjectOfficial if self.tool < HOME_TOOLS => self.detail(self.tool, true),
+            ProjectOfficial => {}
             ProjectSource => {
+                if self.modal == Some(Modal::Draft) {
+                    self.dismiss();
+                }
                 if let Some(path) = self
                     .projects
                     .config()
@@ -1026,6 +1183,14 @@ impl App {
                 self.overlay_scroll = (self.overlay_scroll + 1).min(self.overlay_max_scroll)
             }
             Min | Max | Close | Zip | PathLink(_) | CopyProjectDiagnostic => {}
+        }
+    }
+    fn choose_default(&mut self, version: &str) {
+        if let Some(index) = self.local[self.tool].iter().position(|v| v == version) {
+            self.select_version(self.global_action(index));
+            if self.modal == Some(Modal::Global) {
+                self.change_global(false);
+            }
         }
     }
     fn select_version(&mut self, action: Action) {
@@ -1146,7 +1311,10 @@ impl App {
                 return;
             }
             Folder => {
-                if let Some(path) = self.projects.tree.selected.clone() {
+                let entered = self.entered_folder();
+                if !entered.as_os_str().is_empty() {
+                    self.select_project_directory(&entered);
+                } else if let Some(path) = self.projects.tree.selected.clone() {
                     self.select_project_directory(&path);
                 } else {
                     self.dismiss();
@@ -1232,11 +1400,18 @@ impl App {
             Back => "返回本机工具",
             Import => "导入 ZIP",
             Local => "已安装",
-            Official => "官方版本",
+            Official => "版本库",
             Search => "搜索版本号或系列",
             Exact => "精确匹配",
             Clear => "清除筛选",
-            Log => "操作日志",
+            Log => "操作记录",
+            Quick(_) => "切换默认版本",
+            More(_) => "更多操作",
+            RestoreDefault => "撤销版本切换",
+            ProjectFix(_) => "处理缺少的版本",
+            Ancestor(_) => "定位到上级目录",
+            Drives => "此电脑",
+            FolderView => "切换目录视图",
             Cancel if self.task.as_ref().is_some_and(|task| task.close_offer) => "继续任务",
             Cancel if self.task.is_some() => "取消任务",
             Cancel => "关闭或取消",
@@ -1260,11 +1435,11 @@ impl App {
             Save => "保存项目版本",
             Remove => "移除本目录设置",
             Folder => "选择目录",
-            Projects => "我的项目",
+            Projects => "最近项目",
             InstallProject => "安装项目要求的版本",
             InstallProjectAll => "补齐当前目录",
-            ProjectOfficial => "查看官方版本",
-            ProjectSource => "转到父配置目录",
+            ProjectOfficial => "安装其他版本",
+            ProjectSource => "打开上级目录",
             ProjectDiagnostic => "查看项目错误详情",
             CopyProjectDiagnostic => "复制错误详情",
             ProjectUp => "向上滚动工具列表",
@@ -1311,7 +1486,7 @@ impl App {
                 let tool = &self.tools[self.tool].name;
                 if matches!(id, Install(..)) && self.installation(self.tool, version).is_some() {
                     let status = if self.is_current(self.tool, version) {
-                        "全局使用中"
+                        "全局默认"
                     } else if self.is_installed(self.tool, version) {
                         "已安装"
                     } else {
@@ -1324,11 +1499,11 @@ impl App {
                     match id {
                         Install(..) => "安装",
                         Info(..) => "安装详情",
-                        _ => "设为全局",
+                        _ => "设为默认",
                     },
                 );
             }
-            FolderRow(i) => {
+            FolderRow(i) | EnterFolder(i) => {
                 return self
                     .projects
                     .tree
@@ -1457,6 +1632,31 @@ mod tests {
             inventory: Ok(BTreeMap::from([("java".into(), inventory)])),
             globals: Ok(globals),
         }
+    }
+
+    #[test]
+    fn home_picker_uses_exact_installed_version_and_leaves_current_selection_alone() {
+        let mut app = App::new(Err("测试目录不可用".into()), Err("fixture".into()), false);
+        let mut snapshot = local(&["25", "21.0.9", "21"], Some("21.0.9"));
+        snapshot
+            .inventory
+            .as_mut()
+            .unwrap()
+            .get_mut("java")
+            .unwrap()
+            .get_mut("25")
+            .unwrap()
+            .executable_exists = false;
+        app.update_local(snapshot);
+        app.official = true;
+        app.apply(Action::Quick(0));
+        app.apply(Action::Choice(0));
+        assert!(app.modal.is_none());
+        app.apply(Action::Quick(0));
+        app.apply(Action::Choice(1));
+        assert_eq!(app.selected, "21");
+        assert_eq!(app.error, "测试目录不可用");
+        assert_eq!(app.global_label(0), "21.0.9");
     }
 
     #[test]

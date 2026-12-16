@@ -592,7 +592,10 @@ impl Window {
         self.a.version_scrollbar = None;
         self.a.overlay_scrollbar = None;
         let modal = self.a.modal;
-        let popup = matches!(modal, Some(Modal::Draft | Modal::Projects | Modal::Folder));
+        let popup = matches!(
+            modal,
+            Some(Modal::Draft | Modal::Quick | Modal::More | Modal::Projects | Modal::Folder)
+        );
         let mut ui = Ui {
             a: &mut self.a,
             d: &d,
@@ -1085,6 +1088,7 @@ impl Window {
                     !matches!(
                         action,
                         Action::FolderRow(_)
+                            | Action::EnterFolder(_)
                             | Action::FolderToggle(_)
                             | Action::ScrollUp
                             | Action::ScrollDown
@@ -1548,6 +1552,38 @@ impl Window {
                     SetFocus(self.h);
                     return true;
                 }
+                if matches!(
+                    self.a.modal,
+                    Some(Modal::Quick | Modal::Draft | Modal::Projects)
+                ) && matches!(key, VK_UP | VK_DOWN | VK_HOME | VK_END)
+                {
+                    let visible = self
+                        .a
+                        .hits
+                        .iter()
+                        .filter(|(id, _)| matches!(id, Action::Choice(_)))
+                        .count();
+                    if visible > 0 {
+                        let last = visible + self.a.overlay_max_scroll - 1;
+                        let index = match (key, self.a.focus) {
+                            (VK_HOME, _) => 0,
+                            (VK_END, _) => last,
+                            (VK_DOWN, Some(Action::Choice(i))) => (i + 1).min(last),
+                            (VK_UP, Some(Action::Choice(i))) => i.saturating_sub(1).min(last),
+                            (VK_UP, _) => last,
+                            _ => 0,
+                        };
+                        self.a.overlay_scroll = self
+                            .a
+                            .overlay_scroll
+                            .min(index)
+                            .max((index + 1).saturating_sub(visible));
+                        self.a.focus = Some(Action::Choice(index));
+                        self.render();
+                        self.restore_focus();
+                        return true;
+                    }
+                }
                 if !editor && self.a.modal.is_none() && self.a.page == Page::Detail {
                     if self.a.tool < HOME_TOOLS
                         && matches!(self.a.focus, Some(Action::Local | Action::Official))
@@ -1583,7 +1619,11 @@ impl Window {
                 if !editor
                     && self.a.modal.is_none()
                     && self.a.page == Page::Project
-                    && let Some(Action::ProjectTool(i)) = self.a.focus
+                    && let Some(i) = (match self.a.focus {
+                        Some(Action::ProjectTool(i)) => Some(i),
+                        Some(Action::Draft) => Some(self.a.tool),
+                        _ => None,
+                    })
                     && matches!(key, VK_UP | VK_DOWN | VK_HOME | VK_END)
                 {
                     let index = match key {
@@ -1593,7 +1633,7 @@ impl Window {
                         _ => (i + 1).min(self.a.tools.len() - 1),
                     };
                     self.a.reveal_project_tool(index);
-                    self.a.focus = Some(Action::ProjectTool(index));
+                    self.a.focus = Some(self.a.project_picker_action(index));
                     self.render();
                     self.restore_focus();
                     return true;

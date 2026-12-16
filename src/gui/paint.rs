@@ -29,8 +29,7 @@ impl Text {
     const fn strong(size: i32) -> Self {
         Self { size, weight: 700 }
     }
-    pub const CAPTION: Self = Self::regular(12);
-    pub const NOTE: Self = Self::regular(13);
+    pub const NOTE: Self = Self::regular(14);
     pub const BODY: Self = Self::regular(14);
     pub const BODY_MEDIUM: Self = Self::medium(14);
     pub const NAV: Self = Self::regular(15);
@@ -40,26 +39,27 @@ impl Text {
     pub const DIALOG: Self = Self::strong(20);
     pub const HEADLINE: Self = Self::strong(22);
     pub const TOOL: Self = Self::strong(24);
-    pub const PAGE: Self = Self::strong(26);
+    pub const PAGE: Self = Self::strong(24);
+    pub const NUMBER: Self = Self::medium(32);
 }
 
-pub const BG: u32 = 0xfff8f9f7;
+pub const BG: u32 = 0xfff9faf8;
 pub const PAPER: u32 = 0xffffffff;
-pub const SIDE: u32 = 0xfff0f2ee;
+pub const SIDE: u32 = 0xffedf3ef;
 pub const SOFT: u32 = 0xfff0f3ef;
 pub const HOVER: u32 = 0xffe6ebe5;
-pub const LINE: u32 = 0xffe2e6df;
+pub const LINE: u32 = 0xffe9eeea;
 pub const BORDER: u32 = 0xffcdd4cc;
-pub const INK: u32 = 0xff252a26;
-pub const MUTED: u32 = 0xff69716a;
+pub const INK: u32 = 0xff202b25;
+pub const MUTED: u32 = 0xff505f57;
 pub const DISABLED: u32 = 0xff969e97;
 pub const SWITCH_OFF: u32 = 0xffb8b7b2;
 pub const SCROLL_THUMB: u32 = 0xff879289;
 
-pub const PRIMARY: u32 = 0xff285747;
+pub const PRIMARY: u32 = 0xff215943;
 pub const PRIMARY_HOVER: u32 = 0xff20483b;
 pub const PRIMARY_PRESSED: u32 = 0xff18392e;
-pub const PRIMARY_SOFT: u32 = 0xffe6efe9;
+pub const PRIMARY_SOFT: u32 = 0xffe4f2ea;
 pub const PRIMARY_SELECTED: u32 = 0xffd8e9df;
 pub const PRIMARY_TINT: u32 = 0xffcde3d6;
 pub const LINK: u32 = 0xff355d53;
@@ -68,7 +68,6 @@ pub const WARNING: u32 = 0xffb45309;
 pub const DANGER: u32 = 0xffdc2626;
 
 pub const TOOL_NOTE: u32 = 0xff59655e;
-const TOOL_GLOW: u32 = 0xffdce9e0;
 
 pub fn with_alpha(color: u32, alpha: u8) -> u32 {
     (color & 0x00ffffff) | ((alpha as u32) << 24)
@@ -375,9 +374,12 @@ impl Draw<'_> {
         self.rounded_box(b, rad, color, border, None)
     }
     pub fn tool_panel(&self, b: R, rad: f32, border: u32, glow: R) {
-        self.rounded_box(b, rad, PAPER, border, Some(glow))
+        self.tinted_panel(b, rad, border, glow, 0xffdce9e0);
     }
-    fn rounded_box(&self, b: R, rad: f32, color: u32, border: u32, glow: Option<R>) {
+    pub fn tinted_panel(&self, b: R, rad: f32, border: u32, glow: R, tint: u32) {
+        self.rounded_box(b, rad, PAPER, border, Some((glow, tint)))
+    }
+    fn rounded_box(&self, b: R, rad: f32, color: u32, border: u32, glow: Option<(R, u32)>) {
         if b.w <= 0. || b.h <= 0. || !self.g.visible(b.inset(-2.)) {
             return;
         }
@@ -402,14 +404,14 @@ impl Draw<'_> {
             GdipCreateSolidFill(color, &mut fill);
             GdipFillPath(self.g.0, fill.cast(), path);
             GdipDeleteBrush(fill.cast());
-            if let Some(e) = glow {
+            if let Some((e, tint)) = glow {
                 // Fill the rounded panel with an elliptical gradient centered on the artwork.
                 let mut ellipse = null_mut();
                 GdipCreatePath(FillModeWinding, &mut ellipse);
                 GdipAddPathEllipse(ellipse, e.x, e.y, e.w, e.h);
                 let mut brush = null_mut();
                 if GdipCreatePathGradientFromPath(ellipse, &mut brush) == 0 {
-                    GdipSetPathGradientCenterColor(brush, TOOL_GLOW);
+                    GdipSetPathGradientCenterColor(brush, tint);
                     let mut count = 1;
                     GdipSetPathGradientSurroundColorsWithCount(brush, &color, &mut count);
                     GdipFillPath(self.g.0, brush.cast(), path);
