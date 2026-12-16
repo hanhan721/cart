@@ -154,8 +154,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
     let p = GetWindowLongPtrW(h, GWLP_USERDATA) as *const Surface;
     let surf = p.as_ref();
     match m {
-        WM_NCCALCSIZE if w != 0 => {
-            if IsZoomed(h) != 0 {
+        WM_NCCALCSIZE => {
+            if w != 0 && IsZoomed(h) != 0 {
                 let rect = &mut *(l as *mut RECT);
                 let monitor = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
                 let mut info: MONITORINFO = zeroed();
@@ -166,6 +166,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             }
             0
         }
+        WM_NCACTIVATE => 1,
+        WM_NCPAINT => 0,
+        0x00AE | 0x00AF => 0, // WM_NCUAHDRAWCAPTION / WM_NCUAHDRAWFRAME
         WM_NCHITTEST if surf.is_some() => {
             let s = surf.unwrap();
             let (x, y) = coord(l);
