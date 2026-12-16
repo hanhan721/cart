@@ -3,9 +3,9 @@ use Action::*;
 
 fn project_status_color(status: VersionStatus, just_installed: bool) -> u32 {
     match status {
-        VersionStatus::Installed if just_installed => GREEN,
-        VersionStatus::Invalid | VersionStatus::Broken => RED,
-        VersionStatus::Missing | VersionStatus::NoOfficial => 0xff81501a,
+        VersionStatus::Installed if just_installed => SUCCESS,
+        VersionStatus::Invalid | VersionStatus::Broken => DANGER,
+        VersionStatus::Missing | VersionStatus::NoOfficial => WARNING,
         _ => MUTED,
     }
 }
@@ -13,6 +13,7 @@ fn project_status_color(status: VersionStatus, just_installed: bool) -> u32 {
 enum Button {
     Quiet,
     Primary,
+    Danger,
     Secondary,
     Accent,
     Soft,
@@ -40,7 +41,7 @@ impl Ui<'_, '_> {
     }
     fn ring(&self, id: Action, b: R, rad: f32) {
         if self.a.keyboard && self.a.focus == Some(id) {
-            self.d.box_(b.inset(2.), rad, 0, 0xff787065);
+            self.d.box_(b.inset(2.), rad, 0, PRIMARY);
         }
     }
     fn shadow(&self, b: R, rad: f32, level: f32) {
@@ -49,7 +50,7 @@ impl Ui<'_, '_> {
             self.d.box_(
                 b.inset(-v * 0.6).shift(0., v * 0.75),
                 rad + v * 0.6,
-                0x04392e21,
+                with_alpha(INK, 3),
                 0,
             );
         }
@@ -68,12 +69,13 @@ impl Ui<'_, '_> {
         let h = if disabled { 0. } else { self.hover(id) };
         let p = if disabled { 0. } else { self.press(id) };
         let (bg, ink, border) = match kind {
-            Button::Primary => (mix(RED, 0xff922913, h), PAPER, 0),
-            Button::Secondary => (mix(PAPER, SOFT, h), INK, 0xffdedbd5),
-            Button::Accent => (mix(PEACH, 0xfff5d9c9, h), RED, 0),
+            Button::Primary => (mix(PRIMARY, PRIMARY_HOVER, h), PAPER, 0),
+            Button::Danger => (mix(DANGER, 0xffb91c1c, h), PAPER, 0),
+            Button::Secondary => (mix(PAPER, SOFT, h), INK, LINE),
+            Button::Accent => (mix(PRIMARY_SOFT, PRIMARY_TINT, h), PRIMARY, 0),
             Button::Soft => (mix(SOFT, LINE, h), INK, 0),
-            Button::Disabled => (SOFT, 0xff89867f, 0),
-            Button::Quiet => (mix(0x00eeeae4, 0xffeeeae4, h), MUTED, 0),
+            Button::Disabled => (SOFT, DISABLED, 0),
+            Button::Quiet => (mix(with_alpha(HOVER, 0), HOVER, h), MUTED, 0),
         };
         let radius = if b.h <= 32. { 6. } else { 8. };
         self.d.box_(
@@ -81,10 +83,10 @@ impl Ui<'_, '_> {
             radius,
             mix(
                 bg,
-                if kind == Button::Primary {
-                    0xff78200f
-                } else {
-                    LINE
+                match kind {
+                    Button::Primary => PRIMARY_PRESSED,
+                    Button::Danger => 0xff991b1b,
+                    _ => LINE,
                 },
                 p,
             ),
@@ -172,9 +174,9 @@ impl Ui<'_, '_> {
             10.,
             PAPER,
             if self.a.active_edit == Some(id) {
-                0xff87847b
+                PRIMARY
             } else {
-                0xffd1cfc7
+                BORDER
             },
         );
         let left = if id == Search {
@@ -225,7 +227,7 @@ impl Ui<'_, '_> {
                 0.,
                 mix(
                     BG,
-                    if id == Close { 0xffc63529 } else { LINE },
+                    if id == Close { 0xffc42b1c } else { LINE },
                     self.hover(id),
                 ),
                 0,
@@ -233,7 +235,11 @@ impl Ui<'_, '_> {
             self.d.icon(
                 icon,
                 r(b.x + 15., b.y + (title - 14.) / 2., 14., 14.),
-                MUTED,
+                if id == Close {
+                    mix(MUTED, PAPER, self.hover(id))
+                } else {
+                    MUTED
+                },
             );
         }
         let side = w >= 790.;
@@ -269,34 +275,23 @@ impl Ui<'_, '_> {
             );
             self.hit(id, b);
             let hov = self.hover(id).max(self.press(id));
-            self.d.box_(
-                b,
-                9.,
-                if active {
-                    PAPER
-                } else {
-                    mix(SIDE, 0xffe9e6e0, hov)
-                },
-                0,
-            );
+            if active {
+                self.shadow(b, 9., 0.6);
+            }
+            self.d
+                .box_(b, 9., if active { PAPER } else { mix(SIDE, HOVER, hov) }, 0);
             self.d.icon(
                 ic,
                 r(b.x + 13., b.y + (b.h - 18.) / 2., 18., 18.),
-                if active { RED } else { MUTED },
+                if active { PRIMARY } else { MUTED },
             );
-            self.d.label(
-                r(b.x + 42., b.y, b.w - 43., b.h),
-                s,
-                Text::NAV,
-                if active { RED } else { INK },
-                0,
-            );
+            self.d
+                .label(r(b.x + 42., b.y, b.w - 43., b.h), s, Text::NAV, INK, 0);
             self.ring(id, b, 9.);
         }
         let by = h - 31.;
-        self.d.box_(r(0., by, w, 31.), 0., 0xfff7f6f2, 0);
+        self.d.box_(r(0., by, w, 31.), 0., mix(BG, SIDE, 0.4), 0);
         self.d.line(0., by, w, by, LINE, 1.);
-        self.d.box_(r(13., by + 13., 6., 6.), 3., GREEN, 0);
         let project_notice = (self.a.page == Page::Project)
             .then(|| self.a.projects.notice.as_ref())
             .flatten();
@@ -310,6 +305,16 @@ impl Ui<'_, '_> {
                     .or(self.a.globals_error.as_deref())
             })
             .flatten();
+        self.d.box_(
+            r(13., by + 13., 6., 6.),
+            3.,
+            if project_error.is_some() {
+                DANGER
+            } else {
+                SUCCESS
+            },
+            0,
+        );
         let status = project_error
             .or_else(|| project_notice.map(|(message, _)| message.as_str()))
             .unwrap_or(&self.a.status);
@@ -322,7 +327,11 @@ impl Ui<'_, '_> {
             ),
             status,
             Text::CAPTION,
-            if project_error.is_some() { RED } else { MUTED },
+            if project_error.is_some() {
+                DANGER
+            } else {
+                MUTED
+            },
             0,
         );
         if project_error.is_some() {
@@ -467,8 +476,6 @@ impl Ui<'_, '_> {
         let first = self.a.home_page * HOME_TOOLS;
         for (slot, i) in (first..self.a.tools.len()).take(HOME_TOOLS).enumerate() {
             let id = Tool(i);
-            let wash = tool_wash(i);
-            let tone = tool_tone(i);
             let origin = r(
                 b.x + (slot % 2) as f32 * (cw + gap),
                 b.y + head + (slot / 2) as f32 * (ch + gap),
@@ -483,8 +490,12 @@ impl Ui<'_, '_> {
             let a = origin.shift(0., -2. * hover).inset(self.press(id) * 1.5);
             let rad = if compact { 13. } else { 19. };
             self.shadow(a, rad, 0.65 + hover);
-            self.d
-                .box_(a, rad, wash, mix(0x30393123, 0x90746b59, hover));
+            self.d.tool_panel(
+                a,
+                rad,
+                mix(LINE, PRIMARY, hover),
+                r(a.x + a.w * 0.34, a.y - a.h * 0.5, a.w * 0.92, a.h * 1.8),
+            );
             let foot = if compact { 29. } else { 38. };
             let top = r(a.x, a.y, a.w, a.h - foot);
             let art = (top.h - 4.).min(a.w * 0.35).min(128.);
@@ -505,7 +516,7 @@ impl Ui<'_, '_> {
                 r(tx, ty, tw, if compact { 31. } else { 34. }),
                 &self.a.tools[i].name,
                 if compact { Text::HEADLINE } else { Text::TOOL },
-                tone,
+                INK,
                 0,
             );
             if !compact {
@@ -513,7 +524,7 @@ impl Ui<'_, '_> {
                     r(tx, ty + 34., tw, 19.),
                     self.a.tools[i].source,
                     Text::NOTE,
-                    tone,
+                    TOOL_NOTE,
                     0,
                 );
             }
@@ -522,7 +533,7 @@ impl Ui<'_, '_> {
             let current = self.a.is_current(i, &global);
             let placeholder = !current && !global.chars().any(|c| c.is_ascii_digit());
             self.d
-                .label(r(tx, gy, tw, 17.), "全局版本", Text::NOTE, tone, 0);
+                .label(r(tx, gy, tw, 17.), "全局版本", Text::NOTE, TOOL_NOTE, 0);
             self.d.label(
                 r(tx, gy + 17., tw, 28.),
                 &global,
@@ -533,17 +544,16 @@ impl Ui<'_, '_> {
                 } else {
                     Text::ITEM
                 },
-                if placeholder {
-                    mix(tone, wash, 0.25)
-                } else {
-                    tone
-                },
+                if placeholder { TOOL_NOTE } else { INK },
                 0,
             );
             let s = self.d.g.save();
             self.d.g.clip(r(a.x, a.y + a.h - foot, a.w, foot));
-            self.d.box_(a.inset(1.), rad, 0xccffffff, 0);
+            self.d.box_(a.inset(1.), rad, with_alpha(PAPER, 204), 0);
             self.d.g.restore(s);
+            let divider = a.y + a.h - foot;
+            self.d
+                .line(a.x + 1., divider, a.x + a.w - 1., divider, LINE, 1.);
             self.d.label(
                 r(tx, a.y + a.h - foot, a.w - 66., foot),
                 &if self.a.local_loading {
@@ -575,16 +585,15 @@ impl Ui<'_, '_> {
             );
             let dot = foot - 12.;
             let circle = r(a.x + a.w - dot - 11., a.y + a.h - foot + 6., dot, dot);
-            self.d.box_(circle, dot / 2., mix(wash, tone, hover), 0);
             self.d
-                .icon("next", circle.inset(dot * 0.25), mix(tone, PAPER, hover));
+                .box_(circle, dot / 2., mix(PRIMARY_SOFT, INK, hover), 0);
+            self.d
+                .icon("next", circle.inset(dot * 0.25), mix(INK, PAPER, hover));
             self.ring(id, a, rad);
         }
     }
     fn detail(&mut self, b: R) {
         let i = self.a.tool;
-        let wash = tool_wash(i);
-        let tone = tool_tone(i);
         let compact = b.h < 390.;
         let bar = if compact { 28. } else { 31. };
         self.button(
@@ -618,17 +627,17 @@ impl Ui<'_, '_> {
         }
         let hh = if compact { 61. } else { 99. };
         let hero = r(b.x, b.y + bar + 6., b.w, hh);
-        self.d
-            .gradient(hero, 17., wash, mix(wash, PAPER, 0.55), 0x22393123);
-        let decoration = self.d.g.save();
-        self.d.g.clip(hero.inset(3.));
-        self.d.box_(
-            r(hero.x - 39., hero.y - 50., 148., 148.),
-            74.,
-            0x28ffffff,
-            0x80ffffff,
+        self.d.tool_panel(
+            hero,
+            17.,
+            LINE,
+            r(
+                hero.x - hero.w * 0.21,
+                hero.y - hh * 0.8,
+                hero.w * 0.56,
+                hh * 2.7,
+            ),
         );
-        self.d.g.restore(decoration);
         let sz = hh * 0.85;
         self.d
             .art(i, r(hero.x + 10., hero.y + (hh - sz) / 2., sz, sz), 0.);
@@ -641,7 +650,7 @@ impl Ui<'_, '_> {
             ),
             &self.a.tools[i].name,
             if compact { Text::HEADLINE } else { Text::TOOL },
-            tone,
+            INK,
             0,
         );
         self.d.label(
@@ -653,17 +662,17 @@ impl Ui<'_, '_> {
             ),
             self.a.tools[i].source,
             Text::NOTE,
-            tone,
+            TOOL_NOTE,
             0,
         );
         let gx = hero.x + hero.w - 153.;
         self.d
-            .line(gx, hero.y + hh * 0.2, gx, hero.y + hh * 0.8, 0x30393123, 1.);
+            .line(gx, hero.y + hh * 0.2, gx, hero.y + hh * 0.8, BORDER, 1.);
         self.d.label(
             r(gx + 16., hero.y + hh * 0.12, 133., hh * 0.33),
             "账户全局版本",
             Text::NOTE,
-            tone,
+            TOOL_NOTE,
             0,
         );
         let gv = self.a.global_label(i);
@@ -679,11 +688,7 @@ impl Ui<'_, '_> {
             } else {
                 Text::ITEM
             },
-            if gv_placeholder {
-                mix(tone, wash, 0.25)
-            } else {
-                tone
-            },
+            if gv_placeholder { TOOL_NOTE } else { INK },
             0,
         );
         let tabs = hero.y + hh + 5.;
@@ -708,7 +713,7 @@ impl Ui<'_, '_> {
             if id == Local {
                 let badge = r(x + 68., tabs + (th - 20.) / 2., 25., 20.);
                 self.d
-                    .box_(badge, 7., if selected { PEACH } else { SOFT }, 0);
+                    .box_(badge, 7., if selected { PRIMARY_SOFT } else { SOFT }, 0);
                 self.d.label(
                     badge,
                     &self.a.local[i]
@@ -717,7 +722,7 @@ impl Ui<'_, '_> {
                         .count()
                         .to_string(),
                     Text::NOTE,
-                    if selected { RED } else { MUTED },
+                    if selected { PRIMARY } else { MUTED },
                     1,
                 );
             }
@@ -729,7 +734,7 @@ impl Ui<'_, '_> {
             self.d.box_(
                 r(x + 50. - 45. * strength, tabs + th - 2., 90. * strength, 3.),
                 1.5,
-                RED,
+                PRIMARY,
                 0,
             );
             self.ring(id, t, 8.);
@@ -803,7 +808,7 @@ impl Ui<'_, '_> {
                 r(b.x + 220., tabs, b.w - 387., th),
                 &cache_status,
                 Text::NOTE,
-                if failed { RED } else { MUTED },
+                if failed { DANGER } else { MUTED },
                 2,
             );
             self.field(Search, r(b.x, y, b.w - 348., 32.), "搜索版本号或系列");
@@ -883,11 +888,11 @@ impl Ui<'_, '_> {
                 self.a.keyboard && (self.a.focus == Some(id) || self.a.focus == Some(global));
             let opacity = if focused { 1. } else { self.hover(id) };
             let fill = if recent {
-                0xffe7f1e5
+                0xffdef7e7
             } else if current {
-                0xfff3f7f2
+                0xfff0fdf4
             } else {
-                mix(PAPER, 0xfffaf9f6, opacity)
+                mix(PAPER, PRIMARY_SOFT, opacity)
             };
             if recent || current || opacity > 0. {
                 self.d.box_(row.inset(1.), 10., fill, 0);
@@ -897,8 +902,11 @@ impl Ui<'_, '_> {
                     .line(b.x + 1., yy, b.x + b.w - 1. - gutter, yy, LINE, 1.);
             }
             if current {
-                self.d
-                    .icon("check", r(b.x + 16., yy + (rh - 16.) / 2., 16., 16.), GREEN);
+                self.d.icon(
+                    "check",
+                    r(b.x + 16., yy + (rh - 16.) / 2., 16., 16.),
+                    SUCCESS,
+                );
             }
             self.d
                 .label(r(b.x + 40., yy, 150., rh), ver, Text::VERSION, INK, 0);
@@ -913,7 +921,7 @@ impl Ui<'_, '_> {
                     badge,
                     "全局使用中",
                     Text::NOTE,
-                    GREEN,
+                    SUCCESS,
                     if self.a.official { 0 } else { 2 },
                 );
             }
@@ -928,7 +936,7 @@ impl Ui<'_, '_> {
                         "缺少可执行文件"
                     },
                     Text::NOTE,
-                    if installed { GREEN } else { RED },
+                    if installed { SUCCESS } else { DANGER },
                     0,
                 );
             }
@@ -973,7 +981,7 @@ impl Ui<'_, '_> {
             self.d.box_(
                 r(b.x, tabs + th + 3., b.w, b.y + b.h - tabs - th - 3.),
                 0.,
-                (((1. - self.a.tab_t) * 210.) as u32) << 24 | 0xfcfbf8,
+                with_alpha(BG, ((1. - self.a.tab_t) * 210.) as u8),
                 0,
             );
         }
@@ -983,9 +991,9 @@ impl Ui<'_, '_> {
             let offset = (track.h - height) * self.a.scroll as f32 / max_offset as f32;
             let thumb = r(track.x, track.y + offset, track.w, height);
             self.d
-                .box_(r(track.x + 6., track.y, 6., track.h), 3., 0xffe8e4dc, 0);
+                .box_(r(track.x + 6., track.y, 6., track.h), 3., LINE, 0);
             self.d
-                .box_(r(thumb.x + 6., thumb.y, 6., thumb.h), 3., 0xff8e8476, 0);
+                .box_(r(thumb.x + 6., thumb.y, 6., thumb.h), 3., SCROLL_THUMB, 0);
             if self.a.modal.is_none() {
                 self.a.version_scrollbar = Some(VersionScrollbar {
                     track,
@@ -1000,7 +1008,7 @@ impl Ui<'_, '_> {
             self.d.box_(
                 b.inset(-1.),
                 0.,
-                (fill & 0xffffff) | (((1. - opacity) * 255.) as u32) << 24,
+                with_alpha(fill, ((1. - opacity) * 255.) as u8),
                 0,
             );
         }
@@ -1028,9 +1036,9 @@ impl Ui<'_, '_> {
         let top = (track.h - height) * self.a.overlay_scroll as f32 / max_offset as f32;
         let thumb = r(track.x, track.y + top, track.w, height);
         self.d
-            .box_(r(track.x + 7., track.y, 3., track.h), 1.5, 0xffe8e4dc, 0);
+            .box_(r(track.x + 7., track.y, 3., track.h), 1.5, LINE, 0);
         self.d
-            .box_(r(thumb.x + 7., thumb.y, 3., thumb.h), 1.5, 0xff8e8476, 0);
+            .box_(r(thumb.x + 7., thumb.y, 3., thumb.h), 1.5, SCROLL_THUMB, 0);
         self.a.overlay_scrollbar = Some(VersionScrollbar {
             track,
             thumb,
@@ -1042,7 +1050,7 @@ impl Ui<'_, '_> {
         let t = if on { 1. } else { 0. };
         let sw = r(b.x + b.w - 34., b.y + (b.h - 20.) / 2., 34., 20.);
         self.d.box_(sw.inset(-2. * self.hover(id)), 12., SOFT, 0);
-        self.d.box_(sw, 10., mix(0xffa4a096, RED, t), 0);
+        self.d.box_(sw, 10., mix(SWITCH_OFF, PRIMARY, t), 0);
         self.d.box_(
             r(sw.x + 3. + 14. * t, sw.y + 3., 14., 14.).inset(self.press(id)),
             7.,
@@ -1064,8 +1072,8 @@ impl Ui<'_, '_> {
         self.d.box_(
             box_,
             4.,
-            if on { RED } else { PAPER },
-            if on { RED } else { 0xffaaa397 },
+            if on { PRIMARY } else { PAPER },
+            if on { PRIMARY } else { SCROLL_THUMB },
         );
         if on {
             self.d.icon("check", box_.inset(2.), PAPER);
@@ -1086,7 +1094,7 @@ impl Ui<'_, '_> {
         let size = if tight { 26. } else { 32. };
         let mid = b.y + (header - if tight { 6. } else { 12. }) / 2.;
         self.d
-            .icon("folder", r(b.x, mid - size / 2., size, size), 0xffb97821);
+            .icon("folder", r(b.x, mid - size / 2., size, size), MUTED);
         let directory = self.a.projects.directory.as_ref().ok();
         let name = directory.map_or_else(
             || "选择项目目录".into(),
@@ -1143,7 +1151,7 @@ impl Ui<'_, '_> {
             self.d.label(summary, label, Text::NOTE, MUTED, 2);
         } else if !self.a.projects.current_available() || self.a.inventory_error.is_some() {
             self.d
-                .label(summary, "本目录安装状态不可用", Text::NOTE, RED, 2);
+                .label(summary, "本目录安装状态不可用", Text::NOTE, DANGER, 2);
         } else if count > 0 {
             self.d.label(
                 r(right.x, split, right.w - 136., bar),
@@ -1240,15 +1248,19 @@ impl Ui<'_, '_> {
                 row.inset(1.),
                 radius,
                 if self.a.tool == i {
-                    mix(PEACH, PAPER, 0.2)
+                    mix(PRIMARY_SOFT, PAPER, 0.2)
                 } else {
                     mix(PAPER, SOFT, self.hover(id))
                 },
                 0,
             );
             if self.a.tool == i {
-                self.d
-                    .box_(r(row.x + 2., row.y + rh * 0.25, 3., rh * 0.5), 1.5, RED, 0);
+                self.d.box_(
+                    r(row.x + 2., row.y + rh * 0.25, 3., rh * 0.5),
+                    1.5,
+                    PRIMARY,
+                    0,
+                );
             }
             self.d
                 .art(i, r(row.x + 7., row.y + (rh - 33.) / 2., 33., 33.), 0.);
@@ -1598,7 +1610,7 @@ impl Ui<'_, '_> {
                 r(x + 84., actions, w - 184., button),
                 "已保存",
                 Text::NOTE,
-                GREEN,
+                SUCCESS,
                 2,
             );
         }
@@ -1714,7 +1726,7 @@ impl Ui<'_, '_> {
             let val = self.a.switches[i];
             self.d
                 .box_(sw.inset(-2. * self.hover(Toggle(i))), 16., SOFT, 0);
-            self.d.box_(sw, 13., mix(0xffa4a096, RED, val), 0);
+            self.d.box_(sw, 13., mix(SWITCH_OFF, PRIMARY, val), 0);
             self.d.box_(
                 r(sw.x + 4. + 18. * val, sw.y + 4., 18., 18.).inset(self.press(Toggle(i))),
                 9.,
@@ -1732,7 +1744,7 @@ impl Ui<'_, '_> {
                     "● 已关闭"
                 },
                 Text::NOTE,
-                if self.a.settings[i] { GREEN } else { MUTED },
+                if self.a.settings[i] { SUCCESS } else { MUTED },
                 2,
             );
             y += rh;
@@ -1928,7 +1940,7 @@ impl Ui<'_, '_> {
         self.clip = r(0., 0., self.w, self.h);
         self.hit(Cancel, self.clip);
         self.shadow(panel, 13., 2.);
-        self.d.box_(panel, 13., PAPER, 0xffd1cfc7);
+        self.d.box_(panel, 13., PAPER, BORDER);
         let yy = panel.y + head;
         if folder {
             self.field(
@@ -1986,7 +1998,7 @@ impl Ui<'_, '_> {
                     let tx = row.x + 26. + entry.depth as f32 * 16.;
                     let (label, ink) = match placeholder {
                         FolderPlaceholder::Loading => ("正在读取…".to_owned(), MUTED),
-                        FolderPlaceholder::Error(error) => (format!("无法读取：{error}"), RED),
+                        FolderPlaceholder::Error(error) => (format!("无法读取：{error}"), DANGER),
                     };
                     self.d.label(
                         r(tx, row.y, row.x + row.w - tx - 8., row.h),
@@ -2011,7 +2023,7 @@ impl Ui<'_, '_> {
                     row,
                     7.,
                     if on {
-                        0xfff4dccf
+                        PRIMARY_SELECTED
                     } else {
                         mix(PAPER, SOFT, hover)
                     },
@@ -2022,7 +2034,7 @@ impl Ui<'_, '_> {
                         if entry.expanded { "down" } else { "next" },
                         r(toggle.x + 4., row.y + (row.h - 14.) / 2., 14., 14.),
                         if on {
-                            RED
+                            PRIMARY
                         } else {
                             mix(MUTED, INK, self.hover(toggle_id))
                         },
@@ -2069,7 +2081,7 @@ impl Ui<'_, '_> {
                     r(x + 12., panel.y + height - 26., width - 24., 20.),
                     &self.a.error,
                     Text::NOTE,
-                    RED,
+                    DANGER,
                     0,
                 );
             }
@@ -2107,7 +2119,7 @@ impl Ui<'_, '_> {
                 row,
                 8.,
                 if on {
-                    PEACH
+                    PRIMARY_SOFT
                 } else {
                     mix(PAPER, SOFT, self.hover(id))
                 },
@@ -2126,7 +2138,7 @@ impl Ui<'_, '_> {
                 self.d.icon(
                     "folder",
                     r(row.x + 7., row.y + (rh - 17.) / 2., 17., 17.),
-                    if on { RED } else { MUTED },
+                    if on { PRIMARY } else { MUTED },
                 );
             }
             let tx = row.x + if draft { 14. } else { 32. };
@@ -2149,7 +2161,7 @@ impl Ui<'_, '_> {
                 self.d.icon(
                     "check",
                     r(row.x + row.w - 23., row.y + (rh - 15.) / 2., 15., 15.),
-                    RED,
+                    PRIMARY,
                 );
             }
             self.ring(id, row, 8.);
@@ -2166,7 +2178,7 @@ impl Ui<'_, '_> {
                 r(x + 8., panel.y + height - 27., width - 16., 24.),
                 &self.a.error,
                 Text::NOTE,
-                RED,
+                DANGER,
                 0,
             );
         }
@@ -2176,7 +2188,7 @@ impl Ui<'_, '_> {
         self.a.edit = None;
         self.clip = r(0., 0., self.w, self.h);
         self.d
-            .box_(self.clip, 0., ((64. * t) as u32) << 24 | 0x302c25, 0);
+            .box_(self.clip, 0., with_alpha(INK, (64. * t) as u8), 0);
         let i = self.a.tool;
         let tool = self.a.tools[i].name.clone();
         let v = self.a.selected.clone();
@@ -2294,12 +2306,15 @@ impl Ui<'_, '_> {
         self.d.g.scale(zoom, zoom);
         self.d.g.translate(-self.w / 2., -self.h / 2.);
         self.shadow(b, 22., 3.);
-        self.d.box_(b, 22., PAPER, 0xffcdc7bb);
+        self.d.box_(b, 22., PAPER, BORDER);
         let saved = self.d.g.save();
         self.d.g.clip(r(b.x, b.y, b.w, head));
-        let wash = if accent { tool_wash(i) } else { 0xfff0ede5 };
-        self.d
-            .gradient(b.inset(1.), 21., wash, mix(wash, PAPER, 0.55), 0);
+        if accent {
+            self.d
+                .tool_panel(b.inset(1.), 21., 0, r(b.x - 97., b.y - 60., 280., 200.));
+        } else {
+            self.d.box_(b.inset(1.), 21., SOFT, 0);
+        }
         self.d.g.restore(saved);
         let mark = r(b.x + 19., b.y + 15., 47., 47.);
         self.d.box_(mark, 14., 0xcfffffff, 0);
@@ -2363,25 +2378,25 @@ impl Ui<'_, '_> {
                         68.,
                     );
                     self.hit(id, row);
-                    self.d.box_(
+                    self.d.tool_panel(
                         row.inset(self.press(id)),
                         14.,
-                        mix(WASH[k], LINE, self.hover(id) * 0.3),
-                        0x23393123,
+                        mix(LINE, PRIMARY, self.hover(id)),
+                        r(row.x - 51., row.y - 26., 160., 120.),
                     );
                     self.d.art(k, r(row.x + 7., row.y + 12., 43., 43.), 0.);
                     self.d.label(
                         r(row.x + 55., row.y + 7., row.w - 78., 29.),
                         &self.a.tools[k].name,
                         Text::SECTION,
-                        TONE[k],
+                        INK,
                         0,
                     );
                     self.d.label(
                         r(row.x + 55., row.y + 35., row.w - 75., 21.),
                         &format!("已安装 {} 个版本", self.a.local[k].len()),
                         Text::NOTE,
-                        MUTED,
+                        TOOL_NOTE,
                         0,
                     );
                     self.d
@@ -2488,7 +2503,8 @@ impl Ui<'_, '_> {
                             let fraction = (done as f64 / total.max(1) as f64).clamp(0., 1.) as f32;
                             let bar = r(x, y + 55., cw, 8.);
                             self.d.box_(bar, 4., SOFT, 0);
-                            self.d.box_(r(x, bar.y, cw * fraction, bar.h), 4., GREEN, 0);
+                            self.d
+                                .box_(r(x, bar.y, cw * fraction, bar.h), 4., SUCCESS, 0);
                             format!("{:.1} / {:.1} MiB", mib(done), mib(total))
                         } else {
                             format!("{:.1} MiB", mib(done))
@@ -2669,7 +2685,7 @@ impl Ui<'_, '_> {
                 );
                 if let Err(error) = &self.a.root {
                     self.d
-                        .label(r(x, y + 178., cw, 26.), error, Text::NOTE, RED, 0);
+                        .label(r(x, y + 178., cw, 26.), error, Text::NOTE, DANGER, 0);
                 }
                 ok = "导入 ZIP";
             }
@@ -2794,6 +2810,8 @@ impl Ui<'_, '_> {
                     "",
                     if disabled {
                         Button::Disabled
+                    } else if m == Modal::Remove {
+                        Button::Danger
                     } else {
                         Button::Primary
                     },
@@ -2824,8 +2842,13 @@ impl Ui<'_, '_> {
                 );
             }
             if !self.a.error.is_empty() && !matches!(m, Modal::InstallError | Modal::Rules) {
-                self.d
-                    .label(r(x, by - 24., cw, 22.), &self.a.error, Text::NOTE, RED, 0);
+                self.d.label(
+                    r(x, by - 24., cw, 22.),
+                    &self.a.error,
+                    Text::NOTE,
+                    DANGER,
+                    0,
+                );
             }
         }
         self.d.g.restore(state);

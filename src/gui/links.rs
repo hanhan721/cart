@@ -1,5 +1,5 @@
 //! Selectable read-only values. Only filesystem paths can open in Explorer.
-use super::paint::{Draw, INK, R, Text, r, wide};
+use super::paint::{Draw, INK, LINK, PRIMARY, PRIMARY_TINT, R, Text, r, wide, with_alpha};
 use std::{collections::HashMap, ops::Range, path::Path, process::Command};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -20,7 +20,6 @@ pub enum PathId {
 }
 
 pub(super) const LINE_HEIGHT: f32 = 20.;
-const LINK: u32 = 0xff2867a8;
 
 struct Line {
     // (UTF-8 byte offset, horizontal caret position in logical pixels)
@@ -143,8 +142,18 @@ impl Links {
         if field.max_scroll() > 0 {
             let height = (b.h * field.rows() as f32 / field.lines.len() as f32).max(5.);
             let top = b.y + (b.h - height) * field.first as f32 / field.max_scroll() as f32;
-            d.box_(r(b.x + b.w - 4., b.y, 3., b.h), 1.5, 0x182867a8, 0);
-            d.box_(r(b.x + b.w - 4., top, 3., height), 1.5, 0x982867a8, 0);
+            d.box_(
+                r(b.x + b.w - 4., b.y, 3., b.h),
+                1.5,
+                with_alpha(PRIMARY, 24),
+                0,
+            );
+            d.box_(
+                r(b.x + b.w - 4., top, 3., height),
+                1.5,
+                with_alpha(PRIMARY, 152),
+                0,
+            );
         }
         let selected = self.selection.as_ref().filter(|s| s.0 == id);
         for (row, line) in field
@@ -164,7 +173,7 @@ impl Links {
                 let x = line.x(range.start);
                 let width = line.x(range.end) - x;
                 if width > 0. {
-                    d.box_(r(b.x + x, y, width, h), 2., 0xffcde4ff, 0);
+                    d.box_(r(b.x + x, y, width, h), 2., PRIMARY_TINT, 0);
                 }
             }
             let start = line.stops[0].0;

@@ -641,7 +641,7 @@ impl Window {
                         0.
                     };
                     d.g.image(&tr.image, area.shift(outgoing * eased, 0.), source);
-                    d.box_(area, 0., ((120. * eased) as u32) << 24 | 0xfcfbf8, 0);
+                    d.box_(area, 0., with_alpha(BG, (120. * eased) as u8), 0);
                     if slide {
                         let dx = if tr.to == Page::Detail {
                             area.w
@@ -663,7 +663,7 @@ impl Window {
                         .map(|(_, b)| *b);
             }
             if elapsed < 1. && !slide {
-                d.box_(area, 0., (((1. - eased) * 220.) as u32) << 24 | 0xfcfbf8, 0);
+                d.box_(area, 0., with_alpha(BG, ((1. - eased) * 220.) as u8), 0);
             }
             d.g.restore(page_state);
             // Returning reveals the inventory underneath the departing details.

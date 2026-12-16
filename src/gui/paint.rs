@@ -43,23 +43,35 @@ impl Text {
     pub const PAGE: Self = Self::strong(26);
 }
 
-pub const BG: u32 = 0xfffcfbf8;
+pub const BG: u32 = 0xfff8f9f7;
 pub const PAPER: u32 = 0xffffffff;
-pub const SIDE: u32 = 0xfff2f0eb;
-pub const SOFT: u32 = 0xfff5f3ef;
-pub const LINE: u32 = 0xffe5e2dc;
-pub const INK: u32 = 0xff282823;
-pub const MUTED: u32 = 0xff68665f;
-pub const RED: u32 = 0xffb6371e;
-pub const PEACH: u32 = 0xfffbebe3;
-pub const GREEN: u32 = 0xff326447;
-pub const WASH: [u32; 4] = [0xfff9e8d9, 0xffe8eedf, 0xffe4eef1, 0xfff7efd9];
-pub const TONE: [u32; 4] = [0xff4e3024, 0xff2c442e, 0xff254450, 0xff534424];
-pub fn tool_wash(i: usize) -> u32 {
-    WASH.get(i).copied().unwrap_or(SOFT)
-}
-pub fn tool_tone(i: usize) -> u32 {
-    TONE.get(i).copied().unwrap_or(INK)
+pub const SIDE: u32 = 0xfff0f2ee;
+pub const SOFT: u32 = 0xfff0f3ef;
+pub const HOVER: u32 = 0xffe6ebe5;
+pub const LINE: u32 = 0xffe2e6df;
+pub const BORDER: u32 = 0xffcdd4cc;
+pub const INK: u32 = 0xff252a26;
+pub const MUTED: u32 = 0xff69716a;
+pub const DISABLED: u32 = 0xff969e97;
+pub const SWITCH_OFF: u32 = 0xffb8b7b2;
+pub const SCROLL_THUMB: u32 = 0xff879289;
+
+pub const PRIMARY: u32 = 0xff285747;
+pub const PRIMARY_HOVER: u32 = 0xff20483b;
+pub const PRIMARY_PRESSED: u32 = 0xff18392e;
+pub const PRIMARY_SOFT: u32 = 0xffe6efe9;
+pub const PRIMARY_SELECTED: u32 = 0xffd8e9df;
+pub const PRIMARY_TINT: u32 = 0xffcde3d6;
+pub const LINK: u32 = 0xff355d53;
+pub const SUCCESS: u32 = 0xff347d58;
+pub const WARNING: u32 = 0xffb45309;
+pub const DANGER: u32 = 0xffdc2626;
+
+pub const TOOL_NOTE: u32 = 0xff59655e;
+const TOOL_GLOW: u32 = 0xffdce9e0;
+
+pub fn with_alpha(color: u32, alpha: u8) -> u32 {
+    (color & 0x00ffffff) | ((alpha as u32) << 24)
 }
 pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     [0, 8, 16, 24].into_iter().fold(0, |v, s| {
@@ -360,9 +372,12 @@ impl Draw<'_> {
             .collect()
     }
     pub fn box_(&self, b: R, rad: f32, color: u32, border: u32) {
-        self.gradient(b, rad, color, color, border)
+        self.rounded_box(b, rad, color, border, None)
     }
-    pub fn gradient(&self, b: R, rad: f32, a: u32, z: u32, border: u32) {
+    pub fn tool_panel(&self, b: R, rad: f32, border: u32, glow: R) {
+        self.rounded_box(b, rad, PAPER, border, Some(glow))
+    }
+    fn rounded_box(&self, b: R, rad: f32, color: u32, border: u32, glow: Option<R>) {
         if b.w <= 0. || b.h <= 0. || !self.g.visible(b.inset(-2.)) {
             return;
         }
@@ -383,24 +398,25 @@ impl Draw<'_> {
                 }
                 GdipClosePathFigure(path);
             }
-            let brush = if a == z {
-                let mut v = null_mut();
-                GdipCreateSolidFill(a, &mut v);
-                v.cast()
-            } else {
-                let mut v = null_mut();
-                GdipCreateLineBrushFromRect(
-                    &b.raw(),
-                    a,
-                    z,
-                    LinearGradientModeHorizontal,
-                    WrapModeTileFlipXY,
-                    &mut v,
-                );
-                v.cast()
-            };
-            GdipFillPath(self.g.0, brush, path);
-            GdipDeleteBrush(brush);
+            let mut fill = null_mut();
+            GdipCreateSolidFill(color, &mut fill);
+            GdipFillPath(self.g.0, fill.cast(), path);
+            GdipDeleteBrush(fill.cast());
+            if let Some(e) = glow {
+                // Fill the rounded panel with an elliptical gradient centered on the artwork.
+                let mut ellipse = null_mut();
+                GdipCreatePath(FillModeWinding, &mut ellipse);
+                GdipAddPathEllipse(ellipse, e.x, e.y, e.w, e.h);
+                let mut brush = null_mut();
+                if GdipCreatePathGradientFromPath(ellipse, &mut brush) == 0 {
+                    GdipSetPathGradientCenterColor(brush, TOOL_GLOW);
+                    let mut count = 1;
+                    GdipSetPathGradientSurroundColorsWithCount(brush, &color, &mut count);
+                    GdipFillPath(self.g.0, brush.cast(), path);
+                    GdipDeleteBrush(brush.cast());
+                }
+                GdipDeletePath(ellipse);
+            }
             if border != 0 {
                 let mut pen = null_mut();
                 GdipCreatePen1(border, 1., UnitPixel, &mut pen);
@@ -526,7 +542,7 @@ impl Draw<'_> {
         }
     }
     pub fn art(&self, i: usize, b: R, angle: f32) {
-        if i >= WASH.len() {
+        if i >= super::model::HOME_TOOLS {
             self.icon("tools", b.inset(b.w * 0.27), MUTED);
             return;
         }
