@@ -20,7 +20,8 @@ if ($identity.User.Value -ne $ExpectedUserSid -or
 $profileRecord = Get-ItemPropertyValue -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$ExpectedUserSid" -Name ProfileImagePath
 $profileRoot = [Environment]::ExpandEnvironmentVariables($profileRecord).TrimEnd('\') + '\'
 $programs = [Environment]::GetFolderPath('Programs')
-foreach ($path in @($env:USERPROFILE, $env:LOCALAPPDATA, $programs, $PROFILE.CurrentUserAllHosts)) {
+$desktop = [Environment]::GetFolderPath('DesktopDirectory')
+foreach ($path in @($env:USERPROFILE, $env:LOCALAPPDATA, $programs, $desktop, $PROFILE.CurrentUserAllHosts)) {
     if (!$path -or !(($path.TrimEnd('\') + '\').StartsWith($profileRoot, [StringComparison]::OrdinalIgnoreCase))) {
         throw 'The isolated account must have a loaded Windows profile and matching environment and Start menu paths.'
     }
@@ -47,8 +48,9 @@ $work = (New-Item -ItemType Directory -Path $Work).FullName
 $profileFile = if ($ProbeShell) { Join-Path $work 'probe-profile.ps1' } else { $PROFILE.CurrentUserAllHosts }
 $shortcut = Join-Path $programs 'cart/Cart PowerShell.lnk'
 $guiShortcut = Join-Path $programs 'cart/Cart.lnk'
+$desktopShortcut = Join-Path $desktop 'Cart.lnk'
 if ((Test-Path $state) -or (Test-Path -LiteralPath $profileFile) -or (Test-Path -LiteralPath $desktopProfile) -or
-    (Test-Path -LiteralPath $shortcut) -or (Test-Path -LiteralPath $guiShortcut) -or
+    (Test-Path -LiteralPath $shortcut) -or (Test-Path -LiteralPath $guiShortcut) -or (Test-Path -LiteralPath $desktopShortcut) -or
     ('AutoRun' -in (Get-Item -LiteralPath $cmdSettings -ErrorAction Ignore).Property)) {
     throw 'Run this test from an isolated Windows user account with no cart installation, PowerShell profile, or CMD AutoRun.'
 }
@@ -85,7 +87,7 @@ function Assert-UserSetting($Name, $Value, $Kind) {
     }
 }
 
-function Invoke-Installer([string]$Name, [string]$Installer = $Setup, [switch]$TemporaryLog, [switch]$ShimConflict, [string]$DaemonOption, [string]$Language = 'english', [string]$StartupNotice, [string]$ExpectedFailure) {
+function Invoke-Installer([string]$Name, [string]$Installer = $Setup, [switch]$TemporaryLog, [switch]$ShimConflict, [string]$DaemonOption, [string]$Language = 'english', [string]$StartupNotice, [string]$ExpectedFailure, [switch]$SkipDesktopShortcut) {
     $log = Join-Path $work "$Name.log"
     $logging = "/LOG=`"$log`""
     if ($TemporaryLog) {
@@ -96,6 +98,7 @@ function Invoke-Installer([string]$Name, [string]$Installer = $Setup, [switch]$T
     $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LANG=$Language", "/DIR=`"$app`"", $logging)
     if ($DaemonOption -ne '') { $arguments += "/CARTDAEMON=$DaemonOption" }
     if ($StartupNotice -ne '') { $arguments += "/CARTSTARTUPNOTICE=$StartupNotice" }
+    if ($SkipDesktopShortcut) { $arguments += '/MERGETASKS=!desktopicon' }
     $result = Start-Process -FilePath $Installer -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
     if ($ShimConflict) {
         if ($result.ExitCode -eq 0 -or (Get-Content -Raw -LiteralPath $log) -notmatch 'already exists and is not (the Java|a) launcher|已存在，且不是此安装管理的( Java )?启动器') {
@@ -148,7 +151,8 @@ function Invoke-Uninstall([string]$Name) {
         throw 'Uninstall did not preserve the original profile bytes.'
     }
     if (Test-Path -LiteralPath $shortcut) { throw 'Uninstall did not remove the cart shortcut.' }
-    if (Test-Path -LiteralPath $guiShortcut) { throw 'Uninstall did not remove the Cart desktop shortcut.' }
+    if (Test-Path -LiteralPath $guiShortcut) { throw 'Uninstall did not remove the Cart Start menu shortcut.' }
+    if (Test-Path -LiteralPath $desktopShortcut) { throw 'Uninstall did not remove the Cart desktop shortcut.' }
     if (!(Test-Path -LiteralPath (Join-Path $data 'java/keep.txt'))) { throw 'Uninstall removed tool data.' }
     if ((Get-Content -Raw -LiteralPath (Join-Path $data 'tools.toml')) -notmatch 'tools.probe' -or
         !(Test-Path -LiteralPath (Join-Path $project 'cart.toml'))) { throw 'Uninstall removed Cart rules or project config.' }
@@ -222,9 +226,10 @@ if ($PreviousSetup) {
     $log = Invoke-Installer first-install -Language chinesesimplified
 }
 if ($log.Content -notmatch 'Skipping Windows Defender exclusion in silent setup\.') { throw 'Silent setup did not skip the Windows Defender exclusion.' }
-$link = (New-Object -ComObject WScript.Shell).CreateShortcut($guiShortcut)
-if (!(Test-Path -LiteralPath $gui) -or !(Test-Path -LiteralPath $guiShortcut) -or $link.TargetPath -ne $gui) {
-    throw 'The Cart desktop shortcut does not point to the installed GUI.'
+foreach ($guiLink in @($guiShortcut, $desktopShortcut)) {
+    if (!(Test-Path -LiteralPath $guiLink) -or (New-Object -ComObject WScript.Shell).CreateShortcut($guiLink).TargetPath -ne $gui) {
+        throw "Setup did not create a shortcut to the installed GUI: $guiLink"
+    }
 }
 if ($log.Content -notmatch 'PowerShell 检测结果：7\.[0-9.]+ FullLanguage RemoteSigned') { throw 'Supported PowerShell was not reported in Chinese.' }
 if ((Get-Content -Raw -LiteralPath $languageFile) -cne 'zh-CN') { throw 'Setup did not save the Chinese language choice.' }
@@ -369,7 +374,8 @@ Invoke-Uninstall first-uninstall
 if (!(Test-Path -LiteralPath $log.Path)) { throw 'Uninstall removed an explicitly named setup log.' }
 
 $env:PSExecutionPolicyPreference = 'Restricted'
-$log = Invoke-Installer restricted-install
+$log = Invoke-Installer restricted-install -SkipDesktopShortcut
+if (Test-Path -LiteralPath $desktopShortcut) { throw 'Setup created the Cart desktop shortcut after opting out.' }
 if ($log.Content -notmatch 'PowerShell probe: 7\.[0-9.]+ FullLanguage Restricted') { throw 'Restricted policy was not detected.' }
 if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($profileFile)) -ne $originalProfile) {
     throw 'The restricted installation changed the user profile.'

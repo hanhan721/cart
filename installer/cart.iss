@@ -144,6 +144,9 @@ english.ProfileRemoveLog=Could not remove the cart startup block from %1
 chinesesimplified.TempLogRecordFailed=无法记录供卸载时清理的临时安装日志。
 english.TempLogRecordFailed=Could not record the temporary setup log for uninstall.
 
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+
 [Files]
 Source: "{#SetupHelper}"; Flags: dontcopy
 Source: "{#CartExe}"; DestName: "cart-daemon-stop.exe"; Flags: dontcopy
@@ -158,6 +161,7 @@ Source: "cart-cmd-notice.cmd"; DestDir: "{app}\setup"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\cart\Cart"; Filename: "{app}\cart-gui.exe"; WorkingDir: "{%USERPROFILE}"
+Name: "{userdesktop}\Cart"; Filename: "{app}\cart-gui.exe"; WorkingDir: "{%USERPROFILE}"; Tasks: desktopicon
 Name: "{userprograms}\cart\Cart PowerShell"; Filename: "{code:PowerShellExecutable}"; Parameters: "-NoLogo -NoProfile -NoExit -Command ""{code:ActivationCode}"""; WorkingDir: "{%USERPROFILE}"; Check: WantShortcut
 
 [Registry]
