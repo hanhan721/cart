@@ -147,7 +147,7 @@ fn refresh_manages_custom_commands_by_executable_name() {
     install_probe(&installation.join("bin/clang-new.exe"));
     fs::write(
         &rules,
-        "[tools.llvm]\nexe = 'bin/clang.exe'\nhome_env = ['COMPILER_HOME']\n",
+        "[tools.llvm]\nshim = true\nexe = 'bin/clang.exe'\nhome_env = ['COMPILER_HOME']\n",
     )
     .unwrap();
     cart_command_succeeds(&fixture, &cart, "refresh");
@@ -172,7 +172,11 @@ fn refresh_manages_custom_commands_by_executable_name() {
     assert!(stdout.contains(&format!("COMPILER_HOME={}", installation.display())));
     assert!(stdout.contains("arg=exec"));
 
-    fs::write(&rules, "[tools.llvm]\nexe = 'bin/clang-new.exe'\n").unwrap();
+    fs::write(
+        &rules,
+        "[tools.llvm]\nshim = true\nexe = 'bin/clang-new.exe'\n",
+    )
+    .unwrap();
     cart_command_succeeds(&fixture, &cart, "refresh");
     assert!(!clang.exists());
     assert!(clang_new.is_file());
@@ -187,7 +191,7 @@ fn refresh_manages_custom_commands_by_executable_name() {
     cart_command_succeeds(&fixture, &cart, "--upgrade-shims");
     assert_eq!(fs::read(&cart).unwrap(), fs::read(&clang_new).unwrap());
 
-    fs::remove_file(&rules).unwrap();
+    fs::write(&rules, "[tools.llvm]\nexe='bin/clang-new.exe'\n").unwrap();
     cart_command_succeeds(&fixture, &cart, "refresh");
     assert!(!clang_new.exists());
 }
@@ -199,20 +203,28 @@ fn refresh_and_uninstall_preserve_conflicting_external_files() {
     let rules = fixture.tools.join("tools.toml");
     let occupied = fixture.shims.join("occupied.exe");
     fs::write(&occupied, b"external").unwrap();
-    fs::write(&rules, "[tools.example]\nexe = 'bin/occupied.exe'\n").unwrap();
+    fs::write(
+        &rules,
+        "[tools.example]\nshim = true\nexe = 'bin/occupied.exe'\n",
+    )
+    .unwrap();
     assert_error(
         fixture.command(&cart).arg("refresh").output().unwrap(),
         &["occupied.exe", "not managed by Cart"],
     );
     assert_eq!(fs::read(&occupied).unwrap(), b"external");
-    fs::write(&rules, "[tools.example]\nexe = 'bin/Go.EXE'\n").unwrap();
+    fs::write(&rules, "[tools.example]\nshim = true\nexe = 'bin/Go.EXE'\n").unwrap();
     assert_error(
         fixture.command(&cart).arg("refresh").output().unwrap(),
         &["example", "cannot be used as a Cart shim name"],
     );
     let gui = fixture.shims.join("cart-gui.exe");
     fs::write(&gui, b"desktop application").unwrap();
-    fs::write(&rules, "[tools.example]\nexe = 'bin/Cart-GUI.exe'\n").unwrap();
+    fs::write(
+        &rules,
+        "[tools.example]\nshim = true\nexe = 'bin/Cart-GUI.exe'\n",
+    )
+    .unwrap();
     assert_error(
         fixture.command(&cart).arg("refresh").output().unwrap(),
         &["example", "cannot be used as a Cart shim name"],
@@ -220,7 +232,7 @@ fn refresh_and_uninstall_preserve_conflicting_external_files() {
     assert_eq!(fs::read(gui).unwrap(), b"desktop application");
     fs::write(
         &rules,
-        "[tools.alpha]\nexe = 'bin/demo.exe'\n[tools.beta]\nexe = 'DEMO.exe'\n",
+        "[tools.alpha]\nshim = true\nexe = 'bin/demo.exe'\n[tools.beta]\nshim = true\nexe = 'DEMO.exe'\n",
     )
     .unwrap();
     assert_error(
@@ -229,7 +241,7 @@ fn refresh_and_uninstall_preserve_conflicting_external_files() {
     );
     fs::write(
         &rules,
-        "[tools.alpha]\nexe = 'alpha.exe'\n[tools.beta]\nexe = 'beta.exe'\n",
+        "[tools.alpha]\nshim = true\nexe = 'alpha.exe'\n[tools.beta]\nshim = true\nexe = 'beta.exe'\n",
     )
     .unwrap();
     cart_command_succeeds(&fixture, &cart, "refresh");

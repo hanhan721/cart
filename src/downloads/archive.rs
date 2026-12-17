@@ -192,7 +192,7 @@ pub(super) fn recover(destination: &Path, backup: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn installation_exists(path: &Path) -> io::Result<bool> {
+pub(super) fn installation_exists(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_dir() => Ok(true),
         Ok(_) => Err(io::Error::new(

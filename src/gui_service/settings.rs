@@ -47,7 +47,7 @@ fn directory() -> Result<PathBuf> {
         .to_owned())
 }
 
-fn ordinary(path: &Path, directory: bool) -> io::Result<bool> {
+pub(super) fn ordinary(path: &Path, directory: bool) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(metadata)
             if metadata.file_attributes() & REPARSE_POINT == 0
@@ -387,7 +387,14 @@ pub fn load_rules(root: &Path) -> std::result::Result<RulesFile, String> {
 }
 
 pub fn save_rules(file: &RulesFile, edited: &str) -> std::result::Result<bool, String> {
-    let save = || -> Result<bool> {
+    save_with_icon(file, edited, None).map(|(changed, _)| changed)
+}
+pub fn save_with_icon(
+    file: &RulesFile,
+    edited: &str,
+    upload: Option<&super::custom::Upload>,
+) -> std::result::Result<(bool, bool), String> {
+    let save = || -> Result<(bool, bool)> {
         let path = &file.path;
         let root = path.parent().ok_or("工具目录无效。")?;
         tools::check_root(root)?;
@@ -404,11 +411,15 @@ pub fn save_rules(file: &RulesFile, edited: &str) -> std::result::Result<bool, S
         let normalize = |text: &str| text.replace("\r\n", "\n");
         // A Win32 multiline edit can normalize newlines before returning the text.
         let text = normalize(edited.trim_start_matches('\u{feff}'));
-        tools::rules_text(path, &text)?;
+        let sync = super::custom::validate_change(file, &text)?;
+        let created = upload
+            .map(|image| super::custom::store_icon(root, image))
+            .transpose()?
+            .flatten();
         if text == normalize(file.text()) {
-            return Ok(false);
+            return Ok((false, false));
         }
-        crate::replace_toml_text(
+        if let Err(error) = crate::replace_toml_text(
             path,
             &text,
             file.original.as_deref().unwrap_or(""),
@@ -420,8 +431,15 @@ pub fn save_rules(file: &RulesFile, edited: &str) -> std::result::Result<bool, S
                     shims::rename_new(temporary, path)
                 }
             },
-        )?;
-        Ok(true)
+        ) {
+            if let Some(path) = created {
+                let _ = fs::remove_file(path);
+            }
+            return Err(error.into());
+        }
+        super::custom::clean_icons(file, &text);
+        let _ = daemon::refresh_inventory(root);
+        Ok((true, sync))
     };
     save().map_err(|error| display_error(&*error))
 }

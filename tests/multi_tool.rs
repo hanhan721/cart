@@ -228,7 +228,7 @@ fn directory_versions_are_authoritative_and_doctor_reports_the_binary_version() 
     let list = stdout(
         fixture
             .command(CART)
-            .args(["list", "java"])
+            .args(["list", "java", "--plain"])
             .output()
             .unwrap(),
     );
@@ -275,6 +275,35 @@ fn directory_versions_are_authoritative_and_doctor_reports_the_binary_version() 
             .unwrap(),
     );
     assert!(go.contains("Directory version 1.24.2, executable version 1.24.2"));
+}
+
+#[test]
+fn rule_conflicts_report_human_diagnostics_but_keep_machine_inventory_usable() {
+    let fixture = Fixture::new();
+    fixture.install("21");
+    fs::create_dir_all(fixture.tools.join("maven/3.9")).unwrap();
+    fs::write(
+        fixture.tools.join("tools.toml"),
+        "[tools.Java]\nexe='wrong.exe'\n[tools.maven]\nexe='mvn.cmd'\n",
+    )
+    .unwrap();
+    let command = fixture.command(CART).arg("list").output().unwrap();
+    assert!(String::from_utf8_lossy(&command.stderr).contains("Java"));
+    let inventory = fixture.command(CART).arg("--inventory").output().unwrap();
+    assert!(inventory.stderr.is_empty());
+    let data: serde_json::Value = serde_json::from_slice(&inventory.stdout).unwrap();
+    assert!(
+        data["java"]["21"]["exe"]
+            .as_str()
+            .unwrap()
+            .ends_with(r"bin\java.exe")
+    );
+    assert!(
+        data["maven"]["3.9"]["exe"]
+            .as_str()
+            .unwrap()
+            .ends_with("mvn.cmd")
+    );
 }
 
 #[test]

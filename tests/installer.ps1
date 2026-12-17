@@ -326,7 +326,7 @@ try {
     $env:CART_INSTALL_ROOT = $data
     $probeBin = (New-Item -ItemType Directory -Force -Path (Join-Path $data 'probe/1.0/bin')).FullName
     Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32/cmd.exe') -Destination (Join-Path $probeBin 'cart-probe-command.exe')
-    Set-Content -LiteralPath (Join-Path $data 'tools.toml') -Value '[tools.probe]', "exe = 'bin\cart-probe-command.exe'"
+    Set-Content -LiteralPath (Join-Path $data 'tools.toml') -Value '[tools.probe]', 'shim = true', "exe = 'bin\cart-probe-command.exe'"
     & $env:ComSpec /d /c 'cart refresh && cart use probe@1.0 && cart-probe-command /d /c exit 37'
     if ($LASTEXITCODE -ne 37) { throw "CMD did not run the custom shim and preserve the exit code: $LASTEXITCODE" }
 } finally {

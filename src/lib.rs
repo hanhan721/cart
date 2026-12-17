@@ -312,7 +312,7 @@ fn print_json(data: Value) -> Result<()> {
     Ok(())
 }
 
-fn use_tool(request: &str, global: bool) -> Result<(String, Inventory)> {
+fn use_tool(request: &str, global: bool, allow_env: bool) -> Result<(String, Inventory)> {
     let (tool, request) = tools::request(request)?;
     let root = install_root()?;
     #[cfg(windows)]
@@ -355,7 +355,24 @@ fn use_tool(request: &str, global: bool) -> Result<(String, Inventory)> {
     if global {
         #[cfg(windows)]
         {
-            user_env::set(&tool, installation)?;
+            let preview = user_env::preview(&tool, installation)?;
+            if !allow_env && !preview.warnings.is_empty() {
+                let changes = preview.warnings.join("\n");
+                if !downloads::interactive() {
+                    return Err(choose(
+                        "Overwriting existing variables requires --allow-env-overwrite",
+                        "覆盖已有变量需要 --allow-env-overwrite。",
+                    )
+                    .into());
+                }
+                if !downloads::confirm(&format!(
+                    "{changes}\n{}",
+                    choose("Overwrite existing variables?", "是否覆盖已有变量？")
+                ))? {
+                    return Err(choose("Cancelled", "已取消。").into());
+                }
+            }
+            user_env::set(&tool, installation, &preview)?;
             let message = if chinese() {
                 format!(
                     "已为当前 Windows 用户启用 {tool}@{version}。请重新打开终端以加载更新后的环境。"
@@ -595,6 +612,7 @@ fn help() -> &'static str {
   cart install <tool>@<version> [--exact] [--reinstall]
   cart import <tool>@<full.version> <ZIP> [--sha256 <digest>] [--reinstall]
   cart use [-g] <tool>@<version>
+  cart use -g <tool>@<version> --allow-env-overwrite
   cart unuse [-g] <tool>
   cart doctor [<tool>@<version>]
   cart init pwsh [--daemon]
@@ -619,6 +637,7 @@ Examples
   cart install 工具@版本 [--exact] [--reinstall]
   cart import 工具@完整版本 ZIP路径 [--sha256 摘要] [--reinstall]
   cart use [-g] 工具@版本
+  cart use -g 工具@版本 --allow-env-overwrite
   cart unuse [-g] 工具
   cart doctor [工具@版本]
   cart init pwsh [--daemon]
@@ -636,6 +655,17 @@ Examples
 }
 
 fn run(args: &[String]) -> Result<()> {
+    if matches!(
+        args.first().map(String::as_str),
+        Some("list" | "use" | "unuse" | "doctor" | "install")
+    ) && !args.iter().any(|v| v == "--plain" || v == "--remote")
+        && let Ok(root) = install_root()
+        && let Ok(set) = tools::load_rules(&root)
+    {
+        for (_, message) in set.errors {
+            eprintln!("{message}");
+        }
+    }
     match args
         .iter()
         .map(String::as_str)
@@ -653,13 +683,23 @@ fn run(args: &[String]) -> Result<()> {
         ["install"] => downloads::install_project(),
         #[cfg(windows)]
         ["install", target, options @ ..] => downloads::install(target, options),
+        ["use", "-g", request, "--allow-env-overwrite"]
+        | ["use", "-g", "--allow-env-overwrite", request]
+        | ["use", request, "-g", "--allow-env-overwrite"]
+        | ["use", "--allow-env-overwrite", "-g", request]
+        | ["use", "--allow-env-overwrite", request, "-g"]
+        | ["use", request, "--allow-env-overwrite", "-g"] => {
+            let (message, _) = use_tool(request, true, true)?;
+            println!("{message}");
+            Ok(())
+        }
         ["use", request] | ["use", "-g", request] | ["use", request, "-g"] => {
-            let (message, _) = use_tool(request, args.len() == 3)?;
+            let (message, _) = use_tool(request, args.len() == 3, false)?;
             println!("{message}");
             Ok(())
         }
         ["--use-tool", request] => {
-            let (message, installed) = use_tool(request, false)?;
+            let (message, installed) = use_tool(request, false, false)?;
             // Keep native stdout ASCII so PowerShell can recover UTF-8 paths on any code page.
             println!("{}", json_hex(&json!({"message": message, "installed": inventory_data(&installed)}))?);
             Ok(())

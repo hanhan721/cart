@@ -110,7 +110,19 @@ unsafe extern "system" {
     ) -> isize;
 }
 
-pub fn set(tool: &str, installation: &Installation) -> Result<()> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnvironmentPreview {
+    pub warnings: Vec<String>,
+    values: Vec<(String, Option<RegistryValue>, Option<RegistryValue>)>,
+}
+
+pub fn preview(tool: &str, installation: &Installation) -> Result<EnvironmentPreview> {
+    let environment = Key::open("Environment")?.unwrap_or(Key(null_mut()));
+    let selections = Key::open(GLOBAL_TOOLS)?.unwrap_or(Key(null_mut()));
+    Ok(plan(&environment, &selections, tool, installation)?.0)
+}
+
+pub fn set(tool: &str, installation: &Installation, expected: &EnvironmentPreview) -> Result<()> {
     let (sid, _) = crate::daemon::identity()?;
     {
         let _lock = crate::project_lock::acquire_named(
@@ -120,10 +132,41 @@ pub fn set(tool: &str, installation: &Installation) -> Result<()> {
                 "等待更新用户环境变量超时。",
             ),
         )?;
+        // A rule edit or removal may have completed while the confirmation was open.
+        let root = installation
+            .home
+            .parent()
+            .and_then(Path::parent)
+            .ok_or("Invalid installation path")?;
+        let _rules = crate::project_lock::acquire_rules(root)?;
+        let current = tools::rules(root)?.remove(tool).ok_or_else(|| {
+            choose(
+                "Tool rule removed. Refresh and try again.",
+                "工具规则已移除，请刷新后重试。",
+            )
+        })?;
+        if installation.home.join(current.exe) != installation.exe
+            || current.home_env != installation.home_env
+        {
+            return Err(choose(
+                "Tool rules changed. Confirm again.",
+                "工具规则已变化，请重新确认。",
+            )
+            .into());
+        }
+        installation.check_exe()?;
         let environment = Key::create("Environment", REG_OPTION_NON_VOLATILE)?;
         // Remember the old directory even after its installation has been removed.
         let selections = Key::create(GLOBAL_TOOLS, REG_OPTION_NON_VOLATILE)?;
-        apply(&environment, &selections, tool, installation)?;
+        let (current, changes) = plan(&environment, &selections, tool, installation)?;
+        if &current != expected {
+            return Err(choose(
+                "The user environment changed. Confirm again.",
+                "用户环境已变化，请重新确认。",
+            )
+            .into());
+        }
+        commit_changes(changes)?;
     }
     // Registry writes have committed. An unresponsive window cannot undo them.
     broadcast();
@@ -383,34 +426,175 @@ fn selection_home(
     ))
 }
 
-fn remove_home_values<'a>(
+type History = (Option<(u32, String)>, Vec<(String, String)>);
+fn invalid_record() -> &'static str {
+    choose(
+        "Invalid Cart environment ownership record. Update stopped.",
+        "Cart 环境变量归属记录损坏，已停止更新。",
+    )
+}
+
+fn homes<'a>(
     environment: &'a Key,
-    previous: Option<&'a (String, Vec<String>)>,
-    active_names: &[String],
+    selections: &'a Key,
+    tool: &str,
+    previous: Option<&(String, Vec<String>)>,
+    active: &[String],
+    home: &str,
+    tracked: bool,
+    warnings: &mut Vec<String>,
 ) -> Result<Vec<Change<'a>>> {
-    let mut changes = Vec::new();
-    if let Some((home, names)) = previous {
-        for name in names {
-            if active_names
-                .iter()
-                .any(|active| equal_ignore_case(active, name))
-            {
-                continue;
+    let mut changes = vec![];
+    let retired = previous
+        .into_iter()
+        .flat_map(|(_, names)| names)
+        .filter(|n| !active.iter().any(|a| equal_ignore_case(n, a)));
+    for name in active.iter().chain(retired) {
+        let taking = active.contains(name);
+        let before = environment.get(name)?;
+        let key = format!(":env:{name}");
+        let saved = selections.get(&key)?;
+        let mut history: History = match &saved {
+            None => (None, vec![]),
+            Some(record) if record.kind == REG_SZ => {
+                serde_json::from_str(&record.text).map_err(|_| invalid_record())?
             }
-            let Some(value) = environment.get(name)? else {
-                continue;
-            };
-            if value.kind == REG_SZ && same_path(&value.text, home) {
-                changes.push(Change {
-                    key: environment,
-                    name,
-                    before: Some(value),
-                    after: None,
-                });
+            _ => return Err(invalid_record().into()),
+        };
+        let (original, owners) = &mut history;
+        let was_owned =
+            previous.is_some_and(|(_, names)| names.iter().any(|n| equal_ignore_case(n, name)));
+        if saved.is_some()
+            && (owners.is_empty()
+                || original.as_ref().is_some_and(|(t, v)| {
+                    !matches!(*t, REG_SZ | REG_EXPAND_SZ) || v.contains('\0')
+                }))
+        {
+            return Err(invalid_record().into());
+        }
+        for (owner, path) in owners.iter() {
+            if tools::tool_name(owner).as_deref() != Some(owner) {
+                return Err(invalid_record().into());
+            }
+            let bin = selections.get(owner)?.ok_or(invalid_record())?;
+            let record = selections
+                .get(&home_record_name(owner))?
+                .ok_or(invalid_record())?;
+            let (actual, names) =
+                selection_home(owner, &bin.text, Some(&record)).ok_or(invalid_record())?;
+            if &actual != path || !names.iter().any(|n| equal_ignore_case(n, name)) {
+                return Err(invalid_record().into());
+            }
+        }
+        if tracked
+            && was_owned
+            && saved.is_none()
+            && before
+                .as_ref()
+                .is_some_and(|v| previous.is_some_and(|(p, _)| v.text == *p))
+        {
+            return Err(invalid_record().into());
+        }
+        let legacy = saved.is_none()
+            && !tracked
+            && was_owned
+            && previous.is_some_and(|(old, _)| {
+                before
+                    .as_ref()
+                    .is_some_and(|v| v.kind == REG_SZ && same_path(&v.text, old))
+            });
+        let unchanged = legacy
+            || owners.last().is_some_and(|(_, path)| {
+                before
+                    .as_ref()
+                    .is_some_and(|v| v.kind == REG_SZ && v.text == *path)
+            });
+        let own = legacy || unchanged && owners.last().is_some_and(|(id, _)| id == tool);
+        let after = if taking {
+            if !unchanged {
+                owners.clear();
+                *original = before.as_ref().map(|v| (v.kind, v.text.clone()));
+            }
+            if !own
+                && let Some(v) = &before
+                && (unchanged || v.kind != REG_SZ || v.text != home)
+            {
+                let owner = owners
+                    .last()
+                    .map(|(id, _)| format!(" ({id})"))
+                    .unwrap_or_default();
+                warnings.push(format!("{name}{owner}: {} → {home}", v.text));
+            }
+            owners.retain(|(id, _)| id != tool);
+            owners.push((tool.into(), home.into()));
+            Some(RegistryValue::new(home, REG_SZ)?)
+        } else {
+            owners.retain(|(id, _)| id != tool);
+            if !own {
+                before.clone()
+            } else if let Some((_, path)) = owners.last() {
+                Some(RegistryValue::new(path, REG_SZ)?)
+            } else {
+                original
+                    .as_ref()
+                    .map(|(kind, text)| RegistryValue::new(text, *kind))
+                    .transpose()?
+            }
+        };
+        changes.push(Change {
+            key: environment,
+            name: name.clone(),
+            before,
+            after,
+        });
+        let after = if owners.is_empty() {
+            None
+        } else {
+            Some(RegistryValue::new(
+                &serde_json::to_string(&history)?,
+                REG_SZ,
+            )?)
+        };
+        changes.push(Change {
+            key: selections,
+            name: key,
+            before: saved,
+            after,
+        });
+    }
+    Ok(changes)
+}
+
+fn ownership(record: Option<&RegistryValue>, tool: &str, bin: &str) -> Result<Option<Value>> {
+    let Some(record) = record else {
+        return Ok(None);
+    };
+    let data: Value = serde_json::from_str(&record.text).map_err(|_| invalid_record())?;
+    if record.kind != REG_SZ
+        || data["bin"].as_str() != Some(bin)
+        || recorded_home(tool, bin, &data).is_none()
+    {
+        return Err(invalid_record().into());
+    }
+    Ok(Some(data))
+}
+
+fn restore_path(path: &str, bin: &str, record: Option<&Value>) -> Result<String> {
+    let mut entries = path_entries(path);
+    if let Some(index) = entries.iter().position(|entry| same_path(entry, bin)) {
+        entries.remove(index);
+        if let Some(saved) = record.and_then(|r| r.get("displaced")) {
+            let displaced: Vec<(usize, String)> =
+                serde_json::from_value(saved.clone()).map_err(|_| invalid_record())?;
+            for (position, entry) in displaced {
+                if !same_path(&entry, bin) {
+                    return Err(invalid_record().into());
+                }
+                entries.insert(position.min(entries.len()), entry);
             }
         }
     }
-    Ok(changes)
+    Ok(entries.join(";"))
 }
 
 fn unset_selection(
@@ -433,14 +617,30 @@ fn unset_selection(
     let record_name = home_record_name(tool);
     let record = selections.get(&record_name)?;
     let home = selection_home(tool, bin, record.as_ref());
-    let mut changes = remove_home_values(environment, home.as_ref(), &[])?;
+    let data = ownership(record.as_ref(), tool, bin)?;
+    let mut changes = homes(
+        environment,
+        selections,
+        tool,
+        home.as_ref(),
+        &[],
+        "",
+        data.as_ref().is_some_and(|r| r.get("displaced").is_some()),
+        &mut vec![],
+    )?;
     if let Some(old_path) = environment.get("Path")? {
-        let cleaned = remove_path(&old_path.text, bin);
+        let cleaned = restore_path(&old_path.text, bin, data.as_ref())?;
         if cleaned != old_path.text {
             changes.push(Change {
                 key: environment,
-                name: "Path",
-                after: Some(RegistryValue::new(&cleaned, old_path.kind)?),
+                name: "Path".into(),
+                after: if cleaned.is_empty()
+                    && data.as_ref().is_some_and(|v| v["path_missing"] == true)
+                {
+                    None
+                } else {
+                    Some(RegistryValue::new(&cleaned, old_path.kind)?)
+                },
                 before: Some(old_path),
             });
         }
@@ -448,14 +648,14 @@ fn unset_selection(
     if record.is_some() {
         changes.push(Change {
             key: selections,
-            name: &record_name,
+            name: record_name,
             before: record,
             after: None,
         });
     }
     changes.push(Change {
         key: selections,
-        name: tool,
+        name: tool.into(),
         before: Some(previous),
         after: None,
     });
@@ -463,7 +663,10 @@ fn unset_selection(
     Ok(true)
 }
 
-fn remove_path(path: &str, bin: &str) -> String {
+fn path_entries(path: &str) -> Vec<String> {
+    if path.is_empty() {
+        return vec![];
+    }
     let mut quoted = false;
     path.split(|character| {
         if character == '"' {
@@ -471,12 +674,21 @@ fn remove_path(path: &str, bin: &str) -> String {
         }
         character == ';' && !quoted
     })
-    .filter(|entry| !same_path(entry, bin))
-    .collect::<Vec<_>>()
-    .join(";")
+    .map(str::to_owned)
+    .collect()
 }
 
+#[cfg(test)]
 fn apply(environment: &Key, selections: &Key, tool: &str, install: &Installation) -> Result<()> {
+    commit_changes(plan(environment, selections, tool, install)?.1)
+}
+
+fn plan<'a>(
+    environment: &'a Key,
+    selections: &'a Key,
+    tool: &str,
+    install: &Installation,
+) -> Result<(EnvironmentPreview, Vec<Change<'a>>)> {
     let home = path_text(&install.home)?;
     let bin = path_text(install.exe.parent().expect("executable path has a parent"))?;
     let old_path = environment.get("Path")?;
@@ -489,82 +701,90 @@ fn apply(environment: &Key, selections: &Key, tool: &str, install: &Installation
         )
         .into());
     }
-    let path = new_path(
-        old_path.as_ref().map_or("", |value| &value.text),
-        previous_bin.as_ref().map(|value| value.text.as_str()),
-        bin,
-    );
     let record_name = home_record_name(tool);
     let previous_record = selections.get(&record_name)?;
     let previous_home = previous_bin
         .as_ref()
         .and_then(|previous| selection_home(tool, &previous.text, previous_record.as_ref()));
-    let retained_names = previous_home
+    let mut base = old_path
         .as_ref()
-        .filter(|(path, _)| same_path(path, home))
-        .map(|(_, names)| names.as_slice())
+        .map(|v| v.text.clone())
         .unwrap_or_default();
-    let mut names = Vec::new();
-    let mut changes = remove_home_values(environment, previous_home.as_ref(), &install.home_env)?;
-    changes.reserve(install.home_env.len() + 3);
-    for name in &install.home_env {
-        let before = environment.get(name)?;
-        let same_home = before
-            .as_ref()
-            .is_some_and(|value| value.kind == REG_SZ && same_path(&value.text, home));
-        if !same_home
-            || retained_names
-                .iter()
-                .any(|old| equal_ignore_case(old, name))
-        {
-            names.push(name);
-        }
-        if same_home {
-            continue;
-        }
-        changes.push(Change {
-            key: environment,
-            name,
-            before,
-            after: Some(RegistryValue::new(home, REG_SZ)?),
-        });
+    let mut path_missing = old_path.is_none();
+    let mut tracked = false;
+    if let Some(old) = &previous_bin {
+        let data = ownership(previous_record.as_ref(), tool, &old.text)?;
+        tracked = data.as_ref().is_some_and(|r| r.get("displaced").is_some());
+        path_missing |= data.as_ref().is_some_and(|v| v["path_missing"] == true);
+        base = restore_path(&base, &old.text, data.as_ref())?;
     }
+    let displaced = path_entries(&base)
+        .into_iter()
+        .enumerate()
+        .filter(|(_, p)| same_path(p, bin))
+        .collect::<Vec<_>>();
+    let path = new_path(&base, bin);
+    let names = &install.home_env;
+    let mut warnings = vec![];
+    let mut changes = homes(
+        environment,
+        selections,
+        tool,
+        previous_home.as_ref(),
+        names,
+        home,
+        tracked,
+        &mut warnings,
+    )?;
     changes.push(Change {
         key: environment,
-        name: "Path",
+        name: "Path".into(),
         before: old_path,
         after: Some(RegistryValue::new(&path, path_kind)?),
     });
     changes.push(Change {
         key: selections,
-        name: tool,
+        name: tool.into(),
         before: previous_bin,
         after: Some(RegistryValue::new(bin, REG_SZ)?),
     });
     changes.push(Change {
         key: selections,
-        name: &record_name,
+        name: record_name,
         before: previous_record,
         after: Some(RegistryValue::new(
-            &json!({ "bin": bin, "home": home, "names": names }).to_string(),
+            &json!({ "bin": bin, "home": home, "names": names, "displaced":displaced,"path_missing":path_missing }).to_string(),
             REG_SZ,
         )?),
     });
-    commit_changes(changes)
+    let values = changes
+        .iter()
+        .map(|c| (c.name.clone(), c.before.clone(), c.after.clone()))
+        .collect();
+    Ok((EnvironmentPreview { warnings, values }, changes))
 }
 
 fn commit_changes(mut changes: Vec<Change<'_>>) -> Result<()> {
     changes.retain(|change| change.before != change.after);
+    for change in &changes {
+        if change.key.get(&change.name)? != change.before {
+            return Err(choose(
+                "The user environment changed. Confirm again.",
+                "用户环境已变化，请重新确认。",
+            )
+            .into());
+        }
+    }
     for (i, change) in changes.iter().enumerate() {
-        if let Err(error) = change.key.write(change.name, change.after.as_ref()) {
+        if let Err(error) = change.key.write(&change.name, change.after.as_ref()) {
             let mut failed = Vec::new();
             for change in changes[..i].iter().rev() {
                 if change
                     .key
-                    .write(change.name, change.before.as_ref())
+                    .write(&change.name, change.before.as_ref())
                     .is_err()
                 {
-                    failed.push(change.name);
+                    failed.push(&*change.name);
                 }
             }
             if failed.is_empty() {
@@ -593,28 +813,17 @@ fn path_text(path: &Path) -> Result<&str> {
     })
 }
 
-fn new_path(path: &str, previous: Option<&str>, bin: &str) -> String {
-    let mut entries = vec![if bin.contains(';') {
-        format!("\"{bin}\"")
-    } else {
-        bin.to_owned()
-    }];
-    if !path.is_empty() {
-        let mut quoted = false;
-        let old_entries = path.split(|character| {
-            if character == '"' {
-                quoted = !quoted;
-            }
-            character == ';' && !quoted
-        });
-        entries.extend(
-            old_entries
-                .filter(|entry| {
-                    !same_path(entry, bin) && !previous.is_some_and(|old| same_path(entry, old))
-                })
-                .map(str::to_owned),
-        );
-    }
+fn new_path(path: &str, bin: &str) -> String {
+    let mut entries = path_entries(path);
+    entries.retain(|entry| !same_path(entry, bin));
+    entries.insert(
+        0,
+        if bin.contains(';') {
+            format!("\"{bin}\"")
+        } else {
+            bin.into()
+        },
+    );
     entries.join(";")
 }
 
@@ -634,7 +843,7 @@ fn equal_ignore_case(left: &str, right: &str) -> bool {
     unsafe { CompareStringOrdinal(left.as_ptr(), -1, right.as_ptr(), -1, 1) == CSTR_EQUAL }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct RegistryValue {
     kind: u32,
     text: String,
@@ -658,7 +867,7 @@ impl RegistryValue {
 
 struct Change<'a> {
     key: &'a Key,
-    name: &'a str,
+    name: String,
     before: Option<RegistryValue>,
     after: Option<RegistryValue>,
 }
@@ -726,6 +935,9 @@ impl Key {
     }
 
     fn get(&self, name: &str) -> io::Result<Option<RegistryValue>> {
+        if self.0.is_null() {
+            return Ok(None);
+        }
         let name = wide(name);
         let mut kind = 0;
         let mut buffer = vec![0u16; MAX_ENV_LENGTH + 1];
@@ -921,7 +1133,9 @@ impl SetupKey {
 
 impl Drop for Key {
     fn drop(&mut self) {
-        unsafe { RegCloseKey(self.0) };
+        if !self.0.is_null() {
+            unsafe { RegCloseKey(self.0) };
+        }
     }
 }
 
@@ -1044,6 +1258,66 @@ mod tests {
             list_key_selections(&selections.1).unwrap(),
             vec![("java".into(), bin.into())]
         );
+    }
+
+    #[test]
+    fn retired_owner_does_not_return_and_manual_delete_survives_undo() {
+        let env = &TestKey::new("owners-env").1;
+        let keys = &TestKey::new("owners-keys").1;
+        let old = RegistryValue::new("external", REG_SZ).unwrap();
+        env.write("SHARED", Some(&old)).unwrap();
+        let first = installation(r"D:\Tools\first\1", "first.exe", &["SHARED"]);
+        let second = installation(r"D:\Tools\second\2", "second.exe", &["shared", "MANUAL"]);
+        let snapshot = plan(env, keys, "second", &second).unwrap().0;
+        apply(env, keys, "first", &first).unwrap();
+        assert_ne!(snapshot, plan(env, keys, "second", &second).unwrap().0);
+        apply(env, keys, "second", &second).unwrap();
+        unset_selection(env, keys, "first", None).unwrap();
+        assert_eq!(
+            env.get("SHARED").unwrap().unwrap().text,
+            r"D:\Tools\second\2"
+        );
+        env.write("MANUAL", None).unwrap();
+        let path = RegistryValue::new(r"D:\Tools\second\2;D:\Added", REG_SZ).unwrap();
+        env.write("Path", Some(&path)).unwrap();
+        unset_selection(env, keys, "second", None).unwrap();
+        assert_eq!(env.get("SHARED").unwrap(), Some(old));
+        assert_eq!(env.get("MANUAL").unwrap(), None);
+        assert_eq!(env.get("Path").unwrap().unwrap().text, r"D:\Added");
+    }
+
+    #[test]
+    fn restores_expandable_original_and_displaced_path_across_owners() {
+        let env = &TestKey::new("stack-env").1;
+        let keys = &TestKey::new("stack-keys").1;
+        let original = RegistryValue::new(r"%TEMP%\mine", REG_EXPAND_SZ).unwrap();
+        env.write("SHARED", Some(&original)).unwrap();
+        let path = r#"C:\a;"D:\Tools\ccqa\2\bin";C:\b"#;
+        env.write("Path", Some(&RegistryValue::new(path, REG_SZ).unwrap()))
+            .unwrap();
+        let first = installation(r"D:\Tools\ccqa\2", r"bin\x.cmd", &["Shared"]);
+        assert_eq!(plan(env, keys, "ccqa", &first).unwrap().0.warnings.len(), 1);
+        apply(env, keys, "ccqa", &first).unwrap();
+        let next = installation(r"D:\Tools\ccqa\3", r"bin\x.cmd", &["Shared"]);
+        assert!(
+            plan(env, keys, "ccqa", &next)
+                .unwrap()
+                .0
+                .warnings
+                .is_empty()
+        );
+        apply(env, keys, "ccqa", &next).unwrap();
+        let other = installation(r"D:\Tools\other\4", "x.exe", &["SHARED"]);
+        assert_eq!(
+            plan(env, keys, "other", &other).unwrap().0.warnings.len(),
+            1
+        );
+        apply(env, keys, "other", &other).unwrap();
+        unset_selection(env, keys, "other", None).unwrap();
+        assert_eq!(env.get("shared").unwrap().unwrap().text, r"D:\Tools\ccqa\3");
+        unset_selection(env, keys, "ccqa", None).unwrap();
+        assert_eq!(env.get("shared").unwrap(), Some(original));
+        assert_eq!(env.get("Path").unwrap().unwrap().text, path);
     }
 
     #[test]

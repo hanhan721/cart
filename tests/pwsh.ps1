@@ -56,7 +56,7 @@ $other = Join-Path $work 'other'
 Write-Project $project '21.0.1'
 Write-Project $other '25.0.2'
 
-$versions = & $Cart list | Out-String
+$versions = & $Cart list --plain | Out-String
 foreach ($version in '21.0.1', '21.0.2', '25.0.2') {
     if (-not $versions.Contains("java@$version`t")) { throw "Missing OpenJDK $version" }
 }
@@ -181,17 +181,25 @@ foreach ($exe in $java, $node, $compiler, $compilerAlternate) {
     Copy-Item -LiteralPath $Cart -Destination $exe
 }
 [void][IO.Directory]::CreateDirectory($nested)
+$maven = Join-Path $tools 'maven\3.9.9\bin\mvn.cmd'
+[void][IO.Directory]::CreateDirectory((Split-Path -Parent $maven))
+Set-Content -LiteralPath $maven -Value '@echo %~1^|%~2^|%~3'
+$env:CART_TEST_MAVEN_HOME = 'external-maven'
 Write-Project $multi '21.0.2'
 @'
 [tools]
 node = { version = "22.14.0" }
 "c++" = { version = "1.1" }
+maven = { version = "3.9.9" }
 '@ | Set-Content -LiteralPath (Join-Path $nested 'cart.toml')
 $rules = Join-Path $tools 'tools.toml'
 @'
 [tools."c++"]
 exe = 'bin\c++.exe'
 home_env = ["CART_TEST_COMPILER_HOME"]
+[tools.maven]
+exe = 'bin\mvn.cmd'
+home_env = ["CART_TEST_MAVEN_HOME"]
 '@ | Set-Content -LiteralPath $rules
 $env:CART_TEST_COMPILER_HOME = 'external-compiler'
 Set-Location -LiteralPath $work
@@ -199,6 +207,8 @@ $env:CART_INSTALL_ROOT = $tools
 cart refresh
 Set-Location -LiteralPath $nested
 if ((Get-Command java.exe).Source -ne $java -or (Get-Command node.exe).Source -ne $node -or
+    (Get-Command mvn.cmd).Source -ne $maven -or
+    $env:CART_TEST_MAVEN_HOME -ne (Join-Path $tools 'maven\3.9.9') -or
     (Get-Command c++.exe).Source -ne $compiler -or
     $env:CART_TEST_COMPILER_HOME -ne (Join-Path $tools 'c++\1.1')) {
     throw 'Parent and child projects did not activate Java, Node.js, and the custom tool together'
@@ -214,7 +224,8 @@ if ((Get-Command java.exe).Source -ne $java -or (Get-Command c++.exe).Source -ne
 }
 Set-Location -LiteralPath $work
 if ($env:Path -cne $originalPath -or $env:JAVA_HOME -ne 'external-java' -or
-    $env:JDK_HOME -ne 'external-jdk' -or $env:CART_TEST_COMPILER_HOME -ne 'external-compiler') {
+    $env:JDK_HOME -ne 'external-jdk' -or $env:CART_TEST_MAVEN_HOME -ne 'external-maven' -or
+    $env:CART_TEST_COMPILER_HOME -ne 'external-compiler') {
     throw 'Leaving a multi-tool project did not restore the session environment'
 }
 

@@ -45,6 +45,11 @@ fn help_lists_commands_and_examples_in_both_languages() {
             .map(|line| line.strip_prefix("  cart ").unwrap())
             .collect();
         assert!(forms.contains(&"install"));
+        assert!(
+            forms
+                .iter()
+                .any(|form| form.starts_with("use -g ") && form.ends_with("--allow-env-overwrite"))
+        );
         assert!(forms.contains(&java_usage.strip_prefix("cart ").unwrap()));
         for command in [
             "--help", "-h", "list", "install", "import", "use", "unuse", "doctor", "init",

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use url::Url;
 
 mod archive;
+mod directory;
 mod cache;
 mod download;
 pub(crate) mod gui_catalog;
@@ -1144,11 +1145,11 @@ fn report_archive_with(root: &Path, tool: &str, version: &str, home: &Path, repo
     }
 }
 
-fn interactive() -> bool {
+pub(crate) fn interactive() -> bool {
     io::stdin().is_terminal() && io::stderr().is_terminal()
 }
 
-fn confirm(prompt: &str) -> Result<bool> {
+pub(crate) fn confirm(prompt: &str) -> Result<bool> {
     eprint!("{prompt} [y/N] ");
     io::stderr().flush()?;
     let mut answer = String::new();

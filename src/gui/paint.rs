@@ -26,7 +26,7 @@ impl Text {
     const fn medium(size: i32) -> Self {
         Self { size, weight: 600 }
     }
-    const fn strong(size: i32) -> Self {
+    pub const fn strong(size: i32) -> Self {
         Self { size, weight: 700 }
     }
     pub const NOTE: Self = Self::regular(14);
@@ -544,10 +544,6 @@ impl Draw<'_> {
         }
     }
     pub fn art(&self, i: usize, b: R, angle: f32) {
-        if i >= super::model::HOME_TOOLS {
-            self.icon("tools", b.inset(b.w * 0.27), MUTED);
-            return;
-        }
         let state = self.g.save();
         self.g.translate(b.x + b.w / 2., b.y + b.h / 2.);
         self.g.rotate(angle);

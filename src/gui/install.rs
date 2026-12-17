@@ -39,6 +39,7 @@ impl TaskView {
             Stage::Checksum => "正在获取官方 SHA-256…",
             Stage::Download => "正在下载 ZIP…",
             Stage::Verify => "正在校验 SHA-256…",
+            Stage::Copy => "正在复制版本目录…",
             Stage::Extract => "正在解压 ZIP…",
             Stage::Probe => "正在检查工具版本…",
             Stage::Commit => unreachable!(),

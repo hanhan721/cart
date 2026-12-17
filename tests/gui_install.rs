@@ -101,6 +101,83 @@ impl Worker {
     }
 }
 
+#[test]
+fn custom_directory_import_checks_rules_overlap_and_replacement() {
+    let f = Fixture::new();
+    fs::write(
+        f.tools.join("tools.toml"),
+        "[tools.maven]\nexe='bin/mvn.cmd'\n",
+    )
+    .unwrap();
+    let src = f.project.join("中文 & Maven 3.9");
+    fs::create_dir_all(src.join("bin")).unwrap();
+    let request = |p: &Path| json!([{"source":"directory","path":p.as_os_str().encode_wide().collect::<Vec<_>>(),"tool":"maven","version":"3.9","exe":"bin/mvn.cmd","replace":true}]);
+    let entry = src.join("bin/mvn.cmd");
+    Worker::start(&f, request(&src)).finish("failed");
+    fs::write(&entry, "old").unwrap();
+    Worker::start(&f, request(&src)).finish("succeeded");
+    let dst = f.tools.join("maven/3.9");
+    Worker::start(&f, request(&dst)).finish("failed");
+    fs::write(&entry, "new").unwrap();
+    // The rule can be changed while the replacement prompt is open.
+    let mut pending = Worker::start(&f, request(&src));
+    pending.read_until("confirm_replace");
+    fs::write(
+        f.tools.join("tools.toml"),
+        "[tools.maven]\nexe='different.cmd'\n",
+    )
+    .unwrap();
+    pending.send(json!({"command":"replace","approved":true}));
+    pending.finish("failed");
+    fs::write(
+        f.tools.join("tools.toml"),
+        "[tools.maven]\nexe='bin/mvn.cmd'\n",
+    )
+    .unwrap();
+    assert_eq!(fs::read_to_string(dst.join("bin/mvn.cmd")).unwrap(), "old");
+
+    use std::os::windows::fs::OpenOptionsExt;
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .custom_flags(0x02000000)
+        .open(&dst)
+        .unwrap();
+    let mut blocked = Worker::start(&f, request(&src));
+    blocked.read_until("confirm_replace");
+    blocked.send(json!({"command":"replace","approved":true}));
+    blocked.finish("failed");
+    drop(held);
+    assert_eq!(fs::read_to_string(dst.join("bin/mvn.cmd")).unwrap(), "old");
+
+    for approved in [false, true] {
+        let mut worker = Worker::start(&f, request(&src));
+        worker.read_until("confirm_replace");
+        worker.send(json!({"command":"replace","approved":approved}));
+        worker.finish(if approved { "succeeded" } else { "cancelled" });
+        assert_eq!(
+            fs::read_to_string(dst.join("bin/mvn.cmd")).unwrap(),
+            if approved { "new" } else { "old" }
+        );
+    }
+    let link = src.join("outside");
+    std::os::windows::fs::symlink_dir(&f.tools, &link).unwrap();
+    Worker::start(&f, request(&src)).finish("failed");
+    fs::remove_dir(link).unwrap();
+
+    let payload = src.join("payload");
+    File::create(&payload)
+        .unwrap()
+        .set_len(8 * 1024 * 1024)
+        .unwrap();
+    let mut copy = Worker::start(&f, request(&src));
+    copy.read_until("progress");
+    copy.send(json!({"command":"cancel"}));
+    copy.finish("cancelled");
+    assert_eq!(fs::metadata(payload).unwrap().len(), 8 * 1024 * 1024);
+    assert_eq!(fs::read_to_string(entry).unwrap(), "new");
+}
+
 impl Drop for Worker {
     fn drop(&mut self) {
         if self.child.try_wait().ok().flatten().is_none() {

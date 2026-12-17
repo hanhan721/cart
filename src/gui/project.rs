@@ -1,4 +1,4 @@
-use super::{Action, App, HOME_TOOLS, Modal, WorkResult, folders};
+use super::{Action, App, Modal, WorkResult, folders};
 use cart::gui_service::project::{self, InstallPlan, ProjectConfig};
 use std::borrow::Cow;
 use std::ffi::OsString;
@@ -343,6 +343,10 @@ impl App {
     }
 
     fn accept_directory(&mut self, path: PathBuf) {
+        if self.custom.browsing {
+            self.return_to_import(Some(path));
+            return;
+        }
         self.remember_folder(&path);
         let save_error = if self.modal == Some(Modal::Projects) {
             None
@@ -529,7 +533,7 @@ impl App {
             Some(version) => match self.installation(i, version) {
                 Some(row) if row.executable_exists => VersionStatus::Installed,
                 Some(_) => VersionStatus::Broken,
-                None if i >= HOME_TOOLS => VersionStatus::NoOfficial,
+                None if !self.tools[i].official() => VersionStatus::NoOfficial,
                 None => VersionStatus::Missing,
             },
         }

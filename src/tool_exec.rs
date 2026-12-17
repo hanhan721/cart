@@ -62,6 +62,24 @@ fn exec(args: &[OsString]) -> Result<i32> {
 }
 
 fn shim(tool: &str, executable: &Path, args: &[OsString]) -> Result<i32> {
+    if !tools::builtin_rules().contains_key(tool)
+        && !tools::rules(&install_root()?)?
+            .get(tool)
+            .is_some_and(|rule| {
+                rule.shim
+                    && rule
+                        .exe
+                        .file_name()
+                        .unwrap()
+                        .eq_ignore_ascii_case(executable.file_name().unwrap())
+            })
+    {
+        return Err(choose(
+            "Stale Cart launcher. Run cart refresh.",
+            "启动器已失效，请运行 cart refresh。",
+        )
+        .into());
+    }
     let chain = env::var(SHIM_CHAIN).unwrap_or_default();
     if chain.split(',').any(|entry| entry == tool) {
         return Err(if chinese() {

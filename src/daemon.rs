@@ -552,7 +552,7 @@ struct CachedProject {
 #[derive(Default)]
 struct Cache {
     configs: CacheSlots<CachedProject>,
-    inventories: CacheSlots<Inventory>,
+    inventories: CacheSlots<(Option<SystemTime>, Inventory)>,
 }
 
 fn slot<T>(map: &CacheSlots<T>, path: &Path) -> Result<Arc<Mutex<Option<T>>>> {
@@ -610,12 +610,15 @@ impl Cache {
                         "无法访问 Cart 后台的工具清单缓存。",
                     )
                 })?;
-                if force || inventory.is_none() {
+                let stamp = fs::metadata(path.join("tools.toml"))
+                    .and_then(|m| m.modified())
+                    .ok();
+                if force || inventory.as_ref().is_none_or(|(saved, _)| *saved != stamp) {
                     *inventory = None;
-                    *inventory = Some(discover(&path)?);
+                    *inventory = Some((stamp, discover(&path)?));
                 }
                 Ok(crate::inventory_data(
-                    inventory.as_ref().expect("inventory is loaded"),
+                    &inventory.as_ref().expect("inventory is loaded").1,
                 ))
             }
             Some("project")
@@ -839,6 +842,9 @@ mod tests {
             server.join().unwrap();
         });
         assert!(cache.request(&request).unwrap()["java"]["21.0.2"]["home"].is_string());
+        fs::create_dir_all(root.join("maven/3.9")).unwrap();
+        fs::write(root.join("tools.toml"), "[tools.Maven]\nexe='mvn.cmd'\n").unwrap();
+        assert!(cache.request(&request).unwrap()["maven"]["3.9"]["exe"].is_string());
         fs::remove_dir_all(root).unwrap();
     }
 

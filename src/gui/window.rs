@@ -6,7 +6,7 @@ mod model;
 mod paint;
 mod tool_labels;
 mod view;
-use model::{Action, App, HOME_TOOLS, Modal, Page};
+use model::{Action, App, BUILTIN_COUNT, Modal, PAGE_SIZE, Page};
 use paint::*;
 use std::{
     mem::zeroed,
@@ -641,7 +641,8 @@ impl Window {
             let slide = self.transition.as_ref().is_some_and(|tr| {
                 matches!(
                     (tr.from, tr.to),
-                    (Page::Home, Page::Detail) | (Page::Detail, Page::Home)
+                    (Page::Home | Page::Custom, Page::Detail)
+                        | (Page::Detail, Page::Home | Page::Custom)
                 )
             });
             if let Some(tr) = &self.transition {
@@ -691,7 +692,7 @@ impl Window {
             if elapsed < 1.
                 && let Some(tr) = &self.transition
                 && tr.from == Page::Detail
-                && tr.to == Page::Home
+                && matches!(tr.to, Page::Home | Page::Custom)
             {
                 let src = r(
                     area.x * scale,
@@ -941,7 +942,12 @@ impl Window {
         }
         if !matches!(
             id,
-            Action::Search | Action::Rules | Action::Address | Action::Hash | Action::Version
+            Action::Search
+                | Action::Rules
+                | Action::Address
+                | Action::Field(_)
+                | Action::Hash
+                | Action::Version
         ) {
             self.a.active_edit = None;
         }
@@ -988,9 +994,13 @@ impl Window {
                     self.a.error = "复制失败，请重试".into();
                 }
             }
-            Action::Zip => {
+            Action::Zip | Action::Manage(model::Manage::Upload) => {
                 let mut filename = [0u16; 32768];
-                let filter = wide("ZIP 压缩包\0*.zip\0");
+                let filter = if id == Action::Zip {
+                    wide("ZIP 压缩包\0*.zip\0")
+                } else {
+                    wide("工具图标\0*.png;*.ico\0")
+                };
                 let mut choose: OPENFILENAMEW = zeroed();
                 choose.lStructSize = size_of::<OPENFILENAMEW>() as u32;
                 choose.hwndOwner = self.h;
@@ -1004,8 +1014,13 @@ impl Window {
                         .position(|v| *v == 0)
                         .unwrap_or(filename.len());
                     use std::os::windows::ffi::OsStringExt;
-                    self.a.zip = std::ffi::OsString::from_wide(&filename[..end]).into();
+                    let path = std::ffi::OsString::from_wide(&filename[..end]).into();
                     self.a.error.clear();
+                    if id == Action::Zip {
+                        self.a.zip = path;
+                    } else {
+                        self.a.upload_icon(path);
+                    }
                 }
             }
             _ => self.a.apply(id),
@@ -1095,6 +1110,7 @@ impl Window {
                 | Action::Search
                 | Action::Address
                 | Action::Version
+                | Action::Field(_)
                 | Action::Hash,
             ) => IDC_IBEAM,
             Some(Action::Rules) if self.a.modal == Some(Modal::Rules) => IDC_IBEAM,
@@ -1617,6 +1633,12 @@ impl Window {
                         self.activate(Action::Locate);
                         return true;
                     }
+                    if matches!(self.editing, Some(Action::Field(_)))
+                        && self.a.hits.iter().any(|(id, _)| *id == Action::Ok)
+                    {
+                        self.activate(Action::Ok);
+                        return true;
+                    }
                     self.a.active_edit = None;
                     self.render();
                     SetFocus(self.h);
@@ -1655,7 +1677,7 @@ impl Window {
                     }
                 }
                 if !editor && self.a.modal.is_none() && self.a.page == Page::Detail {
-                    if self.a.tool < HOME_TOOLS
+                    if self.a.tools[self.a.tool].official()
                         && matches!(self.a.focus, Some(Action::Local | Action::Official))
                         && matches!(key, VK_LEFT | VK_RIGHT | VK_HOME | VK_END)
                     {
@@ -1744,17 +1766,19 @@ impl Window {
                                     VK_LEFT => -1,
                                     _ => 1,
                                 };
-                                let count = if self.a.modal == Some(Modal::Pick) {
-                                    HOME_TOOLS
-                                } else {
+                                let custom = self.a.page == Page::Custom && self.a.modal.is_none();
+                                let count = if custom {
                                     self.a.tools.len()
+                                } else {
+                                    BUILTIN_COUNT
                                 };
-                                let index = i.saturating_add_signed(delta).min(count - 1);
-                                if self.a.modal.is_none()
-                                    && self.a.page == Page::Home
-                                    && index / HOME_TOOLS != self.a.home_page
+                                let index = i
+                                    .saturating_add_signed(delta)
+                                    .min(count - 1)
+                                    .max(if custom { BUILTIN_COUNT } else { 0 });
+                                if custom && (index - BUILTIN_COUNT) / PAGE_SIZE != self.a.home_page
                                 {
-                                    self.a.home_page = index / HOME_TOOLS;
+                                    self.a.home_page = (index - BUILTIN_COUNT) / PAGE_SIZE;
                                     self.a.focus = Some(Action::Tool(index));
                                     self.render();
                                     self.restore_focus();
@@ -1769,7 +1793,11 @@ impl Window {
                         self.a.focus = Some(ids[next]);
                         if matches!(
                             ids[next],
-                            Action::Search | Action::Address | Action::Version | Action::Hash
+                            Action::Search
+                                | Action::Address
+                                | Action::Field(_)
+                                | Action::Version
+                                | Action::Hash
                         ) || ids[next] == Action::Rules && self.a.modal == Some(Modal::Rules)
                         {
                             self.a.active_edit = self.a.focus;

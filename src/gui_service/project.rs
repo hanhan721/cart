@@ -179,7 +179,13 @@ pub struct InstallEntry {
 }
 
 impl InstallPlan {
-    pub fn into_requests(self) -> Vec<InstallRequest> {
+    pub fn automatic(&self) -> impl Iterator<Item = &InstallEntry> {
+        self.entries
+            .iter()
+            .filter(|e| crate::downloads::supports(&e.tool))
+    }
+    pub fn into_requests(mut self) -> Vec<InstallRequest> {
+        self.entries.retain(|e| crate::downloads::supports(&e.tool));
         if self.entries.is_empty() {
             return Vec::new();
         }
@@ -221,8 +227,20 @@ pub fn install_plan(
                 {
                     match local.check_exe() {
                         Ok(()) => continue,
+                        Err(_) if !crate::downloads::supports(tool) => {
+                            Some("入口失效，请手动重新导入。".into())
+                        }
                         Err(error) => Some(display_error(&*error)),
                     }
+                } else if !crate::downloads::supports(tool) {
+                    Some(
+                        if inventory.contains_key(tool) {
+                            "自定义工具，请手动导入此版本。"
+                        } else {
+                            "工具未配置，请先添加工具并手动导入此版本。"
+                        }
+                        .into(),
+                    )
                 } else if let Err(error) = project_official(tool, version) {
                     Some(display_error(&*error))
                 } else {
@@ -255,4 +273,30 @@ pub fn install_plan(
         })
     };
     plan().map_err(|error| format!("{} · {}", file.display(), display_error(&*error)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn missing_custom_tools_use_manual_import_even_in_batch() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("target/manual-plan-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("tools.toml"), "[tools.maven]\nexe='bin/mvn.cmd'\n").unwrap();
+        fs::write(
+            dir.join("cart.toml"),
+            "[tools]\nmaven={version='3.9.9'}\nunknown={version='2'}\n",
+        )
+        .unwrap();
+        let plan = install_plan(&dir, &dir, None).unwrap();
+        assert_eq!(plan.entries.len(), 2);
+        assert!(
+            plan.entries
+                .iter()
+                .all(|e| e.issue.as_deref().unwrap().contains("手动导入"))
+        );
+        assert!(plan.into_requests().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

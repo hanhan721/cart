@@ -22,11 +22,16 @@ mod settings;
 use install::TaskView;
 pub use project::{VersionStatus, startup_directory};
 use service::settings as settings_service;
-pub const HOME_TOOLS: usize = 4;
+#[path = "custom.rs"]
+mod custom;
+pub use custom::{Dialog, Field, Manage};
+pub const BUILTIN_COUNT: usize = 4;
+pub const PAGE_SIZE: usize = 4;
 pub const GLOBAL_HINT: &str = "写入当前账户的环境变量，项目配置优先。";
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     Home,
+    Custom,
     Detail,
     Project,
     Settings,
@@ -34,6 +39,7 @@ pub enum Page {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Action {
     Home,
+    Custom,
     Project,
     Settings,
     Min,
@@ -69,6 +75,8 @@ pub enum Action {
     Shims,
     SettingsDetails,
     Diagnose,
+    Manage(Manage),
+    Field(Field),
     ProjectTool(usize),
     ProjectFix(usize),
     Ancestor(usize),
@@ -103,6 +111,7 @@ pub enum Action {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Modal {
+    Manage(Dialog),
     Quick,
     Pick,
     Install,
@@ -197,6 +206,7 @@ pub struct App {
     pub tools: Vec<tool_labels::Tool>,
     pub local: Vec<Vec<String>>,
     pub home_page: usize,
+    pub custom: custom::State,
     pub root: Result<PathBuf, String>,
     inventory: LocalInventory,
     globals: BTreeMap<String, GlobalSelection>,
@@ -210,7 +220,7 @@ pub struct App {
     pub folder_delay: LoadingDelay,
     pub install_delay: LoadingDelay,
     pub global_work: bool,
-    catalogs: [CatalogState; HOME_TOOLS],
+    catalogs: [CatalogState; BUILTIN_COUNT],
     messages: Receiver<WorkResult>,
     sender: Sender<WorkResult>,
     rows_revision: u64,
@@ -219,6 +229,7 @@ pub struct App {
     pub exact: bool,
     pub selected: String,
     pub selected_package: Option<OfficialPackage>,
+    pub env_preview: Option<service::EnvironmentPreview>,
     pub selected_installation: Option<LocalInstallation>,
     selected_global_bin: Option<String>,
     previous_default: Option<(String, Option<String>)>,
@@ -291,6 +302,7 @@ impl App {
             local: vec![Vec::new(); tools.len()],
             tools,
             home_page: 0,
+            custom: Default::default(),
             root,
             inventory: BTreeMap::new(),
             globals: BTreeMap::new(),
@@ -313,6 +325,7 @@ impl App {
             exact: false,
             selected: String::new(),
             selected_package: None,
+            env_preview: None,
             selected_installation: None,
             selected_global_bin: None,
             previous_default: None,
@@ -406,6 +419,9 @@ impl App {
     }
 
     fn load_catalog(&mut self, tool: usize, work: CatalogWork) {
+        let Some(tool) = self.tools.get(tool).and_then(|tool| tool.builtin) else {
+            return;
+        };
         let (Some(state), Ok(root)) = (self.catalogs.get_mut(tool), &self.root) else {
             return;
         };
@@ -586,9 +602,11 @@ impl App {
             .as_ref()
             .err()
             .map(|error| format!("无法读取全局选择 · {error}"));
+        self.custom.catalog = snapshot.custom;
         self.inventory = snapshot.inventory.unwrap_or_default();
         self.globals = snapshot.globals.unwrap_or_default();
         self.rebuild_tools();
+        self.after_custom_refresh();
         if self.page == Page::Project && !self.project_choices().contains(&self.draft) {
             self.reset_draft();
         }
@@ -624,12 +642,18 @@ impl App {
                 names.extend(resolved.keys().cloned());
             }
         }
-        self.tools.truncate(HOME_TOOLS);
+        self.tools.truncate(BUILTIN_COUNT);
         for tool in &self.tools {
             names.remove(&tool.id);
         }
-        self.tools
-            .extend(names.into_iter().map(tool_labels::Tool::custom));
+        self.tools.extend(
+            names
+                .into_iter()
+                .filter(|id| self.page != Page::Custom || self.inventory.contains_key(id))
+                .map(|id| {
+                    tool_labels::Tool::custom(id.clone(), self.custom.catalog.rules.get(&id))
+                }),
+        );
         self.local = self
             .tools
             .iter()
@@ -649,7 +673,9 @@ impl App {
             .iter()
             .position(|tool| tool.id == current)
             .unwrap_or(0);
-        self.home_page = self.home_page.min(self.last_home_page());
+        if self.page == Page::Custom {
+            self.home_page = self.home_page.min(self.last_home_page());
+        }
         let remap = |action, name: Option<String>| {
             let Some(name) = name else { return action };
             let project = matches!(action, Some(Action::ProjectTool(_)));
@@ -696,7 +722,11 @@ impl App {
     }
 
     pub fn last_home_page(&self) -> usize {
-        (self.tools.len() - 1) / HOME_TOOLS
+        if self.page == Page::Custom {
+            self.tools.len().saturating_sub(BUILTIN_COUNT + 1) / PAGE_SIZE
+        } else {
+            0
+        }
     }
 
     pub fn global(&self, tool: usize) -> Option<&GlobalSelection> {
@@ -742,7 +772,7 @@ impl App {
     }
 
     pub fn catalog(&self) -> Option<&CatalogState> {
-        self.catalogs.get(self.tool)
+        self.catalogs.get(self.tools[self.tool].builtin?)
     }
 
     fn shown_packages(&self) -> impl Iterator<Item = &OfficialPackage> {
@@ -993,7 +1023,10 @@ impl App {
         if self.detail_from_project {
             self.rebuild_tools();
         }
-        self.home_page = self.tool / HOME_TOOLS;
+        if !self.tools[self.tool].official() {
+            self.home_page = self.tool.saturating_sub(BUILTIN_COUNT) / PAGE_SIZE;
+        }
+        let official = official && self.tools[self.tool].official();
         self.official = official;
         self.rows_revision += 1;
         self.scroll = 0;
@@ -1004,7 +1037,9 @@ impl App {
         } else {
             Action::Local
         });
-        self.load_catalog(self.tool, CatalogWork::Read);
+        if official {
+            self.load_catalog(self.tool, CatalogWork::Read);
+        }
     }
     pub fn apply(&mut self, a: Action) {
         use Action::*;
@@ -1018,10 +1053,14 @@ impl App {
             return;
         }
         match a {
-            Home | Project | Settings | Back => {
+            Manage(command) => self.manage(command),
+            Field(_) => self.active_edit = Some(a),
+            Home | Custom | Project | Settings | Back => {
                 let page = match a {
                     Project => Page::Project,
                     Back if self.detail_from_project => Page::Project,
+                    Back if !self.tools[self.tool].official() => Page::Custom,
+                    Custom => Page::Custom,
                     Settings => Page::Settings,
                     _ => Page::Home,
                 };
@@ -1046,7 +1085,11 @@ impl App {
                 self.detail_from_project = false;
                 self.scroll = 0;
             }
-            Quick(i) if i < self.tools.len() && self.page == Page::Home && !self.local_loading => {
+            Quick(i)
+                if i < self.tools.len()
+                    && matches!(self.page, Page::Home | Page::Custom)
+                    && !self.local_loading =>
+            {
                 self.clear_status();
                 self.tool = i;
                 self.official = false;
@@ -1065,20 +1108,24 @@ impl App {
             RestoreDefault => {}
             Tool(i) if i < self.tools.len() => self.detail(
                 i,
-                self.modal == Some(Modal::Pick) || (i < HOME_TOOLS && self.local[i].is_empty()),
+                self.modal == Some(Modal::Pick)
+                    || (self.tools[i].official() && self.local[i].is_empty()),
             ),
             Tool(_) => {}
             Pick => self.open(Modal::Pick),
+            PreviousTools | NextTools if self.page != Page::Custom => {}
             PreviousTools | NextTools => {
                 let delta = if a == NextTools { 1 } else { -1 };
                 self.home_page = self
                     .home_page
                     .saturating_add_signed(delta)
                     .min(self.last_home_page());
-                self.focus = Some(Tool(self.home_page * HOME_TOOLS));
+                self.focus = Some(Tool(BUILTIN_COUNT + self.home_page * PAGE_SIZE));
             }
             Local | Official => {
-                if self.official == (a == Official) || a == Official && self.tool >= HOME_TOOLS {
+                if self.official == (a == Official)
+                    || a == Official && !self.tools[self.tool].official()
+                {
                     return;
                 }
                 self.official = a == Official;
@@ -1110,6 +1157,7 @@ impl App {
                     self.open(Modal::UndoGlobal);
                 }
             }
+            Import if !self.tools[self.tool].official() => self.manage(custom::Manage::Import),
             Import => {
                 self.zip.clear();
                 self.hash.clear();
@@ -1119,6 +1167,7 @@ impl App {
             }
             Overwrite => self.overwrite = !self.overwrite,
             Cancel if self.task.is_some() => self.cancel_install(),
+            Cancel if self.cancel_custom() => {}
             Cancel => self.dismiss(),
             Ok => self.confirm(),
             Toggle(i) => self.toggle_terminal(i),
@@ -1132,7 +1181,9 @@ impl App {
                     self.clear_status();
                 }
                 self.load_local(LocalUpdate::Refresh);
-                self.read_catalogs();
+                if self.page != Page::Custom {
+                    self.read_catalogs();
+                }
                 if self.page == Page::Settings {
                     self.load_settings();
                 }
@@ -1163,7 +1214,9 @@ impl App {
                 if i < self.tools.len() && self.project_can_install() {
                     self.tool = i;
                     self.reset_draft();
-                    if self.resolution(i).source == "父目录" {
+                    if !self.tools[i].official() {
+                        self.custom_project_fix(i);
+                    } else if self.resolution(i).source == "父目录" {
                         self.apply(ProjectSource);
                     } else {
                         self.apply(InstallProject);
@@ -1259,7 +1312,7 @@ impl App {
             FolderToggle(i) => self.toggle_folder_row(i),
             InstallProject => self.prepare_project_install(true),
             InstallProjectAll => self.prepare_project_install(false),
-            ProjectOfficial if self.tool < HOME_TOOLS => self.detail(self.tool, true),
+            ProjectOfficial if self.tools[self.tool].official() => self.detail(self.tool, true),
             ProjectOfficial => {}
             ProjectSource => {
                 if self.modal == Some(Modal::Draft) {
@@ -1301,10 +1354,18 @@ impl App {
         else {
             return;
         };
+        let preview = service::environment_preview(&self.tools[self.tool].id, install);
         self.selected_installation = Some(install.clone());
         self.selected = version;
         self.selected_package = None;
         self.open(Modal::SetGlobal { allow_undo });
+        self.env_preview = match preview {
+            Ok(preview) => Some(preview),
+            Err(error) => {
+                self.error = error;
+                None
+            }
+        };
     }
 
     fn confirm_default(&mut self, allow_undo: bool) {
@@ -1379,6 +1440,7 @@ impl App {
         let name = self.tools[self.tool].name.clone();
         let version = self.selected.clone();
         let install = self.selected_installation.clone();
+        let preview = self.env_preview.clone();
         let bin = self.selected_global_bin.clone();
         let detail = self.page == Page::Detail;
         let daemon = self.settings[1];
@@ -1397,7 +1459,15 @@ impl App {
             } else {
                 install
                     .ok_or_else(|| "缺少本机安装，请刷新后重试。".to_owned())
-                    .and_then(|install| service::set_global(&root, &tool, &version, &install))
+                    .and_then(|install| {
+                        service::set_global(
+                            &root,
+                            &tool,
+                            &version,
+                            &install,
+                            preview.as_ref().ok_or("请重新确认环境变量。")?,
+                        )
+                    })
                     .map(|()| {
                         if detail {
                             "已设为默认，请重开终端或 IDE".into()
@@ -1421,6 +1491,10 @@ impl App {
         use Modal::*;
         let Some(m) = self.modal else { return };
         match m {
+            Manage(dialog) => {
+                self.confirm_custom(dialog);
+                return;
+            }
             Install | Import => {
                 self.confirm_install(m);
                 return;
@@ -1472,6 +1546,7 @@ impl App {
                 self.rows_revision += 1;
                 self.scroll = 0
             }
+            Action::Field(field) => self.custom_input(field, s),
             Action::Rules => self.rule_edit = s,
             Action::Address if self.address != s => {
                 self.cancel_navigation();
@@ -1485,6 +1560,7 @@ impl App {
     pub fn value(&self, a: Action) -> &str {
         match a {
             Action::Search => &self.filter,
+            Action::Field(field) => self.custom.value(field),
             Action::Rules => &self.rule_edit,
             Action::Address => &self.address,
             Action::Version => &self.import_version,
@@ -1526,6 +1602,12 @@ impl App {
         use Action::*;
         match id {
             Home => "本机工具",
+            Custom => "自定义工具",
+            Manage(cmd) => cmd.label(),
+            Field(field) => field.label(),
+            Back if !self.detail_from_project && !self.tools[self.tool].official() => {
+                "返回自定义工具"
+            }
             Project => "项目",
             Settings => "设置",
             Min => "最小化",
@@ -1569,7 +1651,7 @@ impl App {
             UndoGlobal => "撤销全局设置",
             Rules => "编辑 tools.toml",
             Shims if self.showing_inline(id) => "已同步",
-            Shims => "刷新工具启动器",
+            Shims => "同步命令启动器",
             SettingsDetails => "查看设置详情",
             Diagnose => "诊断当前项目",
             Draft => "改用本机版本",
@@ -1598,7 +1680,7 @@ impl App {
                 if self.page == Page::Home
                     && self.modal.is_none()
                     && self.local[i].is_empty()
-                    && i < HOME_TOOLS
+                    && self.tools[i].official()
                     && !self.local_loading
                     && self.inventory_error.is_none() =>
             {
@@ -1778,6 +1860,7 @@ mod tests {
             })
             .collect();
         LocalSnapshot {
+            custom: Default::default(),
             inventory: Ok(BTreeMap::from([("java".into(), inventory)])),
             globals: Ok(globals),
         }
@@ -2036,14 +2119,16 @@ mod tests {
             .unwrap()
             .insert("c++".into(), BTreeMap::new());
         app.update_local(fixture);
-        app.apply(Action::NextTools);
-        assert_eq!(app.focus, Some(Action::Tool(4)));
+        assert_eq!(app.last_home_page(), 0);
+        app.apply(Action::Custom);
         app.apply(Action::Tool(4));
         app.apply(Action::Official);
         assert!(!app.official);
         assert_eq!(app.tools[app.tool].id, "c++");
         app.apply(Action::Back);
-        assert_eq!(app.home_page, 1);
+        assert_eq!(app.page, Page::Custom);
+        assert_eq!(app.focus, Some(Action::Tool(4)));
+        assert_eq!(app.home_page, 0);
     }
 
     #[test]
@@ -2083,6 +2168,7 @@ mod tests {
         app.projects.saved_file = Some(saved_file.clone());
         app.settings[1] = false;
         let mut snapshot = local(&["21", "25"], Some("21"));
+        snapshot.custom = service::custom::catalog(&tools);
         let rows = snapshot
             .inventory
             .as_mut()
@@ -2125,6 +2211,13 @@ mod tests {
             parent_file.to_string_lossy()
         );
         assert_eq!(app.resolution(4).status, VersionStatus::NoOfficial);
+        app.apply(Action::ProjectFix(4));
+        assert!(app.modal == Some(Modal::Manage(Dialog::Import)));
+        assert_eq!(app.custom.id, "c++");
+        assert_eq!(app.custom.version, "2");
+        app.apply(Action::Cancel);
+        app.tool = 0;
+        app.reset_draft();
         assert_eq!(app.project_issues(), 0);
         assert_eq!(app.project_choices(), ["21"]);
         assert!(app.own_project_entry().is_none());

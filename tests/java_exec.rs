@@ -40,6 +40,33 @@ fn java_exec_inherits_the_nearest_java_configuration_and_can_override_it() {
 }
 
 #[test]
+fn custom_script_entries_preserve_arguments_and_support_manual_diagnosis() {
+    let f = Fixture::new();
+    let bin = f.tools.join("maven/3.9.9/中文 & bin");
+    fs::create_dir_all(&bin).unwrap();
+    for suffix in ["bat", "cmd"] {
+        fs::write(
+            f.tools.join("tools.toml"),
+            format!("[tools.maven]\nexe='中文 & bin/mvn.{suffix}'\nhome_env=['MAVEN_HOME']\n"),
+        )
+        .unwrap();
+        fs::write(bin.join(format!("mvn.{suffix}")),"@echo off\r\nif \"%~1\"==\"--version\" (echo Maven 3.9.9&exit /b 0)\r\nif not defined MAVEN_HOME exit /b 1\r\nif \"%~1\"==\"one & two\" exit /b 37\r\nexit /b 2\r\n").unwrap();
+        let run = f
+            .command(CART)
+            .args(["exec", "maven@3.9.9", "--", "mvn", "one & two"])
+            .output()
+            .unwrap();
+        assert_eq!(run.status.code(), Some(37), "{run:?}");
+        let report = f
+            .command(CART)
+            .args(["doctor", "maven@3.9.9"])
+            .output()
+            .unwrap();
+        assert!(report.status.success(), "{report:?}");
+    }
+}
+
+#[test]
 fn java_exec_runs_without_config_with_the_inherited_or_explicit_environment() {
     let fixture = Fixture::new();
     let output = fixture
@@ -171,6 +198,10 @@ fn java_exec_localizes_errors_in_a_chinese_installation() {
         .unwrap();
     assert_error(
         output,
-        &["无法启动", "missing-executable.exe", "找不到指定的文件、目录或程序"],
+        &[
+            "无法启动",
+            "missing-executable.exe",
+            "找不到指定的文件、目录或程序",
+        ],
     );
 }

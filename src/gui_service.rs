@@ -4,6 +4,23 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub use crate::user_env::EnvironmentPreview;
+pub fn environment_preview(
+    tool: &str,
+    selected: &LocalInstallation,
+) -> std::result::Result<EnvironmentPreview, String> {
+    user_env::preview(
+        tool,
+        &tools::Installation {
+            home: selected.home.clone(),
+            exe: selected.exe.clone(),
+            home_env: selected.home_env.clone(),
+            version_args: vec![],
+        },
+    )
+    .map_err(|e| display_error(&*e))
+}
+pub mod custom;
 pub mod project;
 pub mod settings;
 
@@ -68,6 +85,7 @@ fn matches_bin(install: &LocalInstallation, bin: &str) -> bool {
 }
 
 pub struct LocalSnapshot {
+    pub custom: custom::Catalog,
     pub inventory: std::result::Result<LocalInventory, String>,
     pub globals: std::result::Result<BTreeMap<String, GlobalSelection>, String>,
 }
@@ -85,7 +103,11 @@ pub fn local_snapshot(
     let globals = user_env::list_selections()
         .map(|selections| resolve_globals(inventory.as_ref().ok(), selections))
         .map_err(|error| display_error(&*error));
-    LocalSnapshot { inventory, globals }
+    LocalSnapshot {
+        inventory,
+        globals,
+        custom: root.map(custom::catalog).unwrap_or_default(),
+    }
 }
 
 fn read_inventory(root: &Path, prefer_daemon: bool, force: bool) -> Result<LocalInventory> {
@@ -202,13 +224,14 @@ pub fn set_global(
     tool: &str,
     version: &str,
     selected: &LocalInstallation,
+    preview: &EnvironmentPreview,
 ) -> std::result::Result<(), String> {
     let install = exact_installation(root, tool, version, selected)
         .map_err(|error| display_error(&*error))?;
     if install.home_env != selected.home_env {
         return Err("环境变量配置已变化，请刷新后重试。".into());
     }
-    user_env::set(tool, &install).map_err(|error| display_error(&*error))
+    user_env::set(tool, &install, preview).map_err(|error| display_error(&*error))
 }
 
 pub fn unset_global(tool: &str, expected_bin: &str) -> std::result::Result<bool, String> {

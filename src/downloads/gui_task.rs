@@ -49,6 +49,21 @@ impl InstallRequest {
         }))
     }
 
+    pub fn directory(
+        root: &Path,
+        tool: &str,
+        version: &str,
+        path: &Path,
+        exe: &Path,
+        replace: bool,
+    ) -> std::result::Result<Self, String> {
+        super::directory::validate(root, tool, version, path, exe)
+            .map_err(|e| display_error(&*e))?;
+        Ok(Self(
+            json!({"source":"directory","tool":tool,"version":version,"path":path.as_os_str().encode_wide().collect::<Vec<_>>(),"exe":exe,"replace":replace}),
+        ))
+    }
+
     pub fn zip(
         tool: &str,
         version: &str,
@@ -88,6 +103,7 @@ pub enum Stage {
     Download,
     Verify,
     Extract,
+    Copy,
     Probe,
     Commit,
 }
@@ -140,12 +156,13 @@ enum Control {
 }
 
 impl Stage {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Preparing,
         Self::Checksum,
         Self::Download,
         Self::Verify,
         Self::Extract,
+        Self::Copy,
         Self::Probe,
         Self::Commit,
     ];
@@ -156,6 +173,7 @@ impl Stage {
             Self::Checksum => "checksum",
             Self::Download => "download",
             Self::Verify => "verify",
+            Self::Copy => "copy",
             Self::Extract => "extract",
             Self::Probe => "probe",
             Self::Commit => "commit",
@@ -531,6 +549,17 @@ fn run_requests(root: &Path, task: &TaskControl, mut requests: Vec<Value>) -> Re
                 let item = started(tool.name(), &asset.version)?;
                 let releases = Releases::new(&client, Some(root), tool).with_reporter(reporter);
                 let (_, outcome) = super::install_selected(root, &releases, asset, replace)?;
+                (item, outcome)
+            }
+            Some("directory") => {
+                let path: Vec<u16> = serde_json::from_value(request["path"].take())?;
+                let path = PathBuf::from(OsString::from_wide(&path));
+                let tool = request["tool"].as_str().ok_or("未指定工具")?;
+                let version = request["version"].as_str().ok_or("未指定版本")?;
+                let exe = Path::new(request["exe"].as_str().ok_or("未指定入口文件")?);
+                let item = started(tool, version)?;
+                let outcome =
+                    super::directory::import(root, tool, version, &path, exe, replace, reporter)?;
                 (item, outcome)
             }
             Some("zip") => {

@@ -67,19 +67,49 @@ pub fn tool_for(executable: &Path) -> Result<Option<String>> {
         .find_map(|(file, (tool, _))| same_name(&file, name).then_some(tool)))
 }
 
+pub(crate) fn check_target(name: &str) -> Result<()> {
+    let exe = env::current_exe()?;
+    let dir = exe.parent().unwrap();
+    let manifest = read_manifest(&dir.join(MANIFEST))?;
+    let entry = manifest
+        .iter()
+        .find(|(file, _)| same_name(file, name))
+        .map(|(_, entry)| entry);
+    let target = dir.join(name);
+    if matches!(ownership(&target, entry)?, Ownership::External) {
+        return Err(conflict(&target).into());
+    }
+    Ok(())
+}
+
 pub fn refresh() -> Result<()> {
     let executable = env::current_exe()?;
     let application = executable.parent().expect("executable has a parent");
     let root = install_root()?;
     tools::check_root(&root)?;
-    let desired = desired_shims(&root, &executable)?;
-    refresh_shims(&executable, application, desired)
+    let _rules = project_lock::acquire_rules(&root)?;
+    let report = tools::load_rules(&root)?;
+    let desired = desired_shims(report.effective, &executable)?;
+    refresh_shims(&executable, application, desired, report.errors.is_empty())?;
+    if !report.errors.is_empty() {
+        return Err(report
+            .errors
+            .into_iter()
+            .map(|(_, e)| e)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into());
+    }
+    Ok(())
 }
 
-fn desired_shims(root: &Path, executable: &Path) -> Result<BTreeMap<String, String>> {
+fn desired_shims(
+    rules: BTreeMap<String, tools::Rule>,
+    executable: &Path,
+) -> Result<BTreeMap<String, String>> {
     let mut desired = BTreeMap::<String, String>::new();
-    for (tool, rule) in tools::rules(root)? {
-        if BUILT_INS.iter().any(|(_, name)| *name == tool) {
+    for (tool, rule) in rules {
+        if !rule.shim {
             continue;
         }
         let name = rule
@@ -106,6 +136,7 @@ fn refresh_shims(
     executable: &Path,
     application: &Path,
     desired: BTreeMap<String, String>,
+    prune: bool,
 ) -> Result<()> {
     let _lock = project_lock::acquire_shims(application)?;
     let path = application.join(MANIFEST);
@@ -132,6 +163,10 @@ fn refresh_shims(
         for (name, tool, previous) in &pending {
             publish(&path, &mut manifest, name, tool, *previous, &image, hash)?;
         }
+    }
+    // A malformed file cannot prove that a missing entry was intentionally removed.
+    if !prune {
+        return Ok(());
     }
     let stale = manifest
         .keys()
@@ -163,7 +198,7 @@ pub(crate) fn status(root: &Path, executable: &Path) -> Result<Vec<String>> {
         };
         rows.push(format!("{name} · {state}"));
     }
-    let mut desired = desired_shims(root, executable)?;
+    let mut desired = desired_shims(tools::rules(root)?, executable)?;
     for (file, (tool, hashes)) in &manifest {
         let pending = desired
             .iter()
@@ -387,7 +422,7 @@ fn reserved(name: &str) -> bool {
             && name.to_ascii_lowercase().ends_with(".exe")
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     let Some((stem, extension)) = name.rsplit_once('.') else {
         return false;
     };
@@ -440,7 +475,7 @@ fn sha256(bytes: &[u8]) -> Result<Digest> {
     Ok(hash)
 }
 
-fn invalid_name(tool: &str, executable: &Path) -> String {
+pub(crate) fn invalid_name(tool: &str, executable: &Path) -> String {
     if chinese() {
         format!(
             "tools.toml 中工具“{tool}”的可执行文件“{}”无法用作 Cart 启动器名称。",

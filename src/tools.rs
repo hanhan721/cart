@@ -6,10 +6,14 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-pub(crate) struct Rule {
-    pub(crate) exe: PathBuf,
-    version_args: Vec<String>,
-    pub(crate) home_env: Vec<String>,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rule {
+    pub display_name: String,
+    pub icon: String,
+    pub shim: bool,
+    pub exe: PathBuf,
+    pub version_args: Vec<String>,
+    pub home_env: Vec<String>,
 }
 
 impl Rule {
@@ -18,6 +22,7 @@ impl Rule {
             exe: Path::new(exe).components().collect(),
             version_args: version_args.iter().map(|arg| (*arg).to_owned()).collect(),
             home_env: home_env.iter().map(|name| (*name).to_owned()).collect(),
+            ..Self::default()
         }
     }
 
@@ -123,79 +128,238 @@ pub(crate) fn builtin_rules() -> BTreeMap<String, Rule> {
     ])
 }
 
+pub const ICONS: &[&str] = &[
+    "rust", "php", "ruby", "kotlin", "scala", "dart", "zig", "lua", "bun", "deno", "maven",
+    "gradle", "cmake", "llvm", "gcc", "ffmpeg",
+];
+
+pub struct RuleSet {
+    pub effective: BTreeMap<String, Rule>,
+    pub errors: Vec<(String, String)>,
+}
+
 pub(crate) fn rules(root: &Path) -> Result<BTreeMap<String, Rule>> {
+    Ok(load_rules(root)?.effective)
+}
+
+pub(crate) fn load_rules(root: &Path) -> Result<RuleSet> {
     let path = root.join("tools.toml");
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(builtin_rules()),
-        Err(error) => return Err(read_error(&path, error).into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(read_error(&path, e).into()),
     };
-    rules_text(&path, &text)
+    Ok(inspect(&path, &text))
 }
 
 pub(crate) fn rules_text(path: &Path, text: &str) -> Result<BTreeMap<String, Rule>> {
-    let mut rules = builtin_rules();
-    let doc = parse_project(path, text)?;
-    let Some(tools) = doc.get("tools") else {
-        return Ok(rules);
+    let result = inspect(path, text);
+    if let Some((_, message)) = result.errors.into_iter().next() {
+        return Err(message.into());
+    }
+    Ok(result.effective)
+}
+
+pub(crate) fn inspect(path: &Path, text: &str) -> RuleSet {
+    let mut result = RuleSet {
+        effective: builtin_rules(),
+        errors: vec![],
     };
-    let tools = tools
-        .as_table_like()
-        .ok_or_else(|| rule_error("", "tools"))?;
-    let mut local_names = BTreeSet::new();
-    for (name, item) in tools.iter() {
-        let tool = tool_name(name).ok_or_else(|| rule_error(name, "<tool>"))?;
-        if !local_names.insert(tool.clone()) {
-            return Err(rule_error(name, "<tool>").into());
+    let doc = match parse_project(path, text) {
+        Ok(doc) => doc,
+        Err(e) => {
+            result
+                .errors
+                .push((String::new(), format!("tools.toml: {e}")));
+            return result;
         }
-        let table = item
-            .as_table_like()
-            .ok_or_else(|| rule_error(name, "<tool>"))?;
-        let exe = table
-            .get("exe")
-            .and_then(toml_edit::Item::as_str)
-            .filter(|exe| relative_exe(exe))
-            .ok_or_else(|| rule_error(name, "exe"))?;
-        let version_args =
-            read_strings(table, name, "version_args")?.unwrap_or_else(|| vec!["--version".into()]);
-        if version_args.iter().any(|arg| arg.contains('\0')) {
-            return Err(rule_error(name, "version_args").into());
+    };
+    let Some(item) = doc.get("tools") else {
+        return result;
+    };
+    let Some(table) = item.as_table_like() else {
+        result.errors.push((String::new(), rule_error("", "tools")));
+        return result;
+    };
+    let mut counts = BTreeMap::new();
+    for (key, _) in table.iter() {
+        *counts.entry(key.to_ascii_lowercase()).or_insert(0) += 1;
+    }
+    let mut commands = BTreeMap::<String, Vec<String>>::new();
+    for (key, item) in table.iter() {
+        let name = key.to_ascii_lowercase();
+        if tool_name(key).is_none()
+            || name == "tools.toml"
+            || device(key)
+            || counts[&name] > 1
+            || result.effective.contains_key(&name)
+        {
+            result.errors.push((
+                key.into(),
+                if chinese() {
+                    format!("工具标识“{key}”无效、重复或由内置工具保留。")
+                } else {
+                    format!("Invalid, duplicate or reserved tool identifier: {key}")
+                },
+            ));
+            continue;
         }
-        let home_env = read_strings(table, name, "home_env")?.unwrap_or_default();
-        let mut env_names = BTreeSet::new();
-        for variable in &home_env {
-            if !valid_home_env_name(variable) || !env_names.insert(variable.to_uppercase()) {
-                return Err(rule_error(name, "home_env").into());
+        match read_rule(&name, item) {
+            Ok(rule) => {
+                if rule.shim {
+                    commands
+                        .entry(
+                            rule.exe
+                                .file_name()
+                                .unwrap()
+                                .to_string_lossy()
+                                .to_uppercase(),
+                        )
+                        .or_default()
+                        .push(name.clone());
+                }
+                result.effective.insert(name, rule);
+            }
+            Err(e) => result.errors.push((key.into(), e.to_string())),
+        }
+    }
+    for (file, names) in commands {
+        if names.len() > 1 {
+            let group = names.join(", ");
+            for name in names {
+                result.effective.remove(&name);
+                result.errors.push((
+                    name,
+                    if chinese() {
+                        format!("{group} 使用同一个启动器 {file}。")
+                    } else {
+                        format!("Tools {group} both use the shim {file}.")
+                    },
+                ));
             }
         }
-        rules.insert(
-            tool,
-            Rule {
-                exe: Path::new(exe).components().collect(),
-                version_args,
-                home_env,
-            },
-        );
     }
-    Ok(rules)
+    result
+}
+
+fn read_rule(name: &str, item: &toml_edit::Item) -> Result<Rule> {
+    let table = item
+        .as_table_like()
+        .ok_or_else(|| rule_error(name, "<tool>"))?;
+    let exe = table
+        .get("exe")
+        .and_then(toml_edit::Item::as_str)
+        .filter(|exe| relative_exe(exe))
+        .ok_or_else(|| rule_error(name, "exe"))?;
+    let version_args =
+        read_strings(table, name, "version_args")?.unwrap_or_else(|| vec!["--version".into()]);
+    if version_args.iter().any(|arg| arg.contains('\0')) {
+        return Err(rule_error(name, "version_args").into());
+    }
+    let home_env = read_strings(table, name, "home_env")?.unwrap_or_default();
+    if invalid_home_env(&home_env).is_some() {
+        return Err(rule_error(name, "home_env").into());
+    }
+    let string = |key: &str, default: &str| -> Result<String> {
+        match table.get(key) {
+            None => Ok(default.to_owned()),
+            Some(value) => Ok(value
+                .as_str()
+                .filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
+                .ok_or_else(|| rule_error(name, key))?
+                .to_owned()),
+        }
+    };
+    let display_name = string("display_name", name)?;
+    let icon = string("icon", "")?;
+    if !icon.is_empty() && !ICONS.contains(&icon.as_str()) && local_icon(&icon).is_none() {
+        return Err(rule_error(name, "icon").into());
+    }
+    let shim = table
+        .get("shim")
+        .map(|v| v.as_bool().ok_or_else(|| rule_error(name, "shim")))
+        .transpose()?
+        .unwrap_or(false);
+    let exe = PathBuf::from(exe.replace('\\', "/"))
+        .components()
+        .collect::<PathBuf>();
+    if shim
+        && !exe
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+    {
+        return Err(rule_error(name, "shim").into());
+    }
+    #[cfg(windows)]
+    if shim && !crate::shims::valid_name(exe.file_name().unwrap().to_str().unwrap()) {
+        return Err(crate::shims::invalid_name(name, &exe).into());
+    }
+    Ok(Rule {
+        exe,
+        version_args,
+        home_env,
+        display_name,
+        icon,
+        shim,
+    })
+}
+
+pub fn local_icon(icon: &str) -> Option<&str> {
+    icon.strip_prefix("local:").filter(|s| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    })
+}
+
+fn device(part: &str) -> bool {
+    let stem = part
+        .split('.')
+        .next()
+        .unwrap()
+        .trim_end()
+        .to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "AUX" | "PRN" | "CON" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|p| {
+        stem.strip_prefix(p).is_some_and(|n| {
+            matches!(
+                n,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    })
 }
 
 pub(crate) fn valid_home_env_name(name: &str) -> bool {
-    !name.is_empty()
-        && !name.contains(['=', '\0'])
+    !name.trim().is_empty()
+        && !name.chars().any(char::is_control)
+        && !name.contains('=')
         && !name.eq_ignore_ascii_case("PATH")
         && !name.eq_ignore_ascii_case("CART_INSTALL_ROOT")
+        && !name.eq_ignore_ascii_case("CART_SHIM_CHAIN")
 }
 
-fn relative_exe(exe: &str) -> bool {
-    !exe.contains([':', '\0'])
+pub fn invalid_home_env(names: &[String]) -> Option<usize> {
+    let mut seen = BTreeSet::new();
+    names
+        .iter()
+        .position(|name| !valid_home_env_name(name) || !seen.insert(name.to_uppercase()))
+}
+
+pub fn relative_exe(exe: &str) -> bool {
+    !exe.chars()
+        .any(|c| c.is_control() || "<>:\"|?*".contains(c))
         && !exe.starts_with(['/', '\\'])
         && !exe
             .split(['/', '\\'])
-            .any(|part| part != "." && part.ends_with([' ', '.']))
-        && Path::new(exe)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            .any(|part| device(part) || part.is_empty() || part.ends_with([' ', '.']))
+        && Path::new(exe).extension().is_some_and(|ext| {
+            ["exe", "bat", "cmd"]
+                .iter()
+                .any(|e| ext.eq_ignore_ascii_case(e))
+        })
         && Path::new(exe)
             .components()
             .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
@@ -356,4 +520,54 @@ pub fn exact<'a>(installed: &'a Inventory, tool: &str, version: &str) -> Result<
     versions(installed, tool)?
         .get(version)
         .ok_or_else(|| missing_version(tool, version).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn isolates_bad_rules_and_keeps_script_defaults() {
+        let set = inspect(
+            Path::new("tools.toml"),
+            r#"
+[tools.Java]
+exe='wrong.exe'
+[tools.Maven]
+exe='bin\mvn.cmd'
+[tools.gradle]
+exe='gradle.bat'
+version_args=[]
+[tools.GradLE2]
+exe='g.bat'
+shim=true
+[tools.a]
+exe='a.exe'
+[tools.A]
+exe='b.exe'
+"#,
+        );
+        for name in ["pAtH", "CART_INSTALL_ROOT", "Cart_Shim_Chain"] {
+            assert!(!valid_home_env_name(name));
+        }
+        assert_eq!(set.errors.len(), 4);
+        assert_eq!(set.effective["java"], builtin_rules()["java"]);
+        let rule = &set.effective["maven"];
+        assert_eq!(rule.version_args, ["--version"]);
+        assert_eq!(rule.display_name, "maven");
+        assert!(!rule.shim);
+        assert!(set.effective["gradle"].version_args.is_empty());
+        for path in [
+            "../x.exe",
+            "bin/aux.bat",
+            "C:/bin/x.exe",
+            "bin./x.cmd",
+            "bad|file.exe",
+        ] {
+            assert!(!relative_exe(path));
+        }
+        assert_eq!(
+            inspect(Path::new("tools.toml"), "[bad").effective,
+            builtin_rules()
+        );
+    }
 }
