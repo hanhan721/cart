@@ -87,7 +87,7 @@ function Assert-UserSetting($Name, $Value, $Kind) {
     }
 }
 
-function Invoke-Installer([string]$Name, [string]$Installer = $Setup, [switch]$TemporaryLog, [switch]$ShimConflict, [string]$DaemonOption, [string]$Language = 'english', [string]$StartupNotice, [string]$ExpectedFailure, [switch]$SkipDesktopShortcut) {
+function Invoke-Installer([string]$Name, [string]$Installer = $Setup, [switch]$TemporaryLog, [switch]$ShimConflict, [string]$DaemonOption, [string]$Language = 'english', [string]$StartupNotice, [switch]$SkipDesktopShortcut) {
     $log = Join-Path $work "$Name.log"
     $logging = "/LOG=`"$log`""
     if ($TemporaryLog) {
@@ -103,12 +103,6 @@ function Invoke-Installer([string]$Name, [string]$Installer = $Setup, [switch]$T
     if ($ShimConflict) {
         if ($result.ExitCode -eq 0 -or (Get-Content -Raw -LiteralPath $log) -notmatch 'already exists and is not (the Java|a) launcher|已存在，且不是此安装管理的( Java )?启动器') {
             throw "Setup did not report the shim conflict. See $log"
-        }
-        return
-    }
-    if ($ExpectedFailure) {
-        if ($result.ExitCode -eq 0 -or (Get-Content -Raw -LiteralPath $log) -notmatch $ExpectedFailure) {
-            throw "Setup did not report the expected failure. See $log"
         }
         return
     }
@@ -263,18 +257,17 @@ try {
         $runningGui.Refresh()
     } until ($runningGui.HasExited -or $runningGui.MainWindowHandle -or [DateTime]::UtcNow -ge $deadline)
     if (!$runningGui.MainWindowHandle -or $runningGui.Path -ne $gui) { throw 'The shortcut did not open the installed GUI.' }
-    $hash = (Get-FileHash -LiteralPath $gui).Hash
-    Invoke-Installer gui-in-use -ExpectedFailure 'Cart desktop application is running'
-    if ($runningGui.HasExited -or (Get-InstalledDaemon).Id -ne $firstDaemon[0].Id -or
-        (Get-FileHash -LiteralPath $gui).Hash -ne $hash) {
-        throw 'Setup closed the running GUI or background, or replaced the GUI image.'
-    }
     $uninstallLog = Join-Path $work 'uninstall-gui-in-use.log'
     $uninstaller = Get-ChildItem -LiteralPath $app -Filter 'unins*.exe' -File | Select-Object -First 1
     $refused = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', `
         "/LOG=`"$uninstallLog`"" -WindowStyle Hidden -Wait -PassThru
     if ($refused.ExitCode -eq 0 -or (Get-Content -Raw -LiteralPath $uninstallLog) -notmatch 'Cart desktop application is running|Cart 桌面程序正在运行') {
         throw "Uninstaller did not report the running GUI. See $uninstallLog"
+    }
+    $reinstall = Invoke-Installer gui-in-use -Language chinesesimplified
+    if ($reinstall.Content -notmatch 'Requested graceful Cart GUI shutdown' -or
+        !$runningGui.WaitForExit(1000) -or $runningGui.ExitCode -ne 0) {
+        throw "Setup did not close the running GUI normally. See $($reinstall.Path)"
     }
 } finally {
     if (!$runningGui.HasExited) {

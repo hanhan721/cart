@@ -6,7 +6,7 @@ Cart 在 Windows x64 上管理 Java、Node.js、Go、Python 和自定义工具�
 
 运行 `cart-<版本>-windows-x64-setup.exe`，选择程序目录和工具目录。两者默认分别为 `%LOCALAPPDATA%\Programs\cart` 和 `%LOCALAPPDATA%\cart\data`。安装器会将程序目录加入当前用户的 `Path`，并把工具目录设为 `CART_INSTALL_ROOT`。请重新打开终端或 IDE，使它获得新的用户环境。
 
-从开始菜单打开 **Cart**，或直接运行程序目录中的 `cart-gui.exe`。`cart.exe` 和桌面应用共用 `CART_INSTALL_ROOT`、`tools.toml` 和项目中的 `cart.toml`。可以在「项目」选择目录，或从命令行传入 `cart-gui.exe --project <目录>`。从 CLI 旧版升级会沿用已选的程序和工具目录。如果升级或卸载时 Cart 桌面应用仍在运行，请先完成或取消安装任务、关闭窗口，再重试。
+从开始菜单打开 **Cart**，或直接运行程序目录中的 `cart-gui.exe`。`cart.exe` 和桌面应用共用 `CART_INSTALL_ROOT`、`tools.toml` 和项目中的 `cart.toml`。可以在「项目」选择目录，或从命令行传入 `cart-gui.exe --project <目录>`。从 CLI 旧版升级会沿用已选的程序和工具目录。重装时，安装器会请求关闭当前安装目录中的 Cart 窗口。如果窗口仍在处理任务，请完成或取消任务、关闭窗口，再重试。卸载前请先关闭 Cart。
 
 首次交互安装默认选中「将工具目录加入 Windows Defender 排除项」。这可以加快该目录中工具的首次启动和文件访问，应用时需要管理员授权。静默安装跳过此操作。
 

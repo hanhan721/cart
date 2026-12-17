@@ -191,6 +191,8 @@ const
   RegExpandSz = 2;
   StringTypesNoExpand = $10000006;
   WmCopy = $0301;
+  WmClose = $0010;
+  ProcessQueryLimitedInformation = $1000;
   FileWriteData = $0002;
   ShareReadWriteDelete = $0007;
   OpenExisting = 3;
@@ -270,6 +272,22 @@ function CreateFileW(Filename: String; Access, ShareMode: LongWord; Security: TH
 
 function CloseHandle(Handle: THandle): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
+
+function FindWindowExW(Parent, AfterWindow: HWND; ClassName, Title: String): HWND;
+  external 'FindWindowExW@user32.dll stdcall';
+
+function GetWindowThreadProcessId(Window: HWND; var ProcessId: LongWord): LongWord;
+  external 'GetWindowThreadProcessId@user32.dll stdcall';
+
+function OpenProcess(Access: LongWord; InheritHandle: Longint; ProcessId: LongWord): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+
+function QueryFullProcessImageNameW(Process: THandle; Flags: LongWord;
+  Buffer: String; var Size: LongWord): Longint;
+  external 'QueryFullProcessImageNameW@kernel32.dll stdcall';
+
+function PostMessageW(Window: HWND; Message: LongWord; WParam, LParam: Longint): Longint;
+  external 'PostMessageW@user32.dll stdcall';
 
 function UserStringType(const SubKey, Name: String): LongWord;
 var
@@ -1080,24 +1098,78 @@ begin
   end;
 end;
 
-function GuiInstallProblem(const Directory: String): String;
+function IsGuiWindowForFile(Window: HWND; const Filename: String): Boolean;
+var
+  ProcessId, Size: LongWord;
+  Process: THandle;
+  ImagePath: String;
+begin
+  Result := False;
+  if GetWindowThreadProcessId(Window, ProcessId) = 0 then
+    exit;
+  Process := OpenProcess(ProcessQueryLimitedInformation, 0, ProcessId);
+  if Process = 0 then
+    exit;
+  try
+    Size := 32768;
+    SetLength(ImagePath, Size);
+    if QueryFullProcessImageNameW(Process, 0, ImagePath, Size) <> 0 then
+      Result := CompareText(Copy(ImagePath, 1, Size), Filename) = 0;
+  finally
+    CloseHandle(Process);
+  end;
+end;
+
+procedure RequestGuiClose(const Filename: String);
+var
+  Window, NextWindow: HWND;
+  Index: Integer;
+  Requested: Boolean;
+begin
+  Requested := False;
+  Window := FindWindowExW(0, 0, 'CartReviewWindow', 'Cart');
+  for Index := 1 to 256 do begin
+    if Window = 0 then
+      break;
+    NextWindow := FindWindowExW(0, Window, 'CartReviewWindow', 'Cart');
+    if IsGuiWindowForFile(Window, Filename) then
+      if PostMessageW(Window, WmClose, 0, 0) <> 0 then
+        Requested := True;
+    Window := NextWindow;
+  end;
+  if Requested then begin
+    Log('Requested graceful Cart GUI shutdown: ' + Filename);
+    for Index := 1 to 50 do begin
+      if not CartExecutableInUse(Filename) then
+        exit;
+      Sleep(100);
+    end;
+  end;
+end;
+
+function GuiInstallProblem(const Directory: String; CloseRunningGui: Boolean): String;
 var
   Filename, Hash: String;
 begin
   Result := '';
   Filename := AddBackslash(Directory) + 'cart-gui.exe';
-  if CartExecutableInUse(Filename) then
-    Result := FmtMessage(CustomMessage('CartGuiInUse'), [Filename])
-  else if FileExists(Filename) or DirExists(Filename) then begin
-    Hash := StateText('GuiHash');
-    try
-      if (Hash <> '') and (CompareText(Hash, GetSHA256OfFile(Filename)) = 0) then
-        exit;
-    except
-      Log('Could not verify ownership of ' + Filename);
+  if not (FileExists(Filename) or DirExists(Filename)) then
+    exit;
+  Hash := StateText('GuiHash');
+  try
+    if (Hash <> '') and (CompareText(Hash, GetSHA256OfFile(Filename)) = 0) then begin
+      if CartExecutableInUse(Filename) then begin
+        if CloseRunningGui then
+          RequestGuiClose(Filename);
+        if CartExecutableInUse(Filename) then
+          Result := FmtMessage(CustomMessage('CartGuiInUse'), [Filename]);
+      end;
+      exit;
     end;
-    Result := FmtMessage(CustomMessage('CartGuiConflict'), [Filename]);
+  except
+    Log('Could not verify ownership of ' + Filename);
   end;
+  Result := FmtMessage(CustomMessage('CartGuiConflict'), [Filename]);
 end;
 
 function CheckInstallation: String;
@@ -1113,8 +1185,6 @@ begin
     Result := FmtMessage(CustomMessage('ReinstallProgramDirectory'), [PreviousApp]);
   if Result = '' then
     Result := BuiltInShimConflict(Directory);
-  if Result = '' then
-    Result := GuiInstallProblem(Directory);
   if Result <> '' then
     exit;
   if not IsAbsoluteDirectory(DataRoot) then
@@ -1132,6 +1202,8 @@ begin
       Result := FmtMessage(CustomMessage('CannotWriteJdkDirectory'), [Directory])
     else if not DeleteFile(TestFile) then
       Result := FmtMessage(CustomMessage('CannotRemoveWriteTest'), [Directory]);
+    if Result = '' then
+      Result := GuiInstallProblem(WizardDirValue, True);
     if Result = '' then begin
       if not StopInstalledDaemon(PreviousApp) then
         Result := DaemonStopFailure
@@ -1171,7 +1243,7 @@ begin
   if WizardSilent then
     Result := CheckInstallation
   else
-    Result := GuiInstallProblem(WizardDirValue);
+    Result := GuiInstallProblem(WizardDirValue, False);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
