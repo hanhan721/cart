@@ -264,9 +264,6 @@ fn replace_toml_text(
     original: &str,
     replace: impl FnOnce(&Path) -> io::Result<()>,
 ) -> Result<()> {
-    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-    let suffix = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-    let temporary = path.with_extension(format!("toml.{}.{suffix}.tmp", std::process::id()));
     let write_error = |error: io::Error| {
         if chinese() {
             format!("无法更新“{}”。{}。", path.display(), io_error(&error))
@@ -274,11 +271,6 @@ fn replace_toml_text(
             error.to_string()
         }
     };
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)
-        .map_err(write_error)?;
     let mut updated = text.to_owned();
     if original.contains("\r\n") {
         updated = updated.replace("\r\n", "\n").replace('\n', "\r\n");
@@ -286,13 +278,33 @@ fn replace_toml_text(
     if original.starts_with('\u{feff}') {
         updated.insert(0, '\u{feff}');
     }
-    let written = file.write_all(updated.as_bytes());
+    Ok(replace_file(path, updated.as_bytes(), replace).map_err(write_error)?)
+}
+
+fn replace_file(
+    path: &Path,
+    data: &[u8],
+    replace: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    let suffix = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+    let mut name = path
+        .file_name()
+        .expect("target has a filename")
+        .to_os_string();
+    name.push(format!(".{}.{suffix}.tmp", std::process::id()));
+    let temporary = path.with_file_name(name);
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)?;
+    let written = file.write_all(data);
     drop(file);
     let result = written.and_then(|()| replace(&temporary));
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }
-    Ok(result.map_err(write_error)?)
+    result
 }
 
 fn print_json(data: Value) -> Result<()> {

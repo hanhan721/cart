@@ -1879,7 +1879,7 @@ impl Ui<'_, '_> {
             Modal::Projects => self
                 .a
                 .projects
-                .recent
+                .saved
                 .iter()
                 .map(|p| p.to_string_lossy().into_owned())
                 .collect(),
@@ -2055,7 +2055,7 @@ impl Ui<'_, '_> {
             } else if draft {
                 format!("{} · 当前目录版本", self.a.tools[tool].name)
             } else {
-                "最近项目".into()
+                "我的项目".into()
             };
             self.d.label(
                 r(x + 14., panel.y + 6., width - 26., 26.),
@@ -2119,15 +2119,15 @@ impl Ui<'_, '_> {
             self.button(
                 Folder,
                 r(x + 7., action_y + 3., width - 14., 35.),
-                "选择目录",
-                "folder",
+                "添加项目",
+                "plus",
                 Button::Accent,
             );
         }
         if items.is_empty() && m == Modal::Projects {
             self.d.label(
                 r(x + 8., yy, width - 16., rh),
-                "尚未选择目录",
+                "还没有添加项目",
                 Text::NOTE,
                 MUTED,
                 1,
@@ -2310,6 +2310,9 @@ impl Ui<'_, '_> {
             .take(rows)
         {
             let id = Choice(idx);
+            let remove = RemoveSavedProject(idx);
+            let show_remove =
+                m == Modal::Projects && matches!(self.a.hover, Some(a) if a == id || a == remove);
             let row = r(
                 x + 5.,
                 yy + (idx - self.a.overlay_scroll) as f32 * rh,
@@ -2325,7 +2328,7 @@ impl Ui<'_, '_> {
                 Modal::Quick => self.a.is_current(tool, s),
                 Modal::Draft => *s == self.a.draft,
                 Modal::Projects => {
-                    self.a.projects.recent.get(idx) == self.a.projects.directory.as_ref().ok()
+                    self.a.projects.saved.get(idx) == self.a.projects.directory.as_ref().ok()
                 }
                 _ => false,
             };
@@ -2336,7 +2339,7 @@ impl Ui<'_, '_> {
                 if on {
                     PRIMARY_SOFT
                 } else {
-                    mix(PAPER, SOFT, self.hover(id))
+                    mix(PAPER, SOFT, self.hover(id).max(self.hover(remove)))
                 },
                 0,
             );
@@ -2356,6 +2359,8 @@ impl Ui<'_, '_> {
                 );
             }
             let tx = row.x + if version { 14. } else { 32. };
+            let check_right = row.x + row.w - if show_remove { 48. } else { 0. };
+            let project_text_width = check_right - tx - if on { 25. } else { 10. };
             let source = on && m == Modal::Draft;
             if source {
                 let label = match self.a.resolution(self.a.tool).source {
@@ -2375,14 +2380,13 @@ impl Ui<'_, '_> {
                 r(
                     tx,
                     row.y,
-                    row.w
-                        - if source {
-                            130.
-                        } else if version {
-                            48.
-                        } else {
-                            63.
-                        },
+                    if m == Modal::Projects {
+                        project_text_width
+                    } else if source {
+                        row.w - 130.
+                    } else {
+                        row.w - 48.
+                    },
                     if m == Modal::Projects { 26. } else { rh },
                 ),
                 label,
@@ -2391,16 +2395,31 @@ impl Ui<'_, '_> {
                 0,
             );
             if m == Modal::Projects {
-                self.path_link(PathId::Recent(idx), r(tx, row.y + 23., row.w - 44., 21.), s);
+                self.d.label(
+                    r(tx, row.y + 23., project_text_width, 21.),
+                    s,
+                    Text::NOTE,
+                    MUTED,
+                    0,
+                );
             }
             if on {
                 self.d.icon(
                     "check",
-                    r(row.x + row.w - 23., row.y + (rh - 15.) / 2., 15., 15.),
+                    r(check_right - 23., row.y + (rh - 15.) / 2., 15., 15.),
                     PRIMARY,
                 );
             }
             self.ring(id, row, 8.);
+            if show_remove {
+                self.button(
+                    remove,
+                    r(row.x + row.w - 52., row.y + (rh - 30.) / 2., 48., 30.),
+                    "移除",
+                    "",
+                    Button::Quiet,
+                );
+            }
         }
         if self.a.overlay_max_scroll > 0 {
             let area = r(x, yy, width, rows as f32 * rh);
@@ -2540,7 +2559,7 @@ impl Ui<'_, '_> {
                 369.,
                 false,
             ),
-            Modal::Projects => ("最近项目".into(), "已选择的目录", 298., false),
+            Modal::Projects => ("我的项目".into(), "已添加的目录", 298., false),
             Modal::Draft | Modal::Quick => ("改用本机版本".into(), &tool, 300., true),
             Modal::Remove => ("撤销当前目录覆盖".into(), &tool, 215., true),
             Modal::ProjectInstall => (
@@ -3177,6 +3196,53 @@ impl Ui<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_project_rows_reveal_removal_on_hover_and_select_by_path() {
+        let assets = Assets::new();
+        let frame = Image::blank(600, 455);
+        let draw = Draw {
+            g: frame.graphics(),
+            assets: &assets,
+        };
+        let rows = ["D:\\work\\one".to_owned(), "D:\\work\\two".to_owned()];
+        let mut app = App::new(
+            Err("fixture".into()),
+            Result::Ok(rows[0].as_str().into()),
+            true,
+        );
+        app.projects.saved = rows.iter().map(std::path::PathBuf::from).collect();
+        let draw_row_actions = |app: &mut App, hover| {
+            app.hits.clear();
+            app.hover = hover;
+            let mut ui = Ui {
+                a: app,
+                d: &draw,
+                w: 600.,
+                h: 455.,
+                clip: r(0., 0., 600., 455.),
+            };
+            let area = r(0., 0., 300., 96.);
+            ui.version_options(Modal::Projects, rows.to_vec(), area, 2, 48., area);
+        };
+        let hit = |app: &App, x, y| {
+            app.hits
+                .iter()
+                .rev()
+                .find(|(_, bounds)| bounds.contains(x, y))
+                .map(|(action, _)| *action)
+        };
+        draw_row_actions(&mut app, None);
+        assert_eq!(hit(&app, 45., 33.), Some(Choice(0)));
+        assert_eq!(hit(&app, 275., 24.), Some(Choice(0)));
+        draw_row_actions(&mut app, Some(Choice(0)));
+        assert_eq!(hit(&app, 275., 24.), Some(RemoveSavedProject(0)));
+        assert_eq!(hit(&app, 275., 72.), Some(Choice(1)));
+        draw_row_actions(&mut app, Some(RemoveSavedProject(0)));
+        assert_eq!(hit(&app, 275., 24.), Some(RemoveSavedProject(0)));
+        draw_row_actions(&mut app, None);
+        assert_eq!(hit(&app, 275., 24.), Some(Choice(0)));
+    }
 
     #[test]
     fn global_confirmation_shows_custom_variables_and_keeps_long_lists_readable() {

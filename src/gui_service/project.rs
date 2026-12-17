@@ -11,6 +11,53 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
+pub fn saved_projects(file: &Path) -> Result<Vec<PathBuf>, String> {
+    let text = match fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("无法读取我的项目 · {}", display_error(&error))),
+    };
+    text.lines()
+        .map(|line| {
+            let path = PathBuf::from(line);
+            if path.is_absolute() {
+                Ok(path)
+            } else {
+                Err("无法读取我的项目 · 列表包含无效路径。".into())
+            }
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+pub fn update_saved_projects(
+    file: &Path,
+    edit: impl FnOnce(&mut Vec<PathBuf>) -> bool,
+) -> Result<Vec<PathBuf>, String> {
+    let write_error =
+        |error: std::io::Error| format!("无法保存我的项目 · {}", display_error(&error));
+    let _lock =
+        crate::project_lock::acquire_named("Local\\cart-saved-projects", "等待更新我的项目超时。")
+            .map_err(|error| display_error(&*error))?;
+    let mut paths = saved_projects(file)?;
+    if edit(&mut paths) {
+        if let Some(parent) = file.parent() {
+            fs::create_dir_all(parent).map_err(write_error)?;
+        }
+        let mut text = String::new();
+        for path in &paths {
+            text.push_str(&path.to_string_lossy());
+            text.push('\n');
+        }
+        crate::replace_file(file, text.as_bytes(), |temporary| {
+            fs::rename(temporary, file)
+        })
+        .map_err(write_error)?;
+    }
+    Ok(paths)
+}
+
 #[derive(Debug)]
 pub struct ProjectConfig {
     pub file: PathBuf,

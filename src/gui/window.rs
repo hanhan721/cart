@@ -1546,6 +1546,16 @@ impl Window {
             WM_KEYDOWN => {
                 let key = msg.wParam as u16;
                 self.a.keyboard = true;
+                if key == VK_DELETE
+                    && self.a.modal == Some(Modal::Projects)
+                    && let Some(Action::Choice(i)) = self.a.focus
+                    && self.a.hits.iter().any(|(id, _)| *id == Action::Choice(i))
+                {
+                    if msg.lParam & (1 << 30) == 0 {
+                        self.activate(Action::RemoveSavedProject(i));
+                    }
+                    return true;
+                }
                 if !editor
                     && let Some(Action::PathLink(id)) = self.a.focus
                     && self.a.hits.iter().any(|(a, _)| *a == Action::PathLink(id))
@@ -1703,7 +1713,13 @@ impl Window {
                     let mut ids = Vec::new();
                     for &(id, _) in &self.a.hits {
                         if !ids.contains(&id)
-                            && !matches!(id, Action::Min | Action::Max | Action::Close)
+                            && !matches!(
+                                id,
+                                Action::Min
+                                    | Action::Max
+                                    | Action::Close
+                                    | Action::RemoveSavedProject(_)
+                            )
                         {
                             ids.push(id);
                         }
@@ -1836,7 +1852,7 @@ pub fn run() {
         a.projects.folder_wake = Some(std::sync::Arc::new(move || {
             PostMessageW(hwnd as HWND, FOLDER_READY, 0, 0);
         }));
-        a.start();
+        a.start(explicit);
         let mut motion = 1i32;
         SystemParametersInfoW(
             SPI_GETCLIENTAREAANIMATION,

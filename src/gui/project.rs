@@ -9,25 +9,25 @@ use std::time::{Duration, Instant};
 mod folder_loader;
 use folder_loader::{Loader, Navigation, Response};
 
-fn folder_cache_file() -> Option<PathBuf> {
+fn user_state_file(name: &str) -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("USERPROFILE")
                 .map(|profile| PathBuf::from(profile).join(".local").join("share"))
         })?;
-    Some(base.join("Cart").join("last-folder.txt"))
+    Some(base.join("Cart").join(name))
 }
 
 fn load_cached_folder() -> Option<PathBuf> {
-    let file = folder_cache_file()?;
+    let file = user_state_file("last-folder.txt")?;
     let text = std::fs::read_to_string(file).ok()?;
     let text = text.trim();
     (!text.is_empty()).then(|| folders::clean_path(Path::new(text)))
 }
 
 fn save_cached_folder(path: &Path) {
-    let Some(file) = folder_cache_file() else {
+    let Some(file) = user_state_file("last-folder.txt") else {
         return;
     };
     if let Some(parent) = file.parent() {
@@ -48,7 +48,8 @@ pub(super) enum Reply {
 
 pub struct Projects {
     pub directory: Result<PathBuf, String>,
-    pub recent: Vec<PathBuf>,
+    pub saved: Vec<PathBuf>,
+    pub(super) saved_file: Option<PathBuf>,
     pub snapshot: Option<Result<ProjectConfig, String>>,
     pub reading: bool,
     pub writing: bool,
@@ -68,15 +69,11 @@ pub struct Projects {
 }
 
 impl Projects {
-    pub fn new(directory: Result<PathBuf, String>, explicit: bool) -> Self {
-        let recent = if explicit {
-            directory.iter().cloned().collect()
-        } else {
-            Vec::new()
-        };
+    pub fn new(directory: Result<PathBuf, String>) -> Self {
         Self {
             directory,
-            recent,
+            saved: Vec::new(),
+            saved_file: None,
             snapshot: None,
             reading: false,
             writing: false,
@@ -94,6 +91,26 @@ impl Projects {
             visible_rows: 1,
             revision: 0,
         }
+    }
+
+    fn edit_saved(&mut self, edit: impl FnOnce(&mut Vec<PathBuf>) -> bool) -> Result<(), String> {
+        if let Some(file) = &self.saved_file {
+            self.saved = project::update_saved_projects(file, edit)?;
+        } else {
+            edit(&mut self.saved);
+        }
+        Ok(())
+    }
+
+    fn save_directory(&mut self, path: &Path) -> Result<(), String> {
+        let key = folders::folder_key(path);
+        self.edit_saved(|paths| {
+            if paths.iter().any(|entry| folders::folder_key(entry) == key) {
+                return false;
+            }
+            paths.insert(0, path.to_owned());
+            true
+        })
     }
 
     pub fn busy(&self) -> bool {
@@ -183,6 +200,49 @@ pub struct Resolution<'a> {
 }
 
 impl App {
+    pub(super) fn initialize_saved_projects(&mut self, explicit: bool) {
+        self.projects.saved_file = user_state_file("projects.txt");
+        if explicit
+            && let Ok(path) = self.projects.directory.clone()
+            && let Err(error) = self.projects.save_directory(&path)
+        {
+            self.project_note(error, true);
+        }
+    }
+
+    pub(super) fn show_saved_projects(&mut self) {
+        self.open(Modal::Projects);
+        if let Some(file) = &self.projects.saved_file {
+            match project::saved_projects(file) {
+                Ok(paths) => self.projects.saved = paths,
+                Err(error) => self.error = error,
+            }
+        }
+    }
+
+    pub(super) fn remove_saved_project(&mut self, index: usize) {
+        let Some(path) = self.projects.saved.get(index) else {
+            return;
+        };
+        let key = folders::folder_key(path);
+        self.cancel_navigation();
+        self.error.clear();
+        match self.projects.edit_saved(|paths| {
+            let before = paths.len();
+            paths.retain(|entry| folders::folder_key(entry) != key);
+            paths.len() != before
+        }) {
+            Ok(()) => {
+                self.focus = Some(if self.projects.saved.is_empty() {
+                    Action::Folder
+                } else {
+                    Action::Choice(index.min(self.projects.saved.len() - 1))
+                });
+            }
+            Err(error) => self.error = error,
+        }
+    }
+
     pub fn load_project(&mut self, force: bool) {
         let Ok(directory) = self.projects.directory.clone() else {
             return;
@@ -284,11 +344,14 @@ impl App {
 
     fn accept_directory(&mut self, path: PathBuf) {
         self.remember_folder(&path);
+        let save_error = if self.modal == Some(Modal::Projects) {
+            None
+        } else {
+            self.projects.save_directory(&path).err()
+        };
         if self.modal.is_some() {
             self.dismiss();
         }
-        self.projects.recent.retain(|previous| previous != &path);
-        self.projects.recent.insert(0, path.clone());
         if self.projects.directory.as_ref() != Ok(&path) {
             self.projects.directory = Ok(path);
             self.projects.snapshot = None;
@@ -297,6 +360,9 @@ impl App {
             self.clear_feedback();
             self.draft.clear();
             self.rebuild_tools();
+        }
+        if let Some(error) = save_error {
+            self.project_note(error, true);
         }
         self.load_project(false);
     }

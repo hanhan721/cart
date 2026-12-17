@@ -17,7 +17,6 @@ pub enum PathId {
     Zip,
     Rules,
     Plan,
-    Recent(usize),
 }
 
 pub(super) const LINE_HEIGHT: f32 = 20.;
@@ -168,7 +167,7 @@ impl Links {
                 self.clear();
             }
             let mut field = Field::new(d, value, width);
-            if matches!(id, PathId::Project | PathId::Source | PathId::Recent(_)) {
+            if matches!(id, PathId::Project | PathId::Source) {
                 field.abbreviate(d);
             }
             self.fields.insert(id, field);

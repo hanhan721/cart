@@ -77,6 +77,7 @@ pub enum Action {
     EnterFolder(usize),
     Draft,
     Choice(usize),
+    RemoveSavedProject(usize),
     Save,
     Remove,
     Folder,
@@ -307,7 +308,7 @@ impl App {
             selected_installation: None,
             selected_global_bin: None,
             previous_default: None,
-            projects: project::Projects::new(directory, explicit),
+            projects: project::Projects::new(directory),
             draft: String::new(),
             address: String::new(),
             tree_t: 1.,
@@ -363,7 +364,8 @@ impl App {
             title_h: 51.,
         }
     }
-    pub fn start(&mut self) {
+    pub fn start(&mut self, explicit: bool) {
+        self.initialize_saved_projects(explicit);
         self.load_local(false);
         self.load_settings();
         self.read_catalogs();
@@ -1163,9 +1165,14 @@ impl App {
                         self.apply(Save);
                     }
                 } else if self.modal == Some(Modal::Projects)
-                    && let Some(path) = self.projects.recent.get(i).cloned()
+                    && let Some(path) = self.projects.saved.get(i).cloned()
                 {
                     self.select_project_directory(&path);
+                }
+            }
+            RemoveSavedProject(i) => {
+                if self.modal == Some(Modal::Projects) {
+                    self.remove_saved_project(i);
                 }
             }
             Save => {
@@ -1175,7 +1182,7 @@ impl App {
                 self.change_project(false);
             }
             Remove => self.open(Modal::Remove),
-            Projects => self.open(Modal::Projects),
+            Projects => self.show_saved_projects(),
             Folder => self.show_folders(),
             FolderView => {
                 self.projects.tree_view = !self.projects.tree_view;
@@ -1529,7 +1536,7 @@ impl App {
             Save => "固定到当前目录",
             Remove => "移除本目录设置",
             Folder => "选择目录",
-            Projects => "最近项目",
+            Projects => "我的项目",
             InstallProject => "安装项目要求的版本",
             InstallProjectAll => "补齐当前目录",
             ProjectOfficial => "安装其他版本",
@@ -1619,13 +1626,18 @@ impl App {
             Choice(i) => {
                 return if self.modal == Some(Modal::Projects) {
                     self.projects
-                        .recent
+                        .saved
                         .get(i)
                         .map(|path| path.to_string_lossy().into_owned())
                         .unwrap_or_default()
                 } else {
                     self.project_choices().get(i).cloned().unwrap_or_default()
                 };
+            }
+            RemoveSavedProject(i) => {
+                return self.projects.saved.get(i).map_or_else(String::new, |path| {
+                    format!("从我的项目移除 {}", path.display())
+                });
             }
         }
         .into()
@@ -1958,6 +1970,8 @@ mod tests {
         assert_eq!(initial.as_ref().unwrap(), &child);
         assert!(explicit);
         let mut app = App::new(Ok(tools.clone()), Ok(child.clone()), false);
+        let saved_file = root.join("user-state/projects.txt");
+        app.projects.saved_file = Some(saved_file.clone());
         app.settings[1] = false;
         let mut snapshot = local(&["21", "25"], Some("21"));
         let rows = snapshot
@@ -1994,7 +2008,7 @@ mod tests {
         };
         app.apply(Action::Project);
         settle(&mut app);
-        assert!(app.projects.recent.is_empty());
+        assert!(app.projects.saved.is_empty());
         assert_eq!(app.resolution(0).source, "账户全局");
         assert_eq!(app.resolution(1).source, "父目录");
         assert_eq!(
@@ -2040,7 +2054,7 @@ mod tests {
         app.input(Action::Address, child.join("missing").display().to_string());
         app.apply(Action::Locate);
         settle(&mut app);
-        assert!(app.projects.recent.is_empty());
+        assert!(app.projects.saved.is_empty());
         assert!(!app.error.is_empty());
         app.input(Action::Address, parent.display().to_string());
         app.apply(Action::Locate);
@@ -2048,7 +2062,7 @@ mod tests {
         app.apply(Action::Ok);
         settle(&mut app);
         assert_eq!(app.focus, Some(Action::Folder));
-        assert_eq!(app.projects.recent, [parent.clone()]);
+        assert_eq!(app.projects.saved, [parent.clone()]);
         assert_eq!(app.resolution(1).source, "当前目录");
 
         fs::write(&parent_file, "[invalid").unwrap();
@@ -2090,5 +2104,19 @@ mod tests {
         );
         assert!(app.project_diagnostic().contains("重新解析失败"));
         assert_eq!(fs::read_to_string(&parent_file).unwrap(), "[invalid");
+
+        // A fresh window reloads the account list. Removing the active entry
+        // preserves its working directory and project configuration.
+        let child_before_removal = fs::read(&child_file).unwrap();
+        let mut reopened = App::new(Ok(tools), Ok(child.clone()), false);
+        reopened.projects.saved_file = Some(saved_file);
+        reopened.apply(Action::Projects);
+        assert_eq!(reopened.projects.saved, [child.clone(), parent.clone()]);
+        reopened.apply(Action::RemoveSavedProject(0));
+        assert_eq!(reopened.projects.saved, [parent.clone()]);
+        assert_eq!(reopened.projects.directory, Ok(child));
+        assert_eq!(fs::read(child_file).unwrap(), child_before_removal);
+        app.apply(Action::Projects);
+        assert_eq!(app.projects.saved, [parent]);
     }
 }
