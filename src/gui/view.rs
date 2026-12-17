@@ -182,7 +182,33 @@ impl Ui<'_, '_> {
         );
         self.ring(action, b.inset(-3.), 4.);
     }
-    pub fn path_tooltip(&self) {
+    fn global_badge(&mut self, tool: Option<usize>, area: R, color: u32) {
+        let id = GlobalHelp(tool);
+        let width = self.d.text_width("全局默认", Text::NOTE).ceil();
+        let b = r(area.x, area.y + (area.h - 22.) / 2., width + 21., 22.);
+        self.hit(id, b);
+        self.d.label(b, "全局默认", Text::NOTE, color, 0);
+        self.d.icon(
+            "info",
+            r(b.x + width + 5., b.y + 3., 16., 16.),
+            mix(MUTED, PRIMARY, self.hover(id)),
+        );
+        self.ring(id, b.inset(-3.), 6.);
+    }
+    pub fn tooltip(&self) {
+        let target = if self.a.keyboard {
+            self.a.focus
+        } else {
+            self.a.hover
+        };
+        if let Some(action @ GlobalHelp(_)) = target
+            && let Some(&(_, anchor)) = self.a.hits.iter().find(|(id, _)| *id == action)
+        {
+            let width = self.d.text_width(GLOBAL_HINT, Text::BODY).ceil() + 28.;
+            let panel = self.tooltip_panel(anchor, width.min(self.w - 32.), 38.);
+            self.d.label(panel, GLOBAL_HINT, Text::BODY, INK, 1);
+            return;
+        }
         let Some(PathLink(id)) = self.a.hover else {
             return;
         };
@@ -195,6 +221,13 @@ impl Ui<'_, '_> {
         };
         let width = (self.w - 32.).min(560.);
         let height = (self.d.mono_height(width - 24., value) + 16.).min(self.h - 20.);
+        let panel = self.tooltip_panel(anchor, width, height);
+        self.d.mono_label(
+            r(panel.x + 12., panel.y + 8., width - 24., height - 16.),
+            value,
+        );
+    }
+    fn tooltip_panel(&self, anchor: R, width: f32, height: f32) -> R {
         let x = anchor.x.clamp(8., self.w - width - 8.);
         let y = if anchor.y > height + 12. {
             anchor.y - height - 5.
@@ -204,8 +237,7 @@ impl Ui<'_, '_> {
         let panel = r(x, y, width, height);
         self.shadow(panel, 10., 1.);
         self.d.box_(panel, 10., PAPER, BORDER);
-        self.d
-            .mono_label(r(x + 12., y + 8., width - 24., height - 16.), value);
+        panel
     }
     fn value_height(&mut self, id: PathId, width: f32, value: &str) -> f32 {
         31. + self.a.links.height(self.d, id, width - 20., value)
@@ -577,9 +609,6 @@ impl Ui<'_, '_> {
                 ch,
             );
             self.hit(id, origin);
-            if !self.d.g.visible(origin.inset(-12.)) {
-                continue;
-            }
             let hover = self.hover(id);
             let a = origin.shift(0., -2. * hover).inset(self.press(id) * 1.5);
             let rad = if compact { 13. } else { 19. };
@@ -682,13 +711,7 @@ impl Ui<'_, '_> {
             let sy = vy + vh;
             if current && ready {
                 self.d.box_(r(tx, sy + 7., 7., 7.), 3.5, SUCCESS, 0);
-                self.d.label(
-                    r(tx + 13., sy, tw - 13., 21.),
-                    "全局默认",
-                    Text::BODY,
-                    PRIMARY,
-                    0,
-                );
+                self.global_badge(Some(i), r(tx + 13., sy, tw - 13., 21.), PRIMARY);
             } else if ready && empty && i < HOME_TOOLS && !small && !self.a.local_loading {
                 self.draw_button(
                     id,
@@ -814,12 +837,10 @@ impl Ui<'_, '_> {
         let gx = hero.x + hero.w - 153.;
         self.d
             .line(gx, hero.y + hh * 0.2, gx, hero.y + hh * 0.8, BORDER, 1.);
-        self.d.label(
+        self.global_badge(
+            None,
             r(gx + 16., hero.y + hh * 0.12, 133., hh * 0.33),
-            "全局默认",
-            Text::NOTE,
             TOOL_NOTE,
-            0,
         );
         let gv = self.a.global_label(i);
         let gv_current = self.a.is_current(i, &gv);
@@ -1066,14 +1087,8 @@ impl Ui<'_, '_> {
             self.d
                 .label(r(b.x + 40., yy, 150., rh), ver, Text::VERSION, INK, 0);
             let right = b.x + b.w - 12. - gutter;
-            if current && self.a.official {
-                self.d.label(
-                    r(b.x + 196., yy, 100., rh),
-                    "全局默认",
-                    Text::NOTE,
-                    SUCCESS,
-                    0,
-                );
+            if current {
+                self.global_badge(Some(i), r(b.x + 196., yy, 100., rh), SUCCESS);
             }
             let recorded = self.a.installation(i, ver).is_some();
             if !current && (self.a.official && recorded || !self.a.official && !installed) {
@@ -1114,16 +1129,7 @@ impl Ui<'_, '_> {
                 if actionable {
                     self.hit(global, button);
                 }
-                let alpha = if actionable { opacity } else { 0. };
-                if current && alpha < 0.5 {
-                    self.d.label(
-                        button,
-                        "全局默认",
-                        Text::BODY,
-                        mix(SUCCESS, fill, alpha * 2.),
-                        1,
-                    );
-                } else if alpha > 0. {
+                if actionable && opacity > 0. {
                     self.draw_button(
                         global,
                         button,
@@ -1135,7 +1141,7 @@ impl Ui<'_, '_> {
                         "",
                         Button::Accent,
                     );
-                    self.fade_action(button, fill, if current { alpha * 2. - 1. } else { alpha });
+                    self.fade_action(button, fill, opacity);
                 }
                 // The row itself opens the details; the chevron only signals that.
                 self.d.icon(
@@ -1478,8 +1484,12 @@ impl Ui<'_, '_> {
                     INK
                 },
             );
-            self.d
-                .label(r(x + 160., row.y, 89., rh), source, Text::NOTE, MUTED, 0);
+            let source_area = r(x + 160., row.y, 89., rh);
+            if source == "全局默认" {
+                self.global_badge(Some(i), source_area, MUTED);
+            } else {
+                self.d.label(source_area, source, Text::NOTE, MUTED, 0);
+            }
             let end = r(x + 252., cy - 16., 104., 32.);
             if status == VersionStatus::Missing && self.a.project_can_install() {
                 self.button(
@@ -2458,6 +2468,7 @@ impl Ui<'_, '_> {
         } else {
             0.
         };
+        let mut variables = String::new();
         let (title, sub, height, accent): (String, &str, f32, bool) = match m {
             Modal::Pick => ("选择要安装的工具".into(), "", 272., false),
             Modal::Install => (
@@ -2495,8 +2506,25 @@ impl Ui<'_, '_> {
                         });
                 (format!("{tool} {v} 安装详情"), "本机安装记录", height, true)
             }
-            Modal::SetGlobal { .. } => ("设置全局默认版本".into(), &tool, 280., true),
-            Modal::UndoGlobal => ("撤销账户全局版本".into(), &tool, 218., true),
+            Modal::SetGlobal { .. } => {
+                variables.push_str("Path（工具目录置顶）");
+                if let Some(install) = &self.a.selected_installation {
+                    for name in &install.home_env {
+                        variables.push('、');
+                        variables.push_str(name);
+                    }
+                }
+                let height = self
+                    .value_height(PathId::Environment, cw, &variables)
+                    .min(111.);
+                (
+                    "设置全局默认版本".into(),
+                    &tool,
+                    body_top + 84. + height + FOOTER,
+                    true,
+                )
+            }
+            Modal::UndoGlobal => ("撤销全局默认版本".into(), &tool, 218., true),
             Modal::Import => (
                 format!("导入 {tool} ZIP"),
                 "从本机压缩包导入工具",
@@ -2852,12 +2880,11 @@ impl Ui<'_, '_> {
                 }
                 self.d
                     .icon("next", r(x + cell + 10., y + 28., 16., 16.), MUTED);
-                self.d.label(
-                    r(x, y + 82., cw, 26.),
-                    "此设置对当前账户生效，已指定版本的项目不受影响。",
-                    Text::NOTE,
-                    MUTED,
-                    0,
+                self.value_block(
+                    PathId::Environment,
+                    r(x, y + 84., cw, content_bottom - y - 84.),
+                    "将更新当前账户的环境变量",
+                    &variables,
                 );
                 ok = "确认设置";
             }
@@ -2867,7 +2894,7 @@ impl Ui<'_, '_> {
                     if m == Modal::Remove {
                         "取消当前目录设置后，将使用上级目录或全局默认版本。"
                     } else {
-                        "撤销此工具的账户全局版本选择。"
+                        "移除 Cart 设置的环境变量和 Path 条目，保留工具文件。"
                     },
                     Text::BODY,
                     INK,
@@ -3150,6 +3177,38 @@ impl Ui<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn global_confirmation_shows_custom_variables_and_keeps_long_lists_readable() {
+        let assets = Assets::new();
+        let frame = Image::blank(600, 455);
+        let draw = Draw {
+            g: frame.graphics(),
+            assets: &assets,
+        };
+        let mut app = App::new(Err("fixture".into()), Err("fixture".into()), false);
+        let names: Vec<_> = (1..=24).map(|i| format!("CUSTOM_TOOL_{i}_HOME")).collect();
+        app.selected_installation = Some(cart::gui_service::LocalInstallation {
+            home: "D:\\tools\\custom".into(),
+            exe: "D:\\tools\\custom\\tool.exe".into(),
+            executable_exists: true,
+            home_env: names.clone(),
+        });
+        let mut ui = Ui {
+            a: &mut app,
+            d: &draw,
+            w: 600.,
+            h: 455.,
+            clip: r(0., 0., 600., 455.),
+        };
+        ui.dialog(Modal::SetGlobal { allow_undo: true }, 1.);
+        let id = PathId::Environment;
+        assert!(ui.a.links.scroll(id, 100));
+        ui.a.links.select_all(id);
+        let text = ui.a.links.selected(id).unwrap();
+        assert!(text.contains("Path"));
+        assert!(text.ends_with(&names.join("、")));
+    }
 
     #[test]
     fn gui_wrapped_digest_selects_as_one_continuous_value() {

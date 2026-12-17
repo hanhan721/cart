@@ -9,6 +9,7 @@ pub enum PathId {
     Target,
     Package,
     Digest,
+    Environment,
     Project,
     Source,
     Program,
@@ -419,7 +420,7 @@ mod tests {
             assets: &assets,
         };
         let mut links = Links::default();
-        let id = PathId::Source;
+        let id = PathId::Target;
         links.draw(&d, id, r(0., 0., 160., 40.), r"D:\项目\cart", true, false);
         assert_eq!(links.fields[&id].rows(), 2);
         assert_eq!(links.fields[&id].max_scroll(), 0);

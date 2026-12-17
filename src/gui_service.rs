@@ -29,13 +29,15 @@ pub fn version_parts(version: &str) -> Option<Vec<u32>> {
 pub struct LocalInstallation {
     pub home: PathBuf,
     pub exe: PathBuf,
+    pub home_env: Vec<String>,
     pub executable_exists: bool,
 }
 
 impl LocalInstallation {
-    fn new(home: PathBuf, exe: PathBuf) -> Self {
+    fn new(home: PathBuf, exe: PathBuf, home_env: Vec<String>) -> Self {
         Self {
             home,
+            home_env,
             executable_exists: exe.is_file(),
             exe,
         }
@@ -101,7 +103,7 @@ fn read_inventory(root: &Path, prefer_daemon: bool, force: bool) -> Result<Local
                 .map(|(version, installed)| {
                     (
                         version,
-                        LocalInstallation::new(installed.home, installed.exe),
+                        LocalInstallation::new(installed.home, installed.exe, installed.home_env),
                     )
                 })
                 .collect();
@@ -126,7 +128,12 @@ fn daemon_inventory(reply: &Value) -> Option<LocalInventory> {
                     if !home.is_absolute() || !exe.starts_with(&home) {
                         return None;
                     }
-                    Some((version.clone(), LocalInstallation::new(home, exe)))
+                    let home_env = data["home_env"]
+                        .as_array()?
+                        .iter()
+                        .map(|name| name.as_str().map(str::to_owned))
+                        .collect::<Option<_>>()?;
+                    Some((version.clone(), LocalInstallation::new(home, exe, home_env)))
                 })
                 .collect::<Option<_>>()?;
             Some((tool, versions))
@@ -196,9 +203,12 @@ pub fn set_global(
     version: &str,
     selected: &LocalInstallation,
 ) -> std::result::Result<(), String> {
-    exact_installation(root, tool, version, selected)
-        .and_then(|install| user_env::set(tool, &install))
-        .map_err(|error| display_error(&*error))
+    let install = exact_installation(root, tool, version, selected)
+        .map_err(|error| display_error(&*error))?;
+    if install.home_env != selected.home_env {
+        return Err("环境变量配置已变化，请刷新后重试。".into());
+    }
+    user_env::set(tool, &install).map_err(|error| display_error(&*error))
 }
 
 pub fn unset_global(tool: &str, expected_bin: &str) -> std::result::Result<bool, String> {
@@ -226,7 +236,7 @@ mod tests {
         let _cleanup = Cleanup(&root);
         fs::write(
             root.join("tools.toml"),
-            "[tools.\"c++\"]\nexe = 'launcher\\bin\\c++.exe'\n[tools.empty]\nexe = 'empty.exe'\n",
+            "[tools.\"c++\"]\nexe = 'launcher\\bin\\c++.exe'\nhome_env = ['CC_HOME']\n[tools.empty]\nexe = 'empty.exe'\n",
         )
         .unwrap();
         for exe in [
@@ -256,6 +266,7 @@ mod tests {
         assert!(exact_installation(&root, "java", "22", &java["22"]).is_err());
 
         let custom = &local["c++"]["1.10"];
+        assert_eq!(custom.home_env, ["CC_HOME"]);
         let globals = resolve_globals(
             Some(&local),
             vec![

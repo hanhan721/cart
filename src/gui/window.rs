@@ -292,10 +292,10 @@ struct Transition {
 // hover needs its final frame just as much as the newly hovered control.
 fn hover_region(a: &App, dpi: u32, width: i32, height: i32) -> Option<RECT> {
     if a.modal.is_some()
-        || matches!(a.hover, Some(Action::PathLink(_)))
+        || matches!(a.hover, Some(Action::PathLink(_) | Action::GlobalHelp(_)))
         || a.hover_anim
             .keys()
-            .any(|id| matches!(id, Action::PathLink(_)))
+            .any(|id| matches!(id, Action::PathLink(_) | Action::GlobalHelp(_)))
         || a.active_edit.is_some()
         || a.pressed.is_some()
         || !a.press_anim.is_empty()
@@ -771,7 +771,7 @@ impl Window {
             self.overlay = None;
             self.backdrop = None;
         }
-        ui.path_tooltip();
+        ui.tooltip();
         self.s.title = ui.a.title_h as i32;
         drop(d);
         self.s.present(frame, dirty.as_ref());

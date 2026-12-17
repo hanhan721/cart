@@ -23,6 +23,7 @@ use install::TaskView;
 pub use project::{VersionStatus, startup_directory};
 use service::settings as settings_service;
 pub const HOME_TOOLS: usize = 4;
+pub const GLOBAL_HINT: &str = "写入当前账户的环境变量，项目配置优先。";
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     Home,
@@ -56,6 +57,7 @@ pub enum Action {
     Install(usize, u64),
     Info(usize, u64),
     Global(usize, u64),
+    GlobalHelp(Option<usize>),
     Log,
     Cancel,
     Ok,
@@ -1240,7 +1242,7 @@ impl App {
             ScrollDown => {
                 self.overlay_scroll = (self.overlay_scroll + 1).min(self.overlay_max_scroll)
             }
-            Min | Max | Close | Zip | PathLink(_) | CopyProjectDiagnostic => {}
+            Min | Max | Close | Zip | PathLink(_) | GlobalHelp(_) | CopyProjectDiagnostic => {}
         }
     }
     fn choose_default(&mut self, version: String, allow_undo: bool) {
@@ -1332,6 +1334,7 @@ impl App {
         let version = self.selected.clone();
         let install = self.selected_installation.clone();
         let bin = self.selected_global_bin.clone();
+        let detail = self.page == Page::Detail;
         let daemon = self.settings[1];
         let sender = self.sender.clone();
         std::thread::spawn(move || {
@@ -1340,16 +1343,22 @@ impl App {
                     .and_then(|bin| service::unset_global(&tool, &bin))
                     .map(|removed| {
                         if removed {
-                            format!("已撤销 {name} 的账户全局版本")
+                            format!("已撤销 {name} 默认版本，请重开终端或 IDE")
                         } else {
-                            format!("{name} 未设置账户全局版本")
+                            format!("{name} 未设置全局默认")
                         }
                     })
             } else {
                 install
                     .ok_or_else(|| "缺少本机安装，请刷新后重试。".to_owned())
                     .and_then(|install| service::set_global(&root, &tool, &version, &install))
-                    .map(|()| format!("已将 {name} {version} 设为账户全局版本"))
+                    .map(|()| {
+                        if detail {
+                            "已设为默认，请重开终端或 IDE".into()
+                        } else {
+                            format!("{name} {version} 已设为默认，请重开终端或 IDE")
+                        }
+                    })
             };
             let message = match result {
                 Ok(feedback) => WorkResult::Local(
@@ -1451,7 +1460,7 @@ impl App {
     // Use the inventory snapshot instead of doing filesystem I/O on every frame.
     pub fn can_open_path(&self, id: PathId) -> bool {
         match id {
-            PathId::Package | PathId::Digest => false,
+            PathId::Package | PathId::Digest | PathId::Environment => false,
             PathId::Target => match self.modal {
                 Some(Modal::Install) => self.installation(self.tool, &self.selected).is_some(),
                 Some(Modal::InstallProgress) => {
@@ -1510,6 +1519,7 @@ impl App {
             Ok => "确认",
             Expand => "安装包及校验值",
             PathLink(id) => return self.links.value(id).into(),
+            GlobalHelp(_) => GLOBAL_HINT,
             UndoGlobal => "撤销全局设置",
             Rules => "编辑 tools.toml",
             Shims => "刷新工具启动器",
@@ -1695,6 +1705,7 @@ mod tests {
                     LocalInstallation {
                         home,
                         exe,
+                        home_env: vec!["JAVA_HOME".into(), "JDK_HOME".into()],
                         executable_exists: true,
                     },
                 )
