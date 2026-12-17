@@ -11,7 +11,7 @@ use paint::*;
 use std::{
     mem::zeroed,
     ptr::{null, null_mut},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use view::Ui;
 use windows_sys::Win32::{
@@ -980,12 +980,13 @@ impl Window {
                 }
             }
             Action::CopyProjectDiagnostic => {
-                self.a.error = if copy_text(self.h, &self.a.project_diagnostic()) {
-                    "已复制"
+                if copy_text(self.h, &self.a.project_diagnostic()) {
+                    self.a.error.clear();
+                    self.a.show_inline(id, Duration::from_secs(2));
                 } else {
-                    "复制失败，请重试"
+                    self.a.clear_inline(id);
+                    self.a.error = "复制失败，请重试".into();
                 }
-                .into();
             }
             Action::Zip => {
                 let mut filename = [0u16; 32768];

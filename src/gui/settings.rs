@@ -1,12 +1,16 @@
 use super::{Action, App, Modal, Page, WorkResult, settings_service as service};
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 pub(super) enum Reply {
     Status(Result<service::Status, String>),
     Rules(Result<service::RulesFile, String>),
     Saved(bool),
     RulesRejected(service::RulesFile, String),
-    Updated(Result<String, String>, Result<service::Status, String>),
+    Updated(
+        Action,
+        Result<String, String>,
+        Result<service::Status, String>,
+    ),
     Diagnosis(Result<service::Diagnosis, String>),
 }
 
@@ -48,6 +52,7 @@ impl App {
             return;
         };
         let enabled = !setting.enabled;
+        self.clear_inline(Action::Toggle(index));
         let root = self.root.as_ref().ok().cloned();
         self.settings_job(true, move || {
             let result =
@@ -58,6 +63,7 @@ impl App {
                     (_, false) => "已关闭后台加速。请重新打开已激活 Cart 的 PowerShell。".into(),
                 });
             Reply::Updated(
+                Action::Toggle(index),
                 result,
                 service::status(root.as_deref(), index == 1 && enabled && root.is_some()),
             )
@@ -104,9 +110,10 @@ impl App {
         {
             return;
         }
+        self.clear_inline(Action::Shims);
         self.settings_job(true, move || {
             let result = service::refresh_launchers(&root).map(|()| "已同步自定义启动器。".into());
-            Reply::Updated(result, service::status(Some(&root), false))
+            Reply::Updated(Action::Shims, result, service::status(Some(&root), false))
         });
     }
 
@@ -176,26 +183,42 @@ impl App {
             Reply::Saved(changed) => {
                 self.dismiss();
                 if changed {
-                    self.note("已保存 tools.toml。自定义启动器可在设置中刷新。");
-                    self.load_local(false);
+                    self.logs.push("已保存 tools.toml。".into());
+                    self.rules_changed = true;
+                    self.clear_inline(Action::Shims);
+                    self.load_local(super::LocalUpdate::Background);
                     self.load_settings();
                 } else {
-                    self.note("tools.toml 无更改。");
+                    self.logs.push("tools.toml 无更改。".into());
                 }
             }
             Reply::RulesRejected(file, error) => {
                 self.rules = Some(file);
                 self.error.clone_from(&error);
-                self.feedback(error, true);
+                self.logs.push(error);
             }
-            Reply::Updated(result, status) => {
+            Reply::Updated(action, result, status) => {
                 self.update_settings(status);
                 match result {
-                    Ok(text) => self.note(text),
+                    Ok(text) => {
+                        self.logs.push(text);
+                        match action {
+                            Action::Shims => {
+                                self.rules_changed = false;
+                                self.show_inline(action, Duration::from_secs(2));
+                            }
+                            Action::Toggle(i) if i == 0 || !self.settings[1] => {
+                                self.show_inline(action, Duration::from_secs(5));
+                            }
+                            _ => {}
+                        }
+                    }
                     Err(error) => {
-                        self.feedback(error.clone(), true);
                         if self.page == Page::Settings && self.modal.is_none() {
+                            self.logs.push(error.clone());
                             self.show_settings_report("设置更新未完成", vec![error]);
+                        } else {
+                            self.feedback(error, true);
                         }
                     }
                 }

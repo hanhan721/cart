@@ -290,16 +290,16 @@ impl App {
                 let accepted = result.is_ok();
                 let feedback = result.unwrap_or_else(|error| error);
                 let read_error = self.projects.error().map(str::to_owned);
-                self.project_note(
-                    match read_error.as_ref() {
-                        Some(error) if accepted => format!("{feedback} · 重新解析失败 · {error}"),
-                        _ => feedback,
-                    },
-                    !accepted || read_error.is_some(),
-                );
                 self.reset_draft();
-                if accepted && !removing {
-                    self.saved_until = Some(Instant::now() + Duration::from_secs(3));
+                if !accepted {
+                    self.project_note(feedback, true);
+                } else if let Some(error) = read_error {
+                    self.project_note(format!("{feedback} · 重新解析失败 · {error}"), true);
+                } else {
+                    self.logs.push(feedback);
+                    if !removing {
+                        self.show_inline(Action::Save, Duration::from_secs(3));
+                    }
                 }
                 self.focus = Some(
                     if !self.project_choices().is_empty() && self.projects.current_available() {
@@ -317,9 +317,9 @@ impl App {
                         self.open(Modal::ProjectInstall);
                     }
                     Ok(_) => {
-                        self.load_local(false);
+                        self.load_local(super::LocalUpdate::Background);
                         self.load_project(true);
-                        self.project_note("当前选择的版本已就绪。", false);
+                        self.logs.push("当前选择的版本已就绪。".into());
                     }
                     Err(error) => {
                         self.load_project(true);
@@ -615,7 +615,7 @@ impl App {
         self.projects.writing = true;
         self.project_delay.start();
         self.clear_project_notice();
-        self.saved_until = None;
+        self.clear_inline(Action::Save);
         std::thread::spawn(move || {
             let result = if removing {
                 project::remove(&path, &tool).map(|removed| {
@@ -699,7 +699,8 @@ impl App {
         let message = message.into();
         self.projects.notice = Some((message.clone(), failed));
         self.projects.notice_deadline = (!failed).then(|| Instant::now() + Duration::from_secs(5));
-        self.feedback(message, failed);
+        self.logs.push(message);
+        self.status_t = 0.;
     }
 
     pub(super) fn clear_project_notice(&mut self) {

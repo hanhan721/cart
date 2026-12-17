@@ -431,7 +431,7 @@ impl Ui<'_, '_> {
         self.d.box_(
             panel,
             12.,
-            if error || self.a.status_failed {
+            if error || project_notice.is_none() && self.a.status_failed {
                 0xff8f312b
             } else {
                 0xff1c392e
@@ -941,8 +941,7 @@ impl Ui<'_, '_> {
                 cache_status.push_str(" · 部分缓存读取失败");
             }
             if work != Some(CatalogWork::Refresh)
-                && let Some((status, refresh_failed)) = &catalog.refresh_notice
-                && *refresh_failed
+                && let Some(status) = &catalog.refresh_error
             {
                 cache_status = format!("{status} · {cache_status}");
                 failed = true;
@@ -1091,7 +1090,8 @@ impl Ui<'_, '_> {
                 self.global_badge(Some(i), r(b.x + 196., yy, 100., rh), SUCCESS);
             }
             let recorded = self.a.installation(i, ver).is_some();
-            if !current && (self.a.official && recorded || !self.a.official && !installed) {
+            if !current && (recent || self.a.official && recorded || !self.a.official && !installed)
+            {
                 self.d.label(
                     r(b.x + 196., yy, 120., rh),
                     if recent {
@@ -1659,6 +1659,12 @@ impl Ui<'_, '_> {
                 s,
                 if shared_error {
                     ""
+                } else if editable && self.a.showing_inline(Toggle(i)) {
+                    if i == 0 {
+                        "重新打开 PowerShell 后生效。"
+                    } else {
+                        "请重新打开已激活 Cart 的 PowerShell。"
+                    }
                 } else {
                     setting.map_or(
                         if show_busy {
@@ -1759,7 +1765,9 @@ impl Ui<'_, '_> {
             b.w - 242.,
             rh,
             "工具规则",
-            if managed {
+            if managed && self.a.rules_changed {
+                "规则已保存，可刷新启动器。"
+            } else if managed {
                 "规则文件位于工具目录。"
             } else {
                 "安装后可同步启动器。"
@@ -1780,7 +1788,11 @@ impl Ui<'_, '_> {
         self.button(
             Shims,
             r(b.x + b.w - 136., y + (rh - 32.) / 2., 120., 32.),
-            "刷新工具启动器",
+            if self.a.showing_inline(Shims) {
+                "✓ 已同步"
+            } else {
+                "刷新工具启动器"
+            },
             "",
             if busy || !managed || self.a.root.is_err() {
                 Button::Disabled
@@ -2846,7 +2858,11 @@ impl Ui<'_, '_> {
                 self.button(
                     CopyProjectDiagnostic,
                     r(x, b.y + h - 50., 100., 36.),
-                    "复制详情",
+                    if self.a.showing_inline(CopyProjectDiagnostic) {
+                        "✓ 已复制"
+                    } else {
+                        "复制详情"
+                    },
                     "",
                     Button::Quiet,
                 );

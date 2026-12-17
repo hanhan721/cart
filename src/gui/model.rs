@@ -157,7 +157,7 @@ pub struct CatalogState {
     pub delay: LoadingDelay,
     pub data: ReleaseCatalog,
     pub work: Option<CatalogWork>,
-    pub refresh_notice: Option<(String, bool)>,
+    pub refresh_error: Option<String>,
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -166,8 +166,15 @@ pub enum CatalogWork {
     Refresh,
 }
 
+enum LocalUpdate {
+    Background,
+    Refresh,
+    Global(String),
+    Installed(String),
+}
+
 enum WorkResult {
-    Local(LocalSnapshot, Option<String>),
+    Local(LocalSnapshot, LocalUpdate),
     GlobalError(String),
     Cached(usize, ReleaseCatalog),
     Refreshed(usize, RefreshReport),
@@ -223,6 +230,7 @@ pub struct App {
     pub settings_status: Option<Result<settings_service::Status, String>>,
     pub settings_work: bool,
     pub settings_writing: bool,
+    pub rules_changed: bool,
     pub rules: Option<settings_service::RulesFile>,
     pub rule_edit: String,
     pub settings_report: Vec<String>,
@@ -240,7 +248,7 @@ pub struct App {
     pub status: String,
     pub status_failed: bool,
     status_until: Option<Instant>,
-    saved_until: Option<Instant>,
+    inline_until: HashMap<Action, Instant>,
     pub logs: Vec<String>,
     pub hits: Vec<(Action, R)>,
     pub focus: Option<Action>,
@@ -316,6 +324,7 @@ impl App {
             settings_status: None,
             settings_work: false,
             settings_writing: false,
+            rules_changed: false,
             rules: None,
             rule_edit: String::new(),
             settings_report: Vec::new(),
@@ -333,7 +342,7 @@ impl App {
             status: "就绪".into(),
             status_failed: false,
             status_until: None,
-            saved_until: None,
+            inline_until: HashMap::new(),
             logs: vec![],
             hits: vec![],
             focus: Some(if explicit {
@@ -366,7 +375,7 @@ impl App {
     }
     pub fn start(&mut self, explicit: bool) {
         self.initialize_saved_projects(explicit);
-        self.load_local(false);
+        self.load_local(LocalUpdate::Background);
         self.load_settings();
         self.read_catalogs();
         if self.page == Page::Project {
@@ -374,7 +383,7 @@ impl App {
         }
     }
 
-    fn load_local(&mut self, force: bool) {
+    fn load_local(&mut self, update: LocalUpdate) {
         if self.local_loading || self.global_work {
             return;
         }
@@ -386,10 +395,7 @@ impl App {
         std::thread::spawn(move || {
             let snapshot =
                 service::local_snapshot(root.as_deref().map_err(String::as_str), daemon, true);
-            let _ = sender.send(WorkResult::Local(
-                snapshot,
-                force.then(|| "已刷新本机工具".into()),
-            ));
+            let _ = sender.send(WorkResult::Local(snapshot, update));
         });
     }
 
@@ -439,8 +445,8 @@ impl App {
         while let Ok(result) = self.messages.try_recv() {
             changed = true;
             match result {
-                WorkResult::Local(snapshot, feedback) => {
-                    let global_work = self.global_work;
+                WorkResult::Local(snapshot, update) => {
+                    let global_work = matches!(update, LocalUpdate::Global(_));
                     let previous = if global_work {
                         self.previous_default.take()
                     } else {
@@ -463,27 +469,43 @@ impl App {
                             .flatten()
                             .cloned()
                             .collect();
-                    if let Some(feedback) = feedback {
-                        let status = if errors.is_empty() {
-                            feedback
-                        } else if global_work {
-                            format!("{feedback} · {}", errors.join("；"))
-                        } else {
-                            errors.join("；")
-                        };
-                        self.feedback(status, !errors.is_empty());
-                        if self.is_current(self.tool, &self.selected) {
-                            self.previous_default = previous;
+                    match update {
+                        LocalUpdate::Global(message) => {
+                            let status = if errors.is_empty() {
+                                message
+                            } else {
+                                format!("{message} · {}", errors.join("；"))
+                            };
+                            self.feedback(status, !errors.is_empty());
+                            if self.is_current(self.tool, &self.selected) {
+                                self.previous_default = previous;
+                            }
                         }
-                    } else {
-                        self.logs.extend(errors);
+                        LocalUpdate::Refresh if errors.is_empty() => {
+                            self.logs.push("已刷新本机工具".into());
+                        }
+                        LocalUpdate::Refresh => self.feedback(errors.join("；"), true),
+                        LocalUpdate::Installed(message) => {
+                            if !errors.is_empty() {
+                                self.feedback(format!("{message} · {}", errors.join("；")), true);
+                            } else if self.install_result_visible() {
+                                self.logs.push(message);
+                            } else {
+                                self.note(message);
+                            }
+                        }
+                        LocalUpdate::Background => self.logs.extend(errors),
                     }
                 }
                 WorkResult::GlobalError(error) => {
                     self.previous_default = None;
                     self.global_work = false;
-                    self.error.clone_from(&error);
-                    self.feedback(error, true);
+                    if self.modal.is_some() {
+                        self.error.clone_from(&error);
+                        self.logs.push(error);
+                    } else {
+                        self.feedback(error, true);
+                    }
                 }
                 WorkResult::Cached(tool, data) => self.update_catalog(tool, data),
                 WorkResult::Project(reply) => self.receive_project(reply),
@@ -513,7 +535,6 @@ impl App {
                         _ => "部分系列刷新失败 · 共享缓存写入失败",
                     }
                     .to_owned();
-                    self.catalogs[tool].refresh_notice = Some((status.clone(), failed));
                     let mut feedback = format!("{name} · {status}");
                     if let Some(error) = report.failures.first() {
                         feedback.push_str(&format!(" · {error}"));
@@ -525,8 +546,14 @@ impl App {
                                 .map(|error| format!("{name} · {error}")),
                         );
                     }
+                    self.catalogs[tool].refresh_error = failed.then_some(status);
                     self.update_catalog(tool, report.catalog);
-                    self.feedback(feedback, failed);
+                    if failed && !(self.page == Page::Detail && self.official && self.tool == tool)
+                    {
+                        self.feedback(feedback, true);
+                    } else {
+                        self.logs.push(feedback);
+                    }
                 }
             }
         }
@@ -823,6 +850,15 @@ impl App {
             .min(index)
             .max((index + 1).saturating_sub(self.version_rows));
     }
+    pub fn show_inline(&mut self, action: Action, duration: Duration) {
+        self.inline_until.insert(action, Instant::now() + duration);
+    }
+    pub fn showing_inline(&self, action: Action) -> bool {
+        self.inline_until.contains_key(&action)
+    }
+    pub fn clear_inline(&mut self, action: Action) {
+        self.inline_until.remove(&action);
+    }
     pub fn note(&mut self, s: impl Into<String>) {
         self.feedback(s, false);
     }
@@ -843,7 +879,7 @@ impl App {
             && !self.local_loading
     }
     pub fn just_saved(&self) -> bool {
-        self.saved_until.is_some()
+        self.showing_inline(Action::Save)
     }
     pub fn project_picker_action(&self, index: usize) -> Action {
         if self.tool == index {
@@ -855,23 +891,21 @@ impl App {
     pub fn feedback_deadline(&self) -> Option<Instant> {
         self.status_until
             .into_iter()
-            .chain(self.saved_until)
+            .chain(self.inline_until.values().copied())
             .chain(self.projects.notice_deadline)
             .chain(self.install_feedback.as_ref().map(|(_, until)| *until))
             .min()
     }
     pub fn expire_feedback(&mut self, now: Instant) -> bool {
+        let before = self.inline_until.len();
+        self.inline_until.retain(|_, until| *until > now);
         let status_expired = self.status_until.is_some_and(|until| now >= until);
-        let inline_expired = self.saved_until.is_some_and(|until| now >= until);
         let project_expired = self
             .projects
             .notice_deadline
             .is_some_and(|until| now >= until);
         if status_expired {
             self.clear_status();
-        }
-        if inline_expired {
-            self.saved_until = None;
         }
         if project_expired {
             self.clear_project_notice();
@@ -883,7 +917,7 @@ impl App {
         if install_expired {
             self.install_feedback = None;
         }
-        status_expired || inline_expired || install_expired || project_expired
+        status_expired || install_expired || project_expired || self.inline_until.len() != before
     }
     fn clear_status(&mut self) {
         self.previous_default = None;
@@ -894,7 +928,7 @@ impl App {
     }
     fn clear_feedback(&mut self) {
         self.clear_status();
-        self.saved_until = None;
+        self.clear_inline(Action::Save);
         self.install_feedback = None;
     }
     pub fn open(&mut self, m: Modal) {
@@ -937,6 +971,7 @@ impl App {
         self.start = Instant::now();
     }
     pub fn dismiss(&mut self) {
+        self.clear_inline(Action::CopyProjectDiagnostic);
         if self.modal.is_some() {
             // Escape alone should not turn a mouse-opened control into a keyboard selection.
             self.keyboard &= self.origin_keyboard;
@@ -1093,12 +1128,16 @@ impl App {
             SettingsDetails => self.show_settings_details(),
             Diagnose => self.run_diagnosis(),
             Refresh => {
-                self.load_local(true);
+                if self.status_failed {
+                    self.clear_status();
+                }
+                self.load_local(LocalUpdate::Refresh);
                 self.read_catalogs();
                 if self.page == Page::Settings {
                     self.load_settings();
                 }
                 if self.page == Page::Project {
+                    self.clear_project_notice();
                     self.load_project(true);
                 }
             }
@@ -1111,7 +1150,7 @@ impl App {
             ProjectTool(i) if i < self.tools.len() => {
                 if self.tool != i {
                     self.tool = i;
-                    self.saved_until = None;
+                    self.clear_inline(Action::Save);
                     self.reset_draft();
                 }
                 if !self.projects.busy() && !self.local_loading {
@@ -1157,7 +1196,7 @@ impl App {
                     if version == self.draft {
                         return;
                     }
-                    self.saved_until = None;
+                    self.clear_inline(Action::Save);
                     self.draft = version;
                     if !self.projects.current_available() {
                         self.project_note("无法读取当前目录配置，未保存版本。", true);
@@ -1370,7 +1409,7 @@ impl App {
             let message = match result {
                 Ok(feedback) => WorkResult::Local(
                     service::local_snapshot(Ok(&root), daemon, true),
-                    Some(feedback),
+                    LocalUpdate::Global(feedback),
                 ),
                 Err(error) => WorkResult::GlobalError(error),
             };
@@ -1529,6 +1568,7 @@ impl App {
             GlobalHelp(_) => GLOBAL_HINT,
             UndoGlobal => "撤销全局设置",
             Rules => "编辑 tools.toml",
+            Shims if self.showing_inline(id) => "已同步",
             Shims => "刷新工具启动器",
             SettingsDetails => "查看设置详情",
             Diagnose => "诊断当前项目",
@@ -1542,6 +1582,7 @@ impl App {
             ProjectOfficial => "安装其他版本",
             ProjectSource => "打开上级目录",
             ProjectDiagnostic => "查看项目错误详情",
+            CopyProjectDiagnostic if self.showing_inline(id) => "已复制",
             CopyProjectDiagnostic => "复制错误详情",
             ProjectUp => "向上滚动工具列表",
             ProjectDown => "向下滚动工具列表",
@@ -1768,6 +1809,74 @@ mod tests {
         app.apply(Action::Ok);
         assert_eq!(app.error, "测试目录不可用");
         assert_eq!(app.global_label(0), "21.0.9");
+    }
+
+    #[test]
+    fn gui_feedback_refresh_preserves_undo_and_reports_read_errors() {
+        let mut app = App::new(Err("fixture".into()), Err("fixture".into()), false);
+        app.note("已设为默认，请重开终端或 IDE");
+        app.previous_default = Some((app.tools[0].id.clone(), None));
+        app.sender
+            .send(WorkResult::Local(
+                local(&["21"], Some("21")),
+                LocalUpdate::Refresh,
+            ))
+            .unwrap();
+        app.sender
+            .send(WorkResult::Refreshed(
+                0,
+                RefreshReport {
+                    catalog: ReleaseCatalog::default(),
+                    updated_sections: 1,
+                    write_failures: 0,
+                    failures: vec![],
+                },
+            ))
+            .unwrap();
+        app.receive_work();
+        assert!(app.can_restore_default());
+        assert_eq!(app.status, "已设为默认，请重开终端或 IDE");
+        assert_eq!(app.logs[1], "已刷新本机工具");
+        assert!(app.logs[2].contains("官方版本已刷新"));
+
+        let mut snapshot = local(&[], None);
+        snapshot.inventory = Err("目录不可用".into());
+        app.sender
+            .send(WorkResult::Local(snapshot, LocalUpdate::Refresh))
+            .unwrap();
+        app.receive_work();
+        assert!(app.status_failed);
+        assert!(app.status.contains("目录不可用"));
+    }
+
+    #[test]
+    fn gui_feedback_single_install_uses_visible_row_or_summary() {
+        let mut app = App::new(Err("fixture".into()), Err("fixture".into()), false);
+        app.page = Page::Detail;
+        app.install_feedback = Some((
+            vec![service::install::Item {
+                tool: app.tools[0].id.clone(),
+                version: "21".into(),
+            }],
+            Instant::now() + Duration::from_secs(5),
+        ));
+        let complete = |app: &mut App| {
+            app.sender
+                .send(WorkResult::Local(
+                    local(&["21"], None),
+                    LocalUpdate::Installed("已安装 Java 21".into()),
+                ))
+                .unwrap();
+            app.receive_work();
+        };
+        complete(&mut app);
+        assert_eq!(app.status, "就绪");
+        assert!(app.just_installed(0, "21"));
+        assert_eq!(app.logs.last().unwrap(), "已安装 Java 21");
+
+        app.official = true;
+        complete(&mut app);
+        assert_eq!(app.status, "已安装 Java 21");
     }
 
     #[test]
@@ -2041,9 +2150,10 @@ mod tests {
         settle(&mut app);
         assert_eq!(app.resolution(0).source, "账户全局");
         assert_eq!(fs::read_to_string(&parent_file).unwrap(), parent_text);
-        let feedback = app.projects.notice.clone();
+        assert_eq!(app.logs.last().unwrap(), "已移除当前目录覆盖");
+        app.project_note("无法写入项目配置", true);
         app.note("无关后台反馈");
-        assert_eq!(app.projects.notice, feedback);
+        assert!(app.project_diagnostic().contains("无法写入项目配置"));
 
         app.focus = Some(Action::Folder);
         app.projects.last_folder = Some(parent.clone());
