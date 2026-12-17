@@ -164,6 +164,9 @@ Name: "{userprograms}\cart\Cart"; Filename: "{app}\cart-gui.exe"; WorkingDir: "{
 Name: "{userdesktop}\Cart"; Filename: "{app}\cart-gui.exe"; WorkingDir: "{%USERPROFILE}"; Tasks: desktopicon
 Name: "{userprograms}\cart\Cart PowerShell"; Filename: "{code:PowerShellExecutable}"; Parameters: "-NoLogo -NoProfile -NoExit -Command ""{code:ActivationCode}"""; WorkingDir: "{%USERPROFILE}"; Check: WantShortcut
 
+[Run]
+Filename: "{app}\cart-gui.exe"; WorkingDir: "{%USERPROFILE}"; Description: "{cm:LaunchProgram,Cart}"; Flags: nowait postinstall skipifsilent runascurrentuser
+
 [Registry]
 Root: HKCU; Subkey: "Software\cart-cli\Setup"; Flags: uninsdeletekey
 
@@ -272,6 +275,9 @@ function CreateFileW(Filename: String; Access, ShareMode: LongWord; Security: TH
 
 function CloseHandle(Handle: THandle): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
+
+function SetEnvironmentVariableW(Name, Value: String): Longint;
+  external 'SetEnvironmentVariableW@kernel32.dll stdcall';
 
 function FindWindowExW(Parent, AfterWindow: HWND; ClassName, Title: String): HWND;
   external 'FindWindowExW@user32.dll stdcall';
@@ -1289,9 +1295,17 @@ begin
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
+var
+  RunListTop: Integer;
 begin
-  if CurPageID = wpFinished then
+  if CurPageID = wpFinished then begin
+    if SetEnvironmentVariableW(DataVariable, DataRoot) = 0 then
+      Log('Could not set CART_INSTALL_ROOT for the Cart launch.');
     WizardForm.FinishedLabel.Caption := FinishNote;
+    WizardForm.AdjustLabelHeight(WizardForm.FinishedLabel);
+    RunListTop := WizardForm.FinishedLabel.Top + WizardForm.FinishedLabel.Height + ScaleY(12);
+    WizardForm.IncTopDecHeight(WizardForm.RunList, RunListTop - WizardForm.RunList.Top);
+  end;
 end;
 
 function CleanupCheckBox(Form: TSetupForm; Y: Integer; const MessageName: String;
