@@ -206,6 +206,15 @@ Set-Location -LiteralPath $work
 $env:CART_INSTALL_ROOT = $tools
 cart refresh
 Set-Location -LiteralPath $nested
+if ((cart exec maven@3.9.9 -- mvn --version) -cne '--version||' -or $LASTEXITCODE) {
+    throw 'Versioned cart exec did not forward the Maven command'
+}
+if ((cart exec -- mvn 'two words' -- --version) -cne 'two words|--|--version' -or $LASTEXITCODE) {
+    throw 'Project cart exec changed child arguments'
+}
+if ((cart exec maven@3 '--' mvn --version) -cne '--version||' -or $LASTEXITCODE) {
+    throw 'Quoted exec separator must pass through once'
+}
 if ((Get-Command java.exe).Source -ne $java -or (Get-Command node.exe).Source -ne $node -or
     (Get-Command mvn.cmd).Source -ne $maven -or
     $env:CART_TEST_MAVEN_HOME -ne (Join-Path $tools 'maven\3.9.9') -or

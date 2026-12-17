@@ -340,6 +340,19 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
             return
         }
         $state = $global:CartJavaSession
+        if ($args.Count -ge 2 -and $args[0] -ceq 'exec' -and $args[1] -cne '--' -and $MyInvocation.Statement) {
+            # PowerShell consumes the first bare -- before binding function arguments.
+            # Inspect only its position. Forward the original values without evaluating source.
+            $tree = [System.Management.Automation.Language.Parser]::ParseInput(
+                $MyInvocation.Statement, [ref]$null, [ref]$null)
+            $parts = $tree.EndBlock.Statements[0].PipelineElements[0].CommandElements
+            if ($parts.Count -gt 2 -and $parts[2].Extent.Text -ceq '--') {
+                $args = @('exec', '--') + $args[1..($args.Count - 1)]
+            } elseif ($parts.Count -gt 3 -and $parts[3].Extent.Text -ceq '--' -and
+                      $args.Count -ge 3 -and $args[2] -cne '--') {
+                $args = @('exec', $args[1], '--') + $args[2..($args.Count - 1)]
+            }
+        }
         $projectInstall = $args.Count -eq 1 -and $args[0] -ceq 'install'
         if ($projectInstall -and $PWD.Provider.Name -ne 'FileSystem') {
             $global:LASTEXITCODE = 1
