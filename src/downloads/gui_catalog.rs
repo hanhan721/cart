@@ -2,7 +2,7 @@ use super::{
     Asset, Catalog, Client, Official, cache, cached_node_checksum, normalize_cached, ordered,
     release_cache, sources,
 };
-use crate::{Result, display_error, tools};
+use crate::{Result, choose, display_error, format_message, tools};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
@@ -207,13 +207,21 @@ pub(super) fn refresh_with(
                 majors.into_iter().map(Some).collect::<BTreeSet<_>>()
             }
             Ok(_) => {
-                report.failures.push("Adoptium 未返回 Java 主版本".into());
+                report.failures.push(
+                    choose(
+                        "Adoptium returned no Java major versions",
+                        "Adoptium 未返回 Java 主版本",
+                    )
+                    .into(),
+                );
                 BTreeSet::new()
             }
             Err(error) => {
-                report
-                    .failures
-                    .push(format!("无法获取 Java 主版本 ({})", display_error(&*error)));
+                report.failures.push(format_message!(
+                    "Cannot fetch Java major versions ({})",
+                    "无法获取 Java 主版本 ({})",
+                    display_error(&*error)
+                ));
                 BTreeSet::new()
             }
         },
@@ -236,20 +244,25 @@ pub(super) fn refresh_with(
                     })
                     .collect();
                 for (major, task) in handles {
-                    let result = task
-                        .join()
-                        .unwrap_or_else(|_| Err(RefreshFailure::Fetch("后台任务异常退出".into())));
+                    let result = task.join().unwrap_or_else(|_| {
+                        Err(RefreshFailure::Fetch(
+                            choose("Background task exited unexpectedly", "后台任务异常退出")
+                                .into(),
+                        ))
+                    });
                     let key = tool.catalog_key(major);
                     match result {
                         Ok(()) => report.updated_sections += 1,
-                        Err(RefreshFailure::Fetch(error)) => report
-                            .failures
-                            .push(format!("{key} · 获取官方版本失败 ({error})")),
+                        Err(RefreshFailure::Fetch(error)) => report.failures.push(format_message!(
+                            "{key} · Cannot fetch official releases ({error})",
+                            "{key} · 获取官方版本失败 ({error})"
+                        )),
                         Err(RefreshFailure::Write(error)) => {
                             report.write_failures += 1;
-                            report
-                                .failures
-                                .push(format!("{key} · 无法写入共享缓存 ({error})"));
+                            report.failures.push(format_message!(
+                                "{key} · Cannot write to shared cache ({error})",
+                                "{key} · 无法写入共享缓存 ({error})"
+                            ));
                         }
                     }
                 }

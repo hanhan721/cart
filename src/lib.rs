@@ -1,4 +1,5 @@
-use messages::{chinese, choose, io_error};
+use messages::io_error;
+pub use messages::{chinese, choose};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::env;
@@ -548,15 +549,26 @@ fn init(use_daemon: bool) -> Result<()> {
         Some(inventory_data(&discover(&install_root()?)?))
     };
     let executable = env::current_exe()?;
-    // Embed data as hex so project paths cannot become PowerShell syntax.
-    let payload = json_hex(&json!({
+    // The daemon loader is saved on disk and checked byte-for-byte by Settings.
+    // Keep its contents independent of the language selected when it was generated.
+    let use_chinese = !use_daemon && chinese();
+    let mut payload = json!({
         "exe": executable, "installed": installed, "daemon": use_daemon,
-        "chinese": chinese(), "messages": shell_messages(),
-    }))?;
-    let host_error = choose(
-        "cart requires PowerShell 7.2 or later",
-        "Cart 自动切换需要 PowerShell 7.2 或更新版本。",
-    );
+        "chinese": use_chinese, "messages": shell_messages(use_chinese),
+    });
+    if use_daemon {
+        payload["zhMessages"] = shell_messages(true);
+    }
+    // Embed data as hex so project paths cannot become PowerShell syntax.
+    let payload = json_hex(&payload)?;
+    let host_error = if use_daemon {
+        "Cart requires PowerShell 7.2 or later. Cart 自动切换需要 PowerShell 7.2 或更新版本。"
+    } else {
+        choose(
+            "cart requires PowerShell 7.2 or later",
+            "Cart 自动切换需要 PowerShell 7.2 或更新版本。",
+        )
+    };
     let host_error_bytes = host_error
         .as_bytes()
         .iter()
@@ -572,7 +584,8 @@ fn init(use_daemon: bool) -> Result<()> {
     Ok(())
 }
 
-fn shell_messages() -> Value {
+fn shell_messages(chinese: bool) -> Value {
+    let choose = |en: &'static str, zh: &'static str| if chinese { zh } else { en };
     json!({
         "noData": choose("cart returned no data (exit code {0})", "Cart 未返回数据，退出代码为 {0}。"),
         "pipeClosed": choose("cart daemon closed the pipe", "与 Cart 后台的连接已断开。"),
@@ -595,7 +608,7 @@ fn shell_messages() -> Value {
         "installFilesystem": choose("Run cart install from a filesystem directory", "请先切换到文件系统中的目录，再运行 `cart install`。"),
         "installEnvironment": choose("Tool environment in this PowerShell session", "已应用到当前 PowerShell 会话的工具环境"),
         "reopen": choose("Open a new PowerShell session to activate the updated Cart.", "请打开新的 PowerShell 会话以激活更新后的 Cart。"),
-        "operationFailed": "无法应用 Cart 的工具环境（系统错误代码 {0}）。",
+        "operationFailed": choose("Could not apply the Cart tool environment (system error {0}).", "无法应用 Cart 的工具环境（系统错误代码 {0}）。"),
     })
 }
 

@@ -50,7 +50,14 @@ mod platform {
     }
 
     pub fn acquire_rules(directory: &Path) -> crate::Result<NamedLock> {
-        acquire_in(directory, "rules", "等待更新 tools.toml 超时。")
+        acquire_in(
+            directory,
+            "rules",
+            choose(
+                "Timed out updating tools.toml.",
+                "等待更新 tools.toml 超时。",
+            ),
+        )
     }
 
     fn acquire_in(directory: &Path, kind: &str, timeout: &str) -> crate::Result<NamedLock> {

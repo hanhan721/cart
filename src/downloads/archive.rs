@@ -122,7 +122,8 @@ impl<'a> Destination<'a> {
             if reporter.task.is_some() {
                 // A failed swap may still need its backup for recovery.
                 if let Err(cleanup) = remove_directory(&self.stage) {
-                    reporter.warning(format!(
+                    reporter.warning(crate::format_message!(
+                        "Cannot clean up temporary folder {}: {cleanup}",
                         "无法清理临时目录 {}：{cleanup}",
                         self.stage.display()
                     ));

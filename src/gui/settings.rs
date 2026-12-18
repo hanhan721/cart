@@ -1,4 +1,5 @@
-use super::{Action, App, Modal, Page, WorkResult, settings_service as service};
+use super::{Action, App, Language, Modal, Page, WorkResult, settings_service as service};
+use cart::{choose, format_message};
 use std::{path::PathBuf, time::Duration};
 
 pub(super) enum Reply {
@@ -55,6 +56,36 @@ impl App {
         });
     }
 
+    pub(super) fn set_language(&mut self, language: Language) {
+        if self.settings_writing || language == Language::current() {
+            return;
+        }
+        if let Err(error) = language.save() {
+            self.show_settings_report(
+                choose("Could not save language", "无法保存语言设置"),
+                vec![error],
+            );
+            return;
+        }
+        self.clear_feedback();
+        self.clear_project_notice();
+        for catalog in &mut self.catalogs {
+            catalog.refresh_error = None;
+        }
+        if self.root.is_err() {
+            self.root = cart::gui_service::install_root();
+        }
+        if self.inventory_error.is_some()
+            || self.globals_error.is_some()
+            || !self.custom.catalog.errors.is_empty()
+        {
+            self.load_local(super::LocalUpdate::Background);
+        }
+        self.settings_status = None;
+        self.settings_reload = self.settings_work;
+        self.load_settings();
+    }
+
     pub(super) fn toggle_terminal(&mut self, index: usize) {
         let Some(setting) = self
             .setting(index)
@@ -68,10 +99,24 @@ impl App {
         self.settings_job(true, move || {
             let result =
                 service::set_terminal(index == 0, enabled).map(|()| match (index, enabled) {
-                    (0, true) => "已添加 Cart 自动切换配置。请重新打开 PowerShell。".into(),
-                    (0, false) => "已移除 Cart 自动切换配置。请重新打开 PowerShell。".into(),
-                    (_, true) => "已保存后台加速设置。".into(),
-                    (_, false) => "已关闭后台加速。请重新打开已激活 Cart 的 PowerShell。".into(),
+                    (0, true) => choose(
+                        "Auto-switching enabled. Reopen PowerShell.",
+                        "已添加 Cart 自动切换配置。请重新打开 PowerShell。",
+                    )
+                    .into(),
+                    (0, false) => choose(
+                        "Auto-switching disabled. Reopen PowerShell.",
+                        "已移除 Cart 自动切换配置。请重新打开 PowerShell。",
+                    )
+                    .into(),
+                    (_, true) => {
+                        choose("Background cache settings saved.", "已保存后台加速设置。").into()
+                    }
+                    (_, false) => choose(
+                        "Background cache disabled. Reopen PowerShell sessions using Cart.",
+                        "已关闭后台加速。请重新打开已激活 Cart 的 PowerShell。",
+                    )
+                    .into(),
                 });
             Reply::Updated(
                 Action::Toggle(index),
@@ -120,7 +165,8 @@ impl App {
         }
         self.clear_inline(Action::Shims);
         self.settings_job(true, move || {
-            let result = service::refresh_launchers(&root).map(|()| "已同步自定义启动器。".into());
+            let result = service::refresh_launchers(&root)
+                .map(|()| choose("Custom launchers synced.", "已同步自定义启动器。").into());
             Reply::Updated(Action::Shims, result, service::status(Some(&root), false))
         });
     }
@@ -130,18 +176,34 @@ impl App {
             return;
         };
         let root = self.root.as_ref();
-        let mut report = vec![format!("程序目录　{}", state.directory.display())];
+        let mut report = vec![format_message!(
+            "Program folder  {}",
+            "程序目录　{}",
+            state.directory.display()
+        )];
         match root {
             Ok(root) => {
                 report.push(format!("CART_INSTALL_ROOT　{}", root.display()));
-                report.push(format!("工具规则　{}", root.join("tools.toml").display()));
+                report.push(format_message!(
+                    "Tool rules  {}",
+                    "工具规则　{}",
+                    root.join("tools.toml").display()
+                ));
             }
             Err(error) => report.push(error.clone()),
         }
-        report.push(format!("PowerShell 自动切换　{}", state.profile.detail));
-        report.push(format!("后台加速　{}", state.background.detail));
+        report.push(format!(
+            "{}　{}",
+            super::setting_name(0),
+            state.profile.detail
+        ));
+        report.push(format!(
+            "{}　{}",
+            super::setting_name(1),
+            state.background.detail
+        ));
         report.extend(state.launchers.iter().cloned());
-        self.show_settings_report("路径和启动器", report);
+        self.show_settings_report(choose("Paths and launchers", "路径和启动器"), report);
     }
 
     fn show_settings_report(&mut self, title: &str, lines: Vec<String>) {
@@ -160,13 +222,20 @@ impl App {
         let project: PathBuf = match &self.projects.directory {
             Ok(project) => project.clone(),
             Err(error) => {
-                self.show_settings_report("无法启动诊断", vec![error.clone()]);
+                self.show_settings_report(
+                    choose("Cannot start diagnostics", "无法启动诊断"),
+                    vec![error.clone()],
+                );
                 return;
             }
         };
         self.show_settings_report(
-            "诊断当前项目",
-            vec![format!("正在运行 cart doctor　{}", project.display())],
+            choose("Diagnose current project", "诊断当前项目"),
+            vec![format_message!(
+                "Running cart doctor  {}",
+                "正在运行 cart doctor　{}",
+                project.display()
+            )],
         );
         self.settings_job(false, move || {
             Reply::Diagnosis(service::diagnose(&root, &project))
@@ -176,6 +245,11 @@ impl App {
     pub(super) fn receive_settings(&mut self, reply: Reply) {
         self.settings_work = false;
         self.settings_writing = false;
+        // A language switch during a probe invalidates its already formatted text.
+        if std::mem::take(&mut self.settings_reload) {
+            self.load_settings();
+            return;
+        }
         match reply {
             Reply::Status(status) => self.update_settings(status),
             Reply::Rules(result) if self.modal == Some(Modal::Rules) => match result {
@@ -207,9 +281,9 @@ impl App {
                 self.logs.push(format!(
                     "{} {id}",
                     if removing {
-                        "已移除工具配置"
+                        choose("Tool settings removed", "已移除工具配置")
                     } else {
-                        "已保存工具"
+                        choose("Tool saved", "已保存工具")
                     }
                 ));
                 self.custom.locate = Some(id);
@@ -225,7 +299,8 @@ impl App {
             Reply::Saved(changed, sync) => {
                 self.dismiss();
                 if changed {
-                    self.logs.push("已保存 tools.toml。".into());
+                    self.logs
+                        .push(choose("Saved tools.toml.", "已保存 tools.toml。").into());
                     self.clear_inline(Action::Shims);
                     self.load_local(super::LocalUpdate::Background);
                     if sync {
@@ -233,7 +308,8 @@ impl App {
                         self.refresh_launchers();
                     }
                 } else {
-                    self.logs.push("tools.toml 无更改。".into());
+                    self.logs
+                        .push(choose("No changes to tools.toml.", "tools.toml 无更改。").into());
                 }
             }
             Reply::RulesRejected(file, error) => {
@@ -266,7 +342,10 @@ impl App {
                             self.error = error;
                         } else if self.page == Page::Settings && self.modal.is_none() {
                             self.logs.push(error.clone());
-                            self.show_settings_report("设置更新未完成", vec![error]);
+                            self.show_settings_report(
+                                choose("Settings update incomplete", "设置更新未完成"),
+                                vec![error],
+                            );
                         } else {
                             self.feedback(error, true);
                         }
@@ -277,13 +356,16 @@ impl App {
                 let (title, lines) = match result {
                     Ok(result) => (
                         if result.passed {
-                            "诊断通过"
+                            choose("Diagnostics passed", "诊断通过")
                         } else {
-                            "诊断未通过"
+                            choose("Diagnostics failed", "诊断未通过")
                         },
                         result.lines,
                     ),
-                    Err(error) => ("无法启动诊断", vec![error]),
+                    Err(error) => (
+                        choose("Cannot start diagnostics", "无法启动诊断"),
+                        vec![error],
+                    ),
                 };
                 self.settings_report_title = title.into();
                 self.settings_report = lines;

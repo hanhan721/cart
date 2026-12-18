@@ -7,44 +7,81 @@ impl Ui<'_, '_> {
         let tool = &self.a.tools[self.a.tool];
         let editing = self.a.custom.editing;
         match dialog {
-            More => ("自定义工具".into(), "更多操作", 260., false),
+            More => (
+                choose("Custom tools", "自定义工具").into(),
+                Cmd::More.label(),
+                260.,
+                false,
+            ),
             Menu => (
                 tool.name.clone(),
                 if tool.shim {
-                    "命令启动器已启用"
+                    choose("Launcher enabled", "命令启动器已启用")
                 } else {
-                    "自定义工具"
+                    choose("Custom tool", "自定义工具")
                 },
                 302.,
                 true,
             ),
             Basic => (
                 (if editing {
-                    "编辑工具"
+                    Cmd::Edit.label()
                 } else {
-                    "添加自定义工具"
+                    choose("Add custom tool", "添加自定义工具")
                 })
                 .into(),
-                "所有版本共用此规则",
+                choose("This rule applies to all versions", "所有版本共用此规则"),
                 444.,
                 false,
             ),
-            Advanced => ("高级设置".into(), "版本检查参数按列表顺序传递", 430., false),
-            Icons => ("更换图标".into(), "选择内置图标或本地图片", 453., false),
+            Advanced => (
+                Cmd::Advanced.label().into(),
+                choose(
+                    "Version check arguments are passed in order",
+                    "版本检查参数按列表顺序传递",
+                ),
+                430.,
+                false,
+            ),
+            Icons => (
+                Cmd::Icons.label().into(),
+                choose(
+                    "Choose a built-in icon or a local image",
+                    "选择内置图标或本地图片",
+                ),
+                453.,
+                false,
+            ),
             Remove => (
-                format!("移除 {}？", tool.name),
-                "保留安装目录与所有项目配置",
+                format_message!("Remove {}?", "移除 {}？", tool.name),
+                choose(
+                    "Keeps installed files and project settings",
+                    "保留安装目录与所有项目配置",
+                ),
                 292.,
                 true,
             ),
             Import => (
-                format!("导入 {} 版本", tool.name),
-                "从已解压的本地目录复制",
+                format_message!("Import {} version", "导入 {} 版本", tool.name),
+                choose(
+                    "Copy from an extracted local folder",
+                    "从已解压的本地目录复制",
+                ),
                 405.,
                 true,
             ),
-            Impact => ("确认更改入口文件".into(), "以下版本将失效", 326., true),
-            Problems => ("配置异常".into(), "请修正或移除以下规则", 355., false),
+            Impact => (
+                choose("Change entry file?", "确认更改入口文件").into(),
+                choose("These versions will stop working", "以下版本将失效"),
+                326.,
+                true,
+            ),
+            Problems => (
+                choose("Rule errors", "配置异常").into(),
+                choose("Fix or remove these rules", "请修正或移除以下规则"),
+                355.,
+                false,
+            ),
         }
     }
     fn command(&mut self, cmd: Cmd, area: R, kind: Button) {
@@ -79,7 +116,7 @@ impl Ui<'_, '_> {
                 self.button(
                     Rules,
                     r(x, y, w, 36.),
-                    "高级配置 · tools.toml",
+                    choose("Advanced · tools.toml", "高级配置 · tools.toml"),
                     "",
                     Button::Secondary,
                 );
@@ -87,9 +124,9 @@ impl Ui<'_, '_> {
                     Shims,
                     r(x, y + 46., w, 36.),
                     if self.a.showing_inline(Shims) {
-                        "✓ 已同步"
+                        choose("✓ Synced", "✓ 已同步")
                     } else {
-                        "同步命令启动器"
+                        choose("Sync launchers", "同步命令启动器")
                     },
                     "",
                     if self.a.settings_work {
@@ -128,9 +165,9 @@ impl Ui<'_, '_> {
                 );
                 let row = ((h - 78.) / 3.).clamp(46., 57.);
                 for (i, (field, hint)) in [
-                    (Input::Id, "例如 maven"),
-                    (Input::Name, "默认使用标识"),
-                    (Input::Entry, "例如 bin/mvn.cmd"),
+                    (Input::Id, choose("e.g. maven", "例如 maven")),
+                    (Input::Name, choose("Defaults to tool ID", "默认使用标识")),
+                    (Input::Entry, choose("e.g. bin/mvn.cmd", "例如 bin/mvn.cmd")),
                 ]
                 .into_iter()
                 .enumerate()
@@ -142,7 +179,10 @@ impl Ui<'_, '_> {
                     if text.is_empty() {
                         self.d.label(
                             r(x + 80., y + 51. + row * 2. + 35., w - 80., 22.),
-                            "相对于每个版本的根目录",
+                            choose(
+                                "Relative to each version's folder",
+                                "相对于每个版本的根目录",
+                            ),
                             Text::NOTE,
                             MUTED,
                             0,
@@ -161,9 +201,9 @@ impl Ui<'_, '_> {
                     }
                 }
                 return if self.a.custom.editing {
-                    "保存更改"
+                    choose("Save changes", "保存更改")
                 } else {
-                    "添加工具"
+                    Cmd::New.label()
                 };
             }
             Advanced => {
@@ -172,13 +212,13 @@ impl Ui<'_, '_> {
                     self.check(
                         Manage(Cmd::Shim),
                         r(x + 124., y, w - 124., 32.),
-                        "创建命令启动器",
+                        Cmd::Shim.label(),
                         self.a.custom.rule.shim,
                     );
                 } else {
                     self.d.label(
                         r(x + 100., y, w - 100., 32.),
-                        "仅 .exe 可创建启动器",
+                        choose("Launchers require an .exe", "仅 .exe 可创建启动器"),
                         Text::NOTE,
                         MUTED,
                         0,
@@ -207,9 +247,9 @@ impl Ui<'_, '_> {
                         field,
                         r(x, top, w - 81., 34.),
                         if matches!(field, Input::Home(_)) {
-                            "例如 MAVEN_HOME"
+                            choose("e.g. MAVEN_HOME", "例如 MAVEN_HOME")
                         } else {
-                            "参数"
+                            choose("Argument", "参数")
                         },
                     );
                     self.button(
@@ -233,7 +273,7 @@ impl Ui<'_, '_> {
                     r(x + 155., y + h - 36., 145., 34.),
                     Button::Secondary,
                 );
-                return "保存工具";
+                return choose("Save tool", "保存工具");
             }
             Icons => {
                 let row = (h - 46.) / 4.;
@@ -275,17 +315,21 @@ impl Ui<'_, '_> {
                 self.input_row(
                     Input::Directory,
                     r(x, y, w - 80., 36.),
-                    "已解压目录的绝对路径",
+                    choose("Full path to extracted folder", "已解压目录的绝对路径"),
                 );
                 self.command(Cmd::Browse, r(x + w - 74., y, 74., 36.), Button::Secondary);
-                self.input_row(Input::Version, r(x, y + 50., w, 36.), "例如 3.9.9");
+                self.input_row(
+                    Input::Version,
+                    r(x, y + 50., w, 36.),
+                    choose("e.g. 3.9.9", "例如 3.9.9"),
+                );
                 let state = &self.a.custom;
                 let hint = format!(
                     "{} {}",
                     if state.found {
-                        "✓ 已找到"
+                        choose("✓ Found", "✓ 已找到")
                     } else {
-                        "需要入口文件"
+                        choose("Entry file required", "需要入口文件")
                     },
                     state.rule.exe.display()
                 );
@@ -301,17 +345,17 @@ impl Ui<'_, '_> {
                         if cart::gui_service::version_parts(state.version.trim()).is_some() {
                             state.version.trim()
                         } else {
-                            "<版本号>"
+                            choose("<version>", "<版本号>")
                         },
                     );
                     self.value_block(
                         PathId::Target,
                         r(x, y + 125., w, h - 125.),
-                        "将复制到",
+                        choose("Copy to", "将复制到"),
                         &path.to_string_lossy(),
                     );
                 }
-                return "导入版本";
+                return Cmd::Import.label();
             }
             Problems => {
                 let issues = self
@@ -335,7 +379,7 @@ impl Ui<'_, '_> {
                     self.button(
                         Manage(Cmd::CleanDraft),
                         r(x + w - 202., y + h - 36., 202., 36.),
-                        "移除异常条目并预览",
+                        choose("Preview removal", "移除异常条目并预览"),
                         "",
                         Button::Secondary,
                     );
@@ -343,23 +387,29 @@ impl Ui<'_, '_> {
                 self.button(
                     Rules,
                     r(x, y + h - 36., w - 214., 36.),
-                    "编辑高级配置",
+                    choose("Edit rules", "编辑高级配置"),
                     "",
                     Button::Accent,
                 );
             }
             Impact => {
-                self.scroll_text(b, &self.a.custom.invalid.join("、"));
-                return "确认更改";
+                self.scroll_text(b, &self.a.custom.invalid.join(choose(", ", "、")));
+                return choose("Apply changes", "确认更改");
             }
             Remove => {
                 let selected = self.a.global(self.a.tool).is_some();
                 self.d.label(
                     r(x, y, w, 31.),
                     if selected {
-                        "请先撤销全局默认版本，再移除工具。"
+                        choose(
+                            "Clear the global default before removing this tool.",
+                            "请先撤销全局默认版本，再移除工具。",
+                        )
                     } else {
-                        "将移除工具配置及 Cart 创建的启动器。"
+                        choose(
+                            "Cart will remove this rule and its launcher.",
+                            "将移除工具配置及 Cart 创建的启动器。",
+                        )
                     },
                     Text::BODY,
                     INK,
@@ -367,15 +417,19 @@ impl Ui<'_, '_> {
                 );
                 self.d.label(
                     r(x, y + 42., w, 30.),
-                    &format!("将保留 {} 个本机版本。", self.a.local[self.a.tool].len()),
+                    &format_message!(
+                        "Local versions kept: {}",
+                        "将保留 {} 个本机版本。",
+                        self.a.local[self.a.tool].len()
+                    ),
                     Text::NOTE,
                     MUTED,
                     0,
                 );
                 return if selected {
-                    "撤销全局"
+                    choose("Clear default", "撤销全局")
                 } else {
-                    "移除工具"
+                    Cmd::Remove.label()
                 };
             }
         }

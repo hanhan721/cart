@@ -6,6 +6,12 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
     $payload = [Text.Encoding]::UTF8.GetString([Convert]::FromHexString('CART_INIT_PAYLOAD')) |
         ConvertFrom-Json -AsHashtable
     $pipeName = if ($payload.daemon) {
+        $languageFile = Join-Path (Split-Path -LiteralPath $payload.exe) 'setup/cart-language'
+        $language = Get-Content -LiteralPath $languageFile -Raw -Encoding utf8 -ErrorAction Ignore
+        if ($language -and $language.Trim() -ceq 'zh-CN') {
+            $payload.chinese = $true
+            $payload.messages = $payload.zhMessages
+        }
         $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
         try {
             $session = [Diagnostics.Process]::GetCurrentProcess()

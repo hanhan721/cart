@@ -2,6 +2,7 @@ use super::{Action, App, LocalUpdate, Modal, Page, VersionStatus};
 use cart::gui_service::install::{
     Completion, Event, InstallRequest, InstallTask, Item, Outcome, Stage,
 };
+use cart::{choose, format_message};
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
@@ -26,22 +27,25 @@ impl TaskView {
 
     pub fn phase_label(&self) -> &'static str {
         if self.committing() && self.exit_after {
-            return "正在提交安装，完成后退出…";
+            return choose(
+                "Finishing installation before quitting…",
+                "正在提交安装，完成后退出…",
+            );
         }
         if self.committing() {
-            return "正在提交安装…";
+            return choose("Finishing installation…", "正在提交安装…");
         }
         if self.cancelling {
-            return "正在取消，等待工作程序清理…";
+            return choose("Cancelling and cleaning up…", "正在取消，等待工作程序清理…");
         }
         match self.stage {
-            Stage::Preparing => "正在准备安装…",
-            Stage::Checksum => "正在获取官方 SHA-256…",
-            Stage::Download => "正在下载 ZIP…",
-            Stage::Verify => "正在校验 SHA-256…",
-            Stage::Copy => "正在复制版本目录…",
-            Stage::Extract => "正在解压 ZIP…",
-            Stage::Probe => "正在检查工具版本…",
+            Stage::Preparing => choose("Preparing installation…", "正在准备安装…"),
+            Stage::Checksum => choose("Fetching official SHA-256…", "正在获取官方 SHA-256…"),
+            Stage::Download => choose("Downloading ZIP…", "正在下载 ZIP…"),
+            Stage::Verify => choose("Verifying SHA-256…", "正在校验 SHA-256…"),
+            Stage::Copy => choose("Copying version folder…", "正在复制版本目录…"),
+            Stage::Extract => choose("Extracting ZIP…", "正在解压 ZIP…"),
+            Stage::Probe => choose("Checking tool version…", "正在检查工具版本…"),
             Stage::Commit => unreachable!(),
         }
     }
@@ -64,7 +68,7 @@ impl App {
             let replace = self.installation(self.tool, package.version()).is_some();
             (
                 Ok(InstallRequest::official(package, replace)),
-                "安装官方版本",
+                choose("Install official release", "安装官方版本"),
             )
         } else {
             (
@@ -75,7 +79,7 @@ impl App {
                     Some(&self.hash),
                     self.overwrite,
                 ),
-                "导入 ZIP",
+                choose("Import ZIP", "导入 ZIP"),
             )
         };
         if let Err(error) =
@@ -92,7 +96,11 @@ impl App {
         title: &str,
     ) -> Result<(), String> {
         if self.task.is_some() || self.local_loading || self.global_work {
-            return Err("请等待本机操作结束后重试。".into());
+            return Err(choose(
+                "Wait for local operations to finish and try again.",
+                "请等待本机操作结束后重试。",
+            )
+            .into());
         }
         let root = self.root.clone()?;
         let worker = InstallTask::start(root, requests).map_err(|error| error.to_string())?;
@@ -194,7 +202,11 @@ impl App {
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => Event::Finished {
                     completion: Completion::Failed {
-                        message: "安装工作程序连接已断开。".into(),
+                        message: choose(
+                            "The installation worker disconnected.",
+                            "安装工作程序连接已断开。",
+                        )
+                        .into(),
                     },
                 },
             };
@@ -209,7 +221,11 @@ impl App {
                     task.target = if total == 1 {
                         format!("{name} {}", item.version)
                     } else {
-                        format!("{name} {}（{index}/{total}）", item.version)
+                        format_message!(
+                            "{name} {} ({index}/{total})",
+                            "{name} {}（{index}/{total}）",
+                            item.version
+                        )
                     };
                     task.stage = Stage::Preparing;
                     task.bytes = None;
@@ -253,7 +269,11 @@ impl App {
         }
         if matches!(completion, Completion::Succeeded) && installed == 1 && task.existing == 0 {
             self.dismiss();
-            self.load_local(LocalUpdate::Installed(format!("已安装 {}", task.target)));
+            self.load_local(LocalUpdate::Installed(format_message!(
+                "Installed {}",
+                "已安装 {}",
+                task.target
+            )));
             return;
         }
         self.load_local(LocalUpdate::Background);
@@ -261,29 +281,50 @@ impl App {
             Completion::Succeeded => {
                 self.dismiss();
                 match (installed, task.existing) {
-                    (0, 1) => format!("{} 已存在，已跳过", task.target),
-                    (0, existing) => format!("已跳过 {existing} 个已有版本"),
+                    (0, 1) => format_message!(
+                        "Skipped {} (already installed)",
+                        "{} 已存在，已跳过",
+                        task.target
+                    ),
+                    (0, existing) => format_message!(
+                        "Skipped {existing} existing versions",
+                        "已跳过 {existing} 个已有版本"
+                    ),
                     (installed, existing) => {
-                        format!("已安装 {installed} 个版本 · 跳过 {existing} 个")
+                        format_message!(
+                            "Installed {installed} · Skipped {existing}",
+                            "已安装 {installed} 个版本 · 跳过 {existing} 个"
+                        )
                     }
                 }
             }
             Completion::Cancelled => {
                 self.dismiss();
                 if installed == 0 {
-                    self.logs.push("已取消安装任务".into());
+                    self.logs
+                        .push(choose("Installation cancelled", "已取消安装任务").into());
                     return;
                 }
-                format!("已取消安装任务 · 已完成 {installed} 个版本")
+                format_message!(
+                    "Installation cancelled · Installed {installed}",
+                    "已取消安装任务 · 已完成 {installed} 个版本"
+                )
             }
             Completion::Failed { message } => {
                 self.open(Modal::InstallError);
                 self.error = if installed == 0 {
                     message
                 } else {
-                    format!("已完成 {installed} 个版本。\n{message}")
+                    format_message!(
+                        "Installed {installed}.\n{message}",
+                        "已完成 {installed} 个版本。\n{message}"
+                    )
                 };
-                self.logs.push(format!("安装任务失败 · {}", self.error));
+                self.logs.push(format_message!(
+                    "Installation failed · {}",
+                    "安装任务失败 · {}",
+                    self.error
+                ));
                 return;
             }
         };

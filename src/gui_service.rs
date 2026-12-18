@@ -1,5 +1,5 @@
 //! Structured local operations shared by the native GUI and Cart's core.
-use crate::{Result, daemon, display_error, tools, user_env};
+use crate::{Result, choose, daemon, display_error, tools, user_env};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -212,7 +212,11 @@ fn exact_installation(
     let installed = tools::discover_tool(root, tool)?;
     let install = tools::exact(&installed, tool, version)?;
     if install.home != selected.home || install.exe != selected.exe {
-        return Err("本机安装路径已变化，请刷新后重试。".into());
+        return Err(choose(
+            "Local install path changed. Refresh and try again.",
+            "本机安装路径已变化，请刷新后重试。",
+        )
+        .into());
     }
     install.check_exe()?;
     Ok(install.clone())
@@ -229,13 +233,18 @@ pub fn set_global(
     let install = exact_installation(root, tool, version, selected)
         .map_err(|error| display_error(&*error))?;
     if install.home_env != selected.home_env {
-        return Err("环境变量配置已变化，请刷新后重试。".into());
+        return Err(choose(
+            "Environment settings changed. Refresh and try again.",
+            "环境变量配置已变化，请刷新后重试。",
+        )
+        .into());
     }
     user_env::set(tool, &install, preview).map_err(|error| display_error(&*error))
 }
 
 pub fn unset_global(tool: &str, expected_bin: &str) -> std::result::Result<bool, String> {
-    let tool = tools::tool_name(tool).ok_or_else(|| "工具名称无效。".to_owned())?;
+    let tool = tools::tool_name(tool)
+        .ok_or_else(|| choose("Invalid tool name.", "工具名称无效。").to_owned())?;
     user_env::unset(&tool, Some(expected_bin)).map_err(|error| display_error(&*error))
 }
 

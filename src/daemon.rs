@@ -1,4 +1,4 @@
-use crate::messages::choose;
+use crate::messages::{self, choose};
 use crate::{Inventory, Result, discover, display_error, read_project};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -615,6 +615,8 @@ impl Cache {
                     .ok();
                 if force || inventory.as_ref().is_none_or(|(saved, _)| *saved != stamp) {
                     *inventory = None;
+                    // A running daemon outlives Settings changes. Refresh before producing diagnostics.
+                    messages::set_locale(messages::saved_locale());
                     *inventory = Some((stamp, discover(&path)?));
                 }
                 Ok(crate::inventory_data(
@@ -655,6 +657,7 @@ impl Cache {
                             return Ok(json!({"tools": project.tools, "parsed": false}));
                         }
                     }
+                    messages::set_locale(messages::saved_locale());
                     let tools = read_project(&path);
                     if fs::metadata(&path)?.modified()? == modified {
                         let tools = tools?;

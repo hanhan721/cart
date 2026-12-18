@@ -2,7 +2,7 @@
 use super::{
     Asset, Client, InstallOutcome, Official, Releases, Reporter, gui_catalog::OfficialPackage,
 };
-use crate::{Project, Result, display_error};
+use crate::{Project, Result, choose, display_error, format_message};
 use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::fs;
@@ -73,14 +73,23 @@ impl InstallRequest {
     ) -> std::result::Result<Self, String> {
         let version = version.trim();
         let target = format!("{tool}@{version}");
-        super::import_target(&target)
-            .map_err(|_| "请输入完整数字版本，例如 21.0.2。".to_owned())?;
+        super::import_target(&target).map_err(|_| {
+            choose(
+                "Enter a full numeric version, such as 21.0.2.",
+                "请输入完整数字版本，例如 21.0.2。",
+            )
+            .to_owned()
+        })?;
         if !path.is_absolute() {
-            return Err("请选择本机 ZIP 压缩包。".into());
+            return Err(choose("Select a local ZIP archive.", "请选择本机 ZIP 压缩包。").into());
         }
         let sha256 = sha256.map(str::trim).filter(|value| !value.is_empty());
         if sha256.is_some_and(|value| !super::valid_sha256(value)) {
-            return Err("SHA-256 应为 64 位十六进制字符。".into());
+            return Err(choose(
+                "SHA-256 must contain 64 hexadecimal digits.",
+                "SHA-256 应为 64 位十六进制字符。",
+            )
+            .into());
         }
         Ok(Self(json!({
             "source": "zip", "target": target,
@@ -208,7 +217,10 @@ impl Event {
     }
 
     fn decode(message: &mut Value) -> Result<Self> {
-        let invalid = "安装工作程序返回了无效消息。";
+        let invalid = choose(
+            "Invalid installation worker message.",
+            "安装工作程序返回了无效消息。",
+        );
         let item = |message: &mut Value| -> Result<Item> {
             let (tool, version) = serde_json::from_value(message["item"].take())?;
             Ok(Item { tool, version })
@@ -326,7 +338,12 @@ fn run_child(
 ) -> Result<Completion> {
     let exe = std::env::current_exe()?.with_file_name("cart.exe");
     if !exe.is_file() {
-        return Err(format!("找不到同目录的安装工作程序：{}", exe.display()).into());
+        return Err(format_message!(
+            "Installation worker not found: {}",
+            "找不到同目录的安装工作程序：{}",
+            exe.display()
+        )
+        .into());
     }
     let mut child = Command::new(&exe)
         .arg("--gui-install-worker-v1")
@@ -336,7 +353,14 @@ fn run_child(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|error| format!("无法启动 {}：{}", exe.display(), display_error(&error)))?;
+        .map_err(|error| {
+            format_message!(
+                "Cannot start {}: {}",
+                "无法启动 {}：{}",
+                exe.display(),
+                display_error(&error)
+            )
+        })?;
     let mut input = child.stdin.take().expect("piped stdin");
     let output = child.stdout.take().expect("piped stdout");
     let stopped = Arc::new(AtomicBool::new(false));
@@ -362,23 +386,39 @@ fn run_child(
                 }
             })?;
         for line in BufReader::new(output).lines() {
-            let mut data = serde_json::from_str(&line?)
-                .map_err(|error| format!("安装工作程序返回了无效消息：{error}"))?;
-            let event = Event::decode(&mut data)
-                .map_err(|error| format!("安装工作程序返回了无效消息：{error}"))?;
+            let mut data = serde_json::from_str(&line?).map_err(|error| {
+                format_message!(
+                    "Invalid installation worker message: {error}",
+                    "安装工作程序返回了无效消息：{error}"
+                )
+            })?;
+            let event = Event::decode(&mut data).map_err(|error| {
+                format_message!(
+                    "Invalid installation worker message: {error}",
+                    "安装工作程序返回了无效消息：{error}"
+                )
+            })?;
             if let Event::Finished { completion } = event {
                 return Ok(completion);
             }
             let _ = events.send(event);
         }
-        Err("安装工作程序未返回任务结果。".into())
+        Err(choose(
+            "The installation worker returned no result.",
+            "安装工作程序未返回任务结果。",
+        )
+        .into())
     })();
     stopped.store(true, Ordering::Relaxed);
     // On transport failure, dropping the input requests cooperative shutdown.
     // A terminal event is forwarded only once the worker has exited.
     let status = child.wait()?;
     if !status.success() {
-        return Err(format!("安装工作程序异常退出（{status}）。").into());
+        return Err(format_message!(
+            "Installation worker exited unexpectedly ({status}).",
+            "安装工作程序异常退出（{status}）。"
+        )
+        .into());
     }
     result
 }
@@ -394,7 +434,7 @@ pub(super) struct Cancelled;
 
 impl std::fmt::Display for Cancelled {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("已取消安装任务。")
+        f.write_str(choose("Installation cancelled.", "已取消安装任务。"))
     }
 }
 
@@ -424,7 +464,11 @@ impl TaskControl {
         {
             Err(TryRecvError::Empty) => Ok(()),
             Ok(Control::Cancel) | Err(TryRecvError::Disconnected) => Err(Cancelled.into()),
-            Ok(Control::Replace { .. }) => Err("没有待确认的覆盖请求。".into()),
+            Ok(Control::Replace { .. }) => Err(choose(
+                "No replacement awaiting confirmation.",
+                "没有待确认的覆盖请求。",
+            )
+            .into()),
         }
     }
 
@@ -468,7 +512,6 @@ impl TaskControl {
 }
 
 pub(crate) fn worker_main() -> ExitCode {
-    crate::messages::set_locale("zh-CN");
     let completion = match receive_requests()
         .and_then(|(task, requests)| run_requests(&crate::install_root()?, &task, requests))
     {
@@ -492,7 +535,11 @@ fn receive_requests() -> Result<(TaskControl, Vec<Value>)> {
     io::stdin().read_line(&mut line)?;
     let requests: Vec<Value> = serde_json::from_str(&line)?;
     if requests.is_empty() {
-        return Err("安装任务没有指定版本。".into());
+        return Err(choose(
+            "No versions specified for installation.",
+            "安装任务没有指定版本。",
+        )
+        .into());
     }
     let (send, commands) = mpsc::channel();
     std::thread::Builder::new()
@@ -535,16 +582,23 @@ fn run_requests(root: &Path, task: &TaskControl, mut requests: Vec<Value>) -> Re
     for (index, mut request) in requests.into_iter().enumerate() {
         task.checkpoint()?;
         let started = |tool: &str, version: &str| task.start_item(tool, version, index, total);
-        let replace = request["replace"]
-            .as_bool()
-            .ok_or("安装任务缺少覆盖选项。")?;
+        let replace = request["replace"].as_bool().ok_or(choose(
+            "Missing replacement option.",
+            "安装任务缺少覆盖选项。",
+        ))?;
         let (item, outcome) = match request["source"].as_str() {
             Some("official") => {
                 let tool = request["tool"]
                     .as_str()
                     .and_then(Official::of)
-                    .ok_or("不支持此工具的官方安装。")?;
-                let asset = Asset::from_cache(&request["asset"]).ok_or("官方安装包数据无效。")?;
+                    .ok_or(choose(
+                        "Official installation is unavailable for this tool.",
+                        "不支持此工具的官方安装。",
+                    ))?;
+                let asset = Asset::from_cache(&request["asset"]).ok_or(choose(
+                    "Invalid official package data.",
+                    "官方安装包数据无效。",
+                ))?;
                 check_confirmation(root, tool, &asset)?;
                 let item = started(tool.name(), &asset.version)?;
                 let releases = Releases::new(&client, Some(root), tool).with_reporter(reporter);
@@ -554,9 +608,17 @@ fn run_requests(root: &Path, task: &TaskControl, mut requests: Vec<Value>) -> Re
             Some("directory") => {
                 let path: Vec<u16> = serde_json::from_value(request["path"].take())?;
                 let path = PathBuf::from(OsString::from_wide(&path));
-                let tool = request["tool"].as_str().ok_or("未指定工具")?;
-                let version = request["version"].as_str().ok_or("未指定版本")?;
-                let exe = Path::new(request["exe"].as_str().ok_or("未指定入口文件")?);
+                let tool = request["tool"]
+                    .as_str()
+                    .ok_or(choose("Missing tool", "未指定工具"))?;
+                let version = request["version"]
+                    .as_str()
+                    .ok_or(choose("Missing version", "未指定版本"))?;
+                let exe = Path::new(
+                    request["exe"]
+                        .as_str()
+                        .ok_or(choose("Missing entry file", "未指定入口文件"))?,
+                );
                 let item = started(tool, version)?;
                 let outcome =
                     super::directory::import(root, tool, version, &path, exe, replace, reporter)?;
@@ -588,7 +650,7 @@ fn run_requests(root: &Path, task: &TaskControl, mut requests: Vec<Value>) -> Re
                 )?;
                 (item, outcome)
             }
-            _ => return Err("安装任务来源无效。".into()),
+            _ => return Err(choose("Invalid installation source.", "安装任务来源无效。").into()),
         };
         task.finish_item(item, outcome)?;
     }
@@ -601,13 +663,20 @@ fn check_confirmation(root: &Path, tool: Official, asset: &Asset) -> Result<()> 
         .iter()
         .any(|package| package.matches_confirmation(root, asset))
     {
-        return Err("所选安装包已不在共享缓存中。请刷新版本后重新确认。".into());
+        return Err(choose(
+            "Package no longer in shared cache. Refresh releases and confirm again.",
+            "所选安装包已不在共享缓存中。请刷新版本后重新确认。",
+        )
+        .into());
     }
     Ok(())
 }
 
 pub(crate) fn no_cached_project_package(tool: &str, version: &str) -> String {
-    format!("缓存中没有 {tool}@{version} 的精确官方 ZIP。请到该工具的官方版本页刷新后重试。")
+    format_message!(
+        "No cached official ZIP for {tool}@{version}. Refresh this tool's releases and try again.",
+        "缓存中没有 {tool}@{version} 的精确官方 ZIP。请到该工具的官方版本页刷新后重试。"
+    )
 }
 
 pub(super) struct ProjectConfirmation {
@@ -620,13 +689,17 @@ impl ProjectConfirmation {
     pub(super) fn validate(&self) -> Result<()> {
         let read = || -> Result<Project> {
             if !fs::metadata(&self.file)?.is_file() {
-                return Err("cart.toml 不是普通文件。".into());
+                return Err(choose(
+                    "cart.toml is not a regular file.",
+                    "cart.toml 不是普通文件。",
+                )
+                .into());
             }
             super::read_install_project(&self.file)
         };
         let mut current = read().map_err(|error| {
-            format!(
-                "无法验证项目安装计划，请检查配置后重新确认。{}",
+            format_message!(
+                "Cannot verify the project installation plan. Check your configuration and confirm again. {}", "无法验证项目安装计划，请检查配置后重新确认。{}",
                 display_error(&*error)
             )
         })?;
@@ -634,7 +707,11 @@ impl ProjectConfirmation {
             current.retain(|name, _| name == tool);
         }
         if current != self.requirements {
-            return Err("当前目录的工具要求已变化，安装计划已过期，请刷新项目后重新确认。".into());
+            return Err(choose(
+                "Project requirements changed. Refresh the project and confirm again.",
+                "当前目录的工具要求已变化，安装计划已过期，请刷新项目后重新确认。",
+            )
+            .into());
         }
         Ok(())
     }
@@ -650,7 +727,11 @@ fn run_project(root: &Path, task: &TaskControl, request: &mut Value) -> Result<(
     let file: Vec<u16> = serde_json::from_value(request["file"].take())?;
     let file = PathBuf::from(OsString::from_wide(&file));
     if !file.is_absolute() || file.file_name() != Some("cart.toml".as_ref()) {
-        return Err("项目任务需要当前目录的 cart.toml。".into());
+        return Err(choose(
+            "Project installation requires cart.toml in this folder.",
+            "项目任务需要当前目录的 cart.toml。",
+        )
+        .into());
     }
     let project = ProjectConfirmation {
         file,
@@ -671,7 +752,11 @@ fn run_project(root: &Path, task: &TaskControl, request: &mut Value) -> Result<(
     reporter.after_wait(project.validate()).map_err(with_file)?;
     let entries: Vec<Value> = serde_json::from_value(request["entries"].take())?;
     if entries.is_empty() {
-        return Err("项目安装任务没有指定版本。".into());
+        return Err(choose(
+            "No versions specified for project installation.",
+            "项目安装任务没有指定版本。",
+        )
+        .into());
     }
     let mut items = Vec::with_capacity(entries.len());
     for entry in entries {
@@ -679,17 +764,23 @@ fn run_project(root: &Path, task: &TaskControl, request: &mut Value) -> Result<(
         let tool = entry["tool"]
             .as_str()
             .and_then(crate::tools::tool_name)
-            .ok_or("项目任务的工具名称无效。")?;
-        let expected = project
-            .requirements
-            .get(&tool)
-            .ok_or("项目安装项不在已确认的要求中。")?;
+            .ok_or(choose(
+                "Invalid project tool name.",
+                "项目任务的工具名称无效。",
+            ))?;
+        let expected = project.requirements.get(&tool).ok_or(choose(
+            "Tool missing from confirmed project requirements.",
+            "项目安装项不在已确认的要求中。",
+        ))?;
         let asset = if entry["asset"].is_null() {
             None
         } else {
             let asset = Asset::from_cache(&entry["asset"])
                 .filter(|asset| expected.as_deref() == Some(asset.version.as_str()))
-                .ok_or("官方安装包与项目要求的精确版本不符。")?;
+                .ok_or(choose(
+                    "Official package does not match the exact project version.",
+                    "官方安装包与项目要求的精确版本不符。",
+                ))?;
             let official = super::project_official(&tool, &asset.version)?;
             reporter
                 .after_wait(check_confirmation(root, official, &asset))
@@ -705,8 +796,12 @@ fn run_project(root: &Path, task: &TaskControl, request: &mut Value) -> Result<(
         task.checkpoint()?;
         reporter.after_wait(project.validate()).map_err(with_file)?;
         let expected = project.requirements[&item.tool].as_deref();
-        let started =
-            task.start_item(&item.tool, expected.unwrap_or("版本配置无效"), index, total)?;
+        let started = task.start_item(
+            &item.tool,
+            expected.unwrap_or(choose("Invalid version", "版本配置无效")),
+            index,
+            total,
+        )?;
         let outcome = install_project_entry(root, &client, reporter, &project.file, item, expected)
             .map_err(with_file)?;
         task.finish_item(started, outcome)?;

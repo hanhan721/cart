@@ -192,9 +192,12 @@ pub(crate) fn status(root: &Path, executable: &Path) -> Result<Vec<String>> {
         let path = application.join(name);
         let expected = (String::new(), vec![hash]);
         let state = match ownership(&path, Some(&expected))? {
-            Ownership::Missing => "缺失",
-            Ownership::Owned(_) => "与当前 CLI 一致",
-            Ownership::External => "与当前 CLI 不一致或由外部管理",
+            Ownership::Missing => choose("Missing", "缺失"),
+            Ownership::Owned(_) => choose("Matches this CLI", "与当前 CLI 一致"),
+            Ownership::External => choose(
+                "Different CLI or externally managed",
+                "与当前 CLI 不一致或由外部管理",
+            ),
         };
         rows.push(format!("{name} · {state}"));
     }
@@ -206,14 +209,18 @@ pub(crate) fn status(root: &Path, executable: &Path) -> Result<Vec<String>> {
             .map(|(name, tool)| (name.clone(), tool.clone()));
         let current = pending.is_some();
         let state = match ownership(&application.join(file), manifest.get(file))? {
-            Ownership::Missing => "缺失",
-            Ownership::External => "同名文件由外部管理",
-            Ownership::Owned(_) if !current => "规则已移除，待同步",
-            Ownership::Owned(actual) if actual != hash || !hashes.contains(&hash) => "版本待更新",
-            Ownership::Owned(_) if pending.as_ref().is_some_and(|(_, name)| name != tool) => {
-                "规则待同步"
+            Ownership::Missing => choose("Missing", "缺失"),
+            Ownership::External => choose("Externally managed file", "同名文件由外部管理"),
+            Ownership::Owned(_) if !current => {
+                choose("Rule removed, sync pending", "规则已移除，待同步")
             }
-            Ownership::Owned(_) => "与当前 CLI 一致",
+            Ownership::Owned(actual) if actual != hash || !hashes.contains(&hash) => {
+                choose("Update pending", "版本待更新")
+            }
+            Ownership::Owned(_) if pending.as_ref().is_some_and(|(_, name)| name != tool) => {
+                choose("Rule sync pending", "规则待同步")
+            }
+            Ownership::Owned(_) => choose("Matches this CLI", "与当前 CLI 一致"),
         };
         if let Some((name, _)) = pending {
             desired.remove(&name);
@@ -222,8 +229,8 @@ pub(crate) fn status(root: &Path, executable: &Path) -> Result<Vec<String>> {
     }
     for file in desired.keys() {
         let state = match ownership(&application.join(file), None)? {
-            Ownership::Missing => "待生成",
-            _ => "同名文件由外部管理",
+            Ownership::Missing => choose("Pending creation", "待生成"),
+            _ => choose("Externally managed file", "同名文件由外部管理"),
         };
         rows.push(format!("{file} · {state}"));
     }

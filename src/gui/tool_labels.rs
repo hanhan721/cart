@@ -1,15 +1,20 @@
+use cart::choose;
+
 pub struct Tool {
     pub id: String,
     pub name: String,
     pub builtin: Option<usize>,
     pub icon: String,
     pub shim: bool,
-    pub source: &'static str,
+    source: (&'static str, &'static str),
 }
 
 impl Tool {
     pub fn official(&self) -> bool {
         self.builtin.is_some()
+    }
+    pub fn source(&self) -> &'static str {
+        choose(self.source.0, self.source.1)
     }
     pub fn custom(id: String, rule: Option<&cart::gui_service::custom::Rule>) -> Self {
         Self {
@@ -19,9 +24,9 @@ impl Tool {
             shim: rule.is_some_and(|r| r.shim),
             id,
             source: if rule.is_some() {
-                "自定义工具"
+                ("Custom tool", "自定义工具")
             } else {
-                "工具未配置"
+                ("Tool not configured", "工具未配置")
             },
         }
     }
@@ -29,10 +34,22 @@ impl Tool {
 
 pub fn built_in_tools() -> Vec<Tool> {
     [
-        ("java", "Java", "Eclipse Temurin JDK"),
-        ("node", "Node.js", "Node.js 官方发行版"),
-        ("go", "Go", "Go 官方工具链"),
-        ("python", "Python", "Python.org · CPython"),
+        (
+            "java",
+            "Java",
+            ("Eclipse Temurin JDK", "Eclipse Temurin JDK"),
+        ),
+        (
+            "node",
+            "Node.js",
+            ("Official Node.js releases", "Node.js 官方发行版"),
+        ),
+        ("go", "Go", ("Official Go toolchain", "Go 官方工具链")),
+        (
+            "python",
+            "Python",
+            ("Python.org · CPython", "Python.org · CPython"),
+        ),
     ]
     .into_iter()
     .enumerate()

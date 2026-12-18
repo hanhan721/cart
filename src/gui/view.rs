@@ -1,6 +1,7 @@
 use super::model::Manage as Cmd;
 use super::{model::*, paint::*};
 use Action::*;
+use cart::{choose, format_message};
 #[path = "custom_view.rs"]
 mod custom_view;
 #[path = "icons.rs"]
@@ -189,10 +190,11 @@ impl Ui<'_, '_> {
     }
     fn global_badge(&mut self, tool: Option<usize>, area: R, color: u32) {
         let id = GlobalHelp(tool);
-        let width = self.d.text_width("全局默认", Text::NOTE).ceil();
+        let label = VersionSource::Global.label();
+        let width = self.d.text_width(label, Text::NOTE).ceil();
         let b = r(area.x, area.y + (area.h - 22.) / 2., width + 21., 22.);
         self.hit(id, b);
-        self.d.label(b, "全局默认", Text::NOTE, color, 0);
+        self.d.label(b, label, Text::NOTE, color, 0);
         self.d.icon(
             "info",
             r(b.x + width + 5., b.y + 3., 16., 16.),
@@ -209,9 +211,9 @@ impl Ui<'_, '_> {
         if let Some(action @ GlobalHelp(_)) = target
             && let Some(&(_, anchor)) = self.a.hits.iter().find(|(id, _)| *id == action)
         {
-            let width = self.d.text_width(GLOBAL_HINT, Text::BODY).ceil() + 28.;
+            let width = self.d.text_width(global_hint(), Text::BODY).ceil() + 28.;
             let panel = self.tooltip_panel(anchor, width.min(self.w - 32.), 38.);
-            self.d.label(panel, GLOBAL_HINT, Text::BODY, INK, 1);
+            self.d.label(panel, global_hint(), Text::BODY, INK, 1);
             return;
         }
         let Some(PathLink(id)) = self.a.hover else {
@@ -347,11 +349,11 @@ impl Ui<'_, '_> {
             self.d.box_(r(0., title, w, 42.), 0., SIDE, 0);
         }
         for (i, (id, s, ic)) in [
-            (Home, "工具", "tools"),
-            (Custom, "自定义", "plus"),
-            (Project, "项目", "folder"),
-            (Log, "操作记录", "log"),
-            (Settings, "设置", "settings"),
+            (Home, choose("Tools", "工具"), "tools"),
+            (Custom, choose("Custom", "自定义"), "plus"),
+            (Project, choose("Project", "项目"), "folder"),
+            (Log, choose("Activity", "操作记录"), "log"),
+            (Settings, choose("Settings", "设置"), "settings"),
         ]
         .into_iter()
         .enumerate()
@@ -427,7 +429,7 @@ impl Ui<'_, '_> {
         let status = project_error
             .or_else(|| project_notice.map(|(message, _)| message.as_str()))
             .unwrap_or(&self.a.status);
-        if status == "就绪" || status.is_empty() {
+        if status.is_empty() {
             return;
         }
         if self.a.page == Page::Detail {
@@ -469,7 +471,11 @@ impl Ui<'_, '_> {
                     RestoreDefault
                 },
                 r(panel.x + width - 62., panel.y + 5., 55., 30.),
-                if error { "详情" } else { "撤销" },
+                if error {
+                    choose("Details", "详情")
+                } else {
+                    choose("Undo", "撤销")
+                },
                 "",
                 Button::Accent,
             );
@@ -525,9 +531,9 @@ impl Ui<'_, '_> {
         self.d.label(
             r(b.x, b.y, b.w - 170., if compact { 39. } else { 42. }),
             if custom {
-                "自定义工具"
+                choose("Custom tools", "自定义工具")
             } else {
-                "本机工具"
+                choose("Local tools", "本机工具")
             },
             if compact { Text::HEADLINE } else { Text::PAGE },
             INK,
@@ -548,15 +554,15 @@ impl Ui<'_, '_> {
             .count();
         if head > 51. {
             let status = if loading {
-                "正在读取本机工具…".into()
+                choose("Loading local tools…", "正在读取本机工具…").into()
             } else if self.a.global_work && self.a.global_delay.elapsed() {
-                "正在更新全局版本…".into()
+                choose("Updating global default…", "正在更新全局版本…").into()
             } else if self.a.local_loading && installed == 0 {
                 String::new()
             } else if let Some(error) = &self.a.inventory_error {
                 error.clone()
             } else if installed == 0 {
-                "本机尚未安装工具".into()
+                choose("No tools installed", "本机尚未安装工具").into()
             } else {
                 let total = self
                     .a
@@ -567,7 +573,10 @@ impl Ui<'_, '_> {
                     .skip(start)
                     .map(|(i, vs)| vs.iter().filter(|v| self.a.is_installed(i, v)).count())
                     .sum::<usize>();
-                format!("已安装 {installed} 款工具，共 {total} 个版本")
+                format_message!(
+                    "Installed tools: {installed} · Versions: {total}",
+                    "已安装 {installed} 款工具，共 {total} 个版本"
+                )
             };
             if custom && (!self.a.custom.catalog.errors.is_empty() || self.a.rules_changed) {
                 let errors = self.a.custom.catalog.errors.len();
@@ -579,9 +588,12 @@ impl Ui<'_, '_> {
                     },
                     r(b.x, b.y + 41., 228., 29.),
                     &if errors > 0 {
-                        format!("{errors} 项配置异常 · 查看详情")
+                        format_message!(
+                            "Rule errors: {errors} · Details",
+                            "{errors} 项配置异常 · 查看详情"
+                        )
                     } else {
-                        "启动器未同步 · 重试".into()
+                        choose("Launchers out of sync · Retry", "启动器未同步 · 重试").into()
                     },
                     "",
                     Button::Accent,
@@ -625,9 +637,9 @@ impl Ui<'_, '_> {
             if custom { Manage(Cmd::New) } else { Pick },
             r(b.x + b.w - 110., b.y + 6., 110., 36.),
             if custom {
-                "添加工具"
+                choose("Add tool", "添加工具")
             } else {
-                "安装版本"
+                choose("Install", "安装版本")
             },
             "plus",
             Button::Primary,
@@ -672,7 +684,10 @@ impl Ui<'_, '_> {
             self.d.box_(panel, 18., PAPER, LINE);
             self.d.label(
                 r(panel.x, panel.y + panel.h / 2. - 40., panel.w, 32.),
-                "添加工具后，可从本地目录导入版本。",
+                choose(
+                    "Add a tool to import versions from a local folder.",
+                    "添加工具后，可从本地目录导入版本。",
+                ),
                 Text::NAV,
                 MUTED,
                 1,
@@ -685,7 +700,7 @@ impl Ui<'_, '_> {
                     120.,
                     36.,
                 ),
-                "添加工具",
+                choose("Add tool", "添加工具"),
                 "plus",
                 Button::Accent,
             );
@@ -758,16 +773,16 @@ impl Ui<'_, '_> {
             let ready = !loading && self.a.inventory_error.is_none();
             let label = if !ready {
                 if self.a.local_loading {
-                    "正在读取…"
+                    choose("Loading…", "正在读取…")
                 } else {
-                    "读取失败"
+                    choose("Read failed", "读取失败")
                 }
             } else if empty && self.a.local_loading {
                 ""
             } else if empty {
-                "尚未安装"
-            } else if global == "未设置" && count > 0 {
-                "选择默认版本"
+                choose("Not installed", "尚未安装")
+            } else if self.a.global(i).is_none() && self.a.globals_error.is_none() && count > 0 {
+                choose("Set default", "选择默认版本")
             } else {
                 &global
             };
@@ -821,7 +836,7 @@ impl Ui<'_, '_> {
                 self.draw_button(
                     id,
                     r(tx, sy + 2., tw.min(138.), 32.),
-                    &format!("安装 {}", self.a.tools[i].name),
+                    &format_message!("Install {}", "安装 {}", self.a.tools[i].name),
                     "plus",
                     Button::Accent,
                 );
@@ -830,13 +845,16 @@ impl Ui<'_, '_> {
                 continue;
             }
             let foot = if broken > 0 {
-                format!("{count} 个已安装 · {broken} 个失效")
+                format_message!(
+                    "{count} installed · {broken} broken",
+                    "{count} 个已安装 · {broken} 个失效"
+                )
             } else if !ready {
-                "查看详情".into()
+                choose("View details", "查看详情").into()
             } else if empty && self.a.tools[i].official() {
-                "浏览可用版本".into()
+                choose("Browse releases", "浏览可用版本").into()
             } else {
-                format!("已安装 {count} 个版本")
+                format_message!("{count} installed", "已安装 {count} 个版本")
             };
             let fy = a.y + a.h - if small { 29. } else { 43. };
             let fw = self.d.text_width(&foot, Text::BODY).ceil().min(a.w - 65.);
@@ -862,13 +880,13 @@ impl Ui<'_, '_> {
         let bar = if compact { 28. } else { 31. };
         self.button(
             Back,
-            r(b.x - 4., b.y, 109., bar),
+            r(b.x - 4., b.y, 132., bar),
             if self.a.detail_from_project {
-                "项目"
+                choose("Project", "项目")
             } else if !self.a.tools[i].official() {
-                "自定义工具"
+                choose("Custom tools", "自定义工具")
             } else {
-                "本机工具"
+                choose("Local tools", "本机工具")
             },
             "back",
             Button::Quiet,
@@ -877,7 +895,7 @@ impl Ui<'_, '_> {
             self.button(
                 Import,
                 r(b.x + b.w - 103., b.y, 103., bar),
-                "导入 ZIP",
+                choose("Import ZIP", "导入 ZIP"),
                 "plus",
                 Button::Quiet,
             );
@@ -885,14 +903,14 @@ impl Ui<'_, '_> {
             self.button(
                 Manage(Cmd::Edit),
                 r(b.x + b.w - 203., b.y, 91., bar),
-                "编辑工具",
+                choose("Edit tool", "编辑工具"),
                 "",
                 Button::Quiet,
             );
             self.button(
                 Manage(Cmd::Import),
                 r(b.x + b.w - 108., b.y, 108., bar),
-                "导入版本",
+                choose("Import", "导入版本"),
                 "plus",
                 Button::Primary,
             );
@@ -911,7 +929,7 @@ impl Ui<'_, '_> {
                     100.,
                     bar,
                 ),
-                "撤销全局",
+                choose("Clear default", "撤销全局"),
                 "",
                 Button::Quiet,
             );
@@ -933,7 +951,7 @@ impl Ui<'_, '_> {
             0,
         );
         let updating = self.a.global_work && self.a.global_delay.elapsed();
-        let show_status = self.a.status != "就绪" && !self.a.status.is_empty();
+        let show_status = !self.a.status.is_empty();
         let undo = show_status && self.a.can_restore_default();
         let subtitle = r(
             hero.x + sz + 23.,
@@ -949,11 +967,11 @@ impl Ui<'_, '_> {
                 subtitle.h,
             ),
             if updating {
-                "正在更新全局版本…"
+                choose("Updating global default…", "正在更新全局版本…")
             } else if show_status {
                 &self.a.status
             } else {
-                self.a.tools[i].source
+                self.a.tools[i].source()
             },
             Text::NOTE,
             if !show_status {
@@ -969,7 +987,7 @@ impl Ui<'_, '_> {
             self.button(
                 RestoreDefault,
                 r(subtitle.x + subtitle.w - 56., subtitle.y - 3., 56., 26.),
-                "撤销",
+                choose("Undo", "撤销"),
                 "",
                 Button::Accent,
             );
@@ -1015,7 +1033,10 @@ impl Ui<'_, '_> {
             SOFT,
             0,
         );
-        for (id, x, s) in [(Local, b.x, "已安装"), (Official, b.x + 110., "版本库")] {
+        for (id, x, s) in [
+            (Local, b.x, VersionStatus::Installed.label()),
+            (Official, b.x + 110., choose("Releases", "版本库")),
+        ] {
             if id == Official && !self.a.tools[i].official() {
                 continue;
             }
@@ -1060,7 +1081,7 @@ impl Ui<'_, '_> {
         }
         let mut y = tabs + th + 9.;
         let v = self.a.versions();
-        let mut empty_message = "本机尚未安装此工具";
+        let mut empty_message = choose("This tool is not installed", "本机尚未安装此工具");
         let mut clear_search = false;
         if self.a.official {
             let catalog = self
@@ -1070,24 +1091,30 @@ impl Ui<'_, '_> {
             let work = catalog.work;
             let can_refresh = self.a.root.is_ok() && work.is_none();
             let refresh_label = if work == Some(CatalogWork::Refresh) && catalog.delay.elapsed() {
-                "正在刷新…"
+                choose("Refreshing…", "正在刷新…")
             } else {
-                "刷新版本库"
+                choose("Refresh", "刷新版本库")
             };
             let mut cache_status = match catalog.data.oldest_fetched_at {
                 Some(seconds) => match local_cache_time(seconds) {
-                    Some(time) => format!("更新于 {time}"),
-                    None => "缓存时间不可用".into(),
+                    Some(time) => format_message!("Updated {time}", "更新于 {time}"),
+                    None => choose("Cache time unavailable", "缓存时间不可用").into(),
                 },
-                _ if self.a.root.is_err() => "安装根目录不可用".into(),
+                _ if self.a.root.is_err() => {
+                    choose("Install root unavailable", "安装根目录不可用").into()
+                }
                 _ if work.is_some() && !catalog.delay.elapsed() => String::new(),
-                _ if work == Some(CatalogWork::Read) => "正在读取缓存…".into(),
-                _ if catalog.data.read_errors.is_empty() => "无官方版本缓存".into(),
-                _ => "无法读取版本缓存".into(),
+                _ if work == Some(CatalogWork::Read) => {
+                    choose("Reading cache…", "正在读取缓存…").into()
+                }
+                _ if catalog.data.read_errors.is_empty() => {
+                    choose("No cached releases", "无官方版本缓存").into()
+                }
+                _ => choose("Cannot read release cache", "无法读取版本缓存").into(),
             };
             let mut failed = !catalog.data.read_errors.is_empty();
             if catalog.data.cached_sections > 0 && failed {
-                cache_status.push_str(" · 部分缓存读取失败");
+                cache_status.push_str(choose(" · Incomplete cache", " · 部分缓存读取失败"));
             }
             if work != Some(CatalogWork::Refresh)
                 && let Some(status) = &catalog.refresh_error
@@ -1096,22 +1123,31 @@ impl Ui<'_, '_> {
                 failed = true;
             }
             empty_message = if self.a.root.is_err() {
-                "请先配置 CART_INSTALL_ROOT"
+                choose("Set CART_INSTALL_ROOT first", "请先配置 CART_INSTALL_ROOT")
             } else if !catalog.data.packages.is_empty() {
                 clear_search = true;
-                "没有找到匹配的版本"
+                choose("No matching versions", "没有找到匹配的版本")
             } else if catalog.data.cached_sections > 0 {
-                "缓存中没有 Windows x64 版本"
+                choose(
+                    "No cached Windows x64 releases",
+                    "缓存中没有 Windows x64 版本",
+                )
             } else if work.is_some() && !catalog.delay.elapsed() {
                 ""
             } else if work == Some(CatalogWork::Refresh) {
-                "正在获取官方版本…"
+                choose("Fetching official releases…", "正在获取官方版本…")
             } else if work == Some(CatalogWork::Read) {
-                "正在读取官方版本缓存…"
+                choose("Reading cached releases…", "正在读取官方版本缓存…")
             } else if !catalog.data.read_errors.is_empty() {
-                "版本缓存无法读取，可刷新重试"
+                choose(
+                    "Cannot read release cache. Refresh to try again.",
+                    "版本缓存无法读取，可刷新重试",
+                )
             } else {
-                "暂无缓存，可刷新获取官方版本"
+                choose(
+                    "Refresh to get official releases",
+                    "暂无缓存，可刷新获取官方版本",
+                )
             };
             self.button(
                 RefreshOfficial,
@@ -1131,26 +1167,37 @@ impl Ui<'_, '_> {
                 if failed { DANGER } else { MUTED },
                 2,
             );
-            self.field(Search, r(b.x, y, b.w - 348., 32.), "搜索版本号或系列");
+            self.field(
+                Search,
+                r(b.x, y, b.w - 348., 32.),
+                choose("Version or series", "搜索版本号或系列"),
+            );
             self.switch(
                 Exact,
                 r(b.x + b.w - 336., y, 112., 32.),
-                "精确匹配",
+                choose("Exact", "精确匹配"),
                 self.a.exact,
             );
             self.d.label(
                 r(b.x + b.w - 204., y, 204., 32.),
-                &format!("{} 个版本 · Windows x64", v.len()),
+                &format_message!(
+                    "Versions: {} · Windows x64",
+                    "{} 个版本 · Windows x64",
+                    v.len()
+                ),
                 Text::NOTE,
                 MUTED,
                 2,
             );
             y += 44.;
         } else if self.a.inventory_error.is_some() {
-            empty_message = "无法读取本机清单，请返回首页刷新";
+            empty_message = choose(
+                "Cannot read local tools. Refresh on the Tools page.",
+                "无法读取本机清单，请返回首页刷新",
+            );
         } else if self.a.local_loading {
             empty_message = if self.a.local_delay.elapsed() {
-                "正在读取本机工具…"
+                choose("Loading local tools…", "正在读取本机工具…")
             } else {
                 ""
             };
@@ -1196,11 +1243,11 @@ impl Ui<'_, '_> {
                     },
                     r(b.x + b.w / 2. - 54., y + 40., 108., 31.),
                     if clear_search {
-                        "清除筛选"
+                        choose("Clear filters", "清除筛选")
                     } else if !self.a.tools[i].official() {
-                        "导入版本"
+                        choose("Import version", "导入版本")
                     } else {
-                        "浏览官方版本"
+                        choose("Browse releases", "浏览官方版本")
                     },
                     "",
                     Button::Secondary,
@@ -1250,13 +1297,13 @@ impl Ui<'_, '_> {
             if !current && (recent || self.a.official && recorded || !self.a.official && !installed)
             {
                 self.d.label(
-                    r(b.x + 196., yy, 120., rh),
+                    r(b.x + 196., yy, 148., rh),
                     if recent {
-                        "✓ 本次已安装"
+                        choose("✓ Just installed", "✓ 本次已安装")
                     } else if installed {
-                        "● 已安装"
+                        choose("● Installed", "● 已安装")
                     } else {
-                        "缺少可执行文件"
+                        choose("Missing executable", "缺少可执行文件")
                     },
                     Text::NOTE,
                     if installed { SUCCESS } else { DANGER },
@@ -1270,7 +1317,11 @@ impl Ui<'_, '_> {
                     self.draw_button(
                         id,
                         button,
-                        if replace { "重新安装" } else { "安装" },
+                        if replace {
+                            choose("Reinstall", "重新安装")
+                        } else {
+                            choose("Install", "安装")
+                        },
                         if replace { "" } else { "download" },
                         if replace {
                             Button::Quiet
@@ -1281,7 +1332,7 @@ impl Ui<'_, '_> {
                     self.fade_action(button, fill, opacity);
                 }
             } else {
-                let button = r(right - 138., yy + (rh - 30.) / 2., 89., 30.);
+                let button = r(right - 157., yy + (rh - 30.) / 2., 108., 30.);
                 let actionable = installed && !self.a.local_loading;
                 if actionable {
                     self.hit(global, button);
@@ -1291,9 +1342,9 @@ impl Ui<'_, '_> {
                         global,
                         button,
                         if current {
-                            "撤销全局"
+                            choose("Clear default", "撤销全局")
                         } else {
-                            "设为默认"
+                            choose("Set default", "设为默认")
                         },
                         "",
                         Button::Accent,
@@ -1428,7 +1479,7 @@ impl Ui<'_, '_> {
         self.d.icon("folder", badge.inset(size * 0.23), PRIMARY);
         let directory = self.a.projects.directory.as_ref().ok();
         let name = directory.map_or_else(
-            || "选择项目目录".into(),
+            || choose("Choose project folder", "选择项目目录").into(),
             |path| {
                 path.file_name()
                     .unwrap_or(path.as_os_str())
@@ -1460,7 +1511,7 @@ impl Ui<'_, '_> {
         self.button(
             Folder,
             r(b.x + b.w - 106., mid - 17., 106., 34.),
-            "选择目录",
+            choose("Browse", "选择目录"),
             "folder",
             Button::Accent,
         );
@@ -1469,7 +1520,7 @@ impl Ui<'_, '_> {
         let unavailable = !self.a.projects.current_available() || self.a.inventory_error.is_some();
         let inherited = self.a.tools.iter().enumerate().any(|(i, _)| {
             let v = self.a.resolution(i);
-            v.source != "当前目录"
+            v.source != VersionSource::Current
                 && !matches!(
                     v.status,
                     VersionStatus::Installed | VersionStatus::None | VersionStatus::Unavailable
@@ -1479,29 +1530,48 @@ impl Ui<'_, '_> {
             || self.a.local_loading && self.a.local_delay.elapsed();
         let message = if show_busy {
             if self.a.projects.writing {
-                "正在保存版本…"
+                choose("Saving version…", "正在保存版本…")
             } else if self.a.projects.planning {
-                "正在检查安装要求…"
+                choose("Checking requirements…", "正在检查安装要求…")
             } else {
-                "正在读取项目…"
+                choose("Loading project…", "正在读取项目…")
             }
             .to_owned()
         } else if busy && unavailable {
             String::new()
         } else if unavailable {
-            "无法读取当前目录的安装状态".into()
+            choose(
+                "Cannot check installed versions for this folder",
+                "无法读取当前目录的安装状态",
+            )
+            .into()
         } else if count > 0 {
-            format!("当前目录有 {count} 个版本需要处理")
+            format_message!(
+                "Versions needing attention: {count}",
+                "当前目录有 {count} 个版本需要处理"
+            )
         } else if inherited {
-            "请查看上级目录或全局默认版本的状态".into()
+            choose(
+                "Check parent folders and global defaults",
+                "请查看上级目录或全局默认版本的状态",
+            )
+            .into()
         } else if self.a.projects.error().is_some() || self.a.globals_error.is_some() {
-            "部分版本来源无法读取".into()
+            choose(
+                "Some version sources are unavailable",
+                "部分版本来源无法读取",
+            )
+            .into()
         } else if (0..self.a.tools.len())
             .all(|i| self.a.resolution(i).status == VersionStatus::None)
         {
-            "选择版本即可为当前目录配置工具".into()
+            choose(
+                "Choose a version to configure this folder",
+                "选择版本即可为当前目录配置工具",
+            )
+            .into()
         } else {
-            "所需版本均已安装".into()
+            choose("All required versions are installed", "所需版本均已安装").into()
         };
         let warn = count > 0 || inherited || unavailable && !busy;
         self.d.box_(
@@ -1517,12 +1587,18 @@ impl Ui<'_, '_> {
             .enumerate()
             .filter_map(|(i, tool)| {
                 let v = self.a.resolution(i);
-                (v.source == "当前目录"
+                (v.source == VersionSource::Current
                     && !matches!(
                         v.status,
                         VersionStatus::Installed | VersionStatus::Unavailable
                     ))
-                .then(|| format!("{} {}", tool.name, v.version.unwrap_or("未指定")))
+                .then(|| {
+                    format!(
+                        "{} {}",
+                        tool.name,
+                        v.version.unwrap_or(choose("Unspecified", "未指定"))
+                    )
+                })
             })
             .collect();
         let show_list = !tight && !show_busy && !issues.is_empty();
@@ -1541,7 +1617,7 @@ impl Ui<'_, '_> {
         if show_list {
             self.d.label(
                 r(b.x + 16., split + 32., b.w - 170., 24.),
-                &issues.join("、"),
+                &issues.join(choose(", ", "、")),
                 Text::NOTE,
                 MUTED,
                 0,
@@ -1551,7 +1627,7 @@ impl Ui<'_, '_> {
             self.button(
                 InstallProjectAll,
                 r(b.x + b.w - 128., split + (bar - 34.) / 2., 112., 34.),
-                "一键安装",
+                choose("Install all", "一键安装"),
                 "",
                 if self.a.project_can_install() {
                     Button::Primary
@@ -1612,13 +1688,12 @@ impl Ui<'_, '_> {
             let cy = row.y + rh / 2.;
             let result = self.a.resolution(i);
             let status = result.status;
-            let source = match result.source {
-                "父目录" => "上级目录",
-                "账户全局" => "全局默认",
-                s => s,
-            };
+            let source = result.source;
             let was_installed = result.version.is_some_and(|v| self.a.just_installed(i, v));
-            let version = result.version.unwrap_or("未指定").to_owned();
+            let version = result
+                .version
+                .unwrap_or(choose("Unspecified", "未指定"))
+                .to_owned();
             let sz = if tight { 36. } else { 44. };
             self.tool_art(i, r(row.x + 4., cy - sz / 2., sz, sz), 0.);
             let x = row.x + row.w - 356.;
@@ -1642,10 +1717,11 @@ impl Ui<'_, '_> {
                 },
             );
             let source_area = r(x + 160., row.y, 89., rh);
-            if source == "全局默认" {
+            if source == VersionSource::Global {
                 self.global_badge(Some(i), source_area, MUTED);
             } else {
-                self.d.label(source_area, source, Text::NOTE, MUTED, 0);
+                self.d
+                    .label(source_area, source.label(), Text::NOTE, MUTED, 0);
             }
             let end = r(x + 252., cy - 16., 104., 32.);
             let local_fix = !self.a.tools[i].official()
@@ -1662,14 +1738,14 @@ impl Ui<'_, '_> {
                             .rules
                             .contains_key(&self.a.tools[i].id)
                         {
-                            "导入版本"
+                            choose("Import", "导入版本")
                         } else {
-                            "添加工具"
+                            choose("Add tool", "添加工具")
                         }
-                    } else if source == "上级目录" {
-                        "前往上级"
+                    } else if source == VersionSource::Parent {
+                        choose("Go to parent", "前往上级")
                     } else {
-                        "安装"
+                        choose("Install", "安装")
                     },
                     "",
                     Button::Accent,
@@ -1677,9 +1753,9 @@ impl Ui<'_, '_> {
             } else {
                 let saved = self.a.just_saved() && i == self.a.tool;
                 let label = if saved {
-                    "已保存"
+                    choose("Saved", "已保存")
                 } else if was_installed {
-                    "刚安装"
+                    choose("Just installed", "刚安装")
                 } else {
                     status.label()
                 };
@@ -1693,7 +1769,10 @@ impl Ui<'_, '_> {
         let y = b.y + height + 6.;
         self.d.label(
             r(b.x, y, b.w - 86., 26.),
-            "在此选择版本只会修改当前目录的配置。",
+            choose(
+                "Version changes here apply only to this folder.",
+                "在此选择版本只会修改当前目录的配置。",
+            ),
             Text::NOTE,
             MUTED,
             0,
@@ -1715,11 +1794,58 @@ impl Ui<'_, '_> {
             );
         }
     }
+    fn language_picker(&mut self, b: R) {
+        self.d.box_(b, 16., PAPER, LINE);
+        let width = 108.;
+        let x = b.x + b.w - 16. - 2. * width - 6.;
+        self.setting_text(
+            b.x,
+            b.y,
+            x - b.x - 8.,
+            b.h,
+            choose("Language", "语言"),
+            choose(
+                "Applies to Cart and new terminals.",
+                "应用于 Cart 和新打开的终端。",
+            ),
+            "language",
+        );
+        for (index, language) in [Language::English, Language::SimplifiedChinese]
+            .into_iter()
+            .enumerate()
+        {
+            let selected = language == Language::current();
+            let kind = if selected {
+                Button::Accent
+            } else if self.a.settings_writing {
+                Button::Disabled
+            } else {
+                Button::Secondary
+            };
+            self.button(
+                SetLanguage(language),
+                r(
+                    x + index as f32 * (width + 6.),
+                    b.y + (b.h - 34.) / 2.,
+                    width,
+                    34.,
+                ),
+                language.name(),
+                if selected { "check" } else { "" },
+                kind,
+            );
+        }
+    }
     fn settings(&mut self, b: R) {
-        let tight = b.h < 390.;
+        let tight = b.h < 425.;
         let hdr = if tight { 42. } else { 58. };
-        self.d
-            .label(r(b.x, b.y, 180., hdr), "设置", Text::PAGE, INK, 0);
+        self.d.label(
+            r(b.x, b.y, 180., hdr),
+            choose("Settings", "设置"),
+            Text::PAGE,
+            INK,
+            0,
+        );
         let status = self
             .a
             .settings_status
@@ -1739,21 +1865,31 @@ impl Ui<'_, '_> {
                     .cloned()
                     .unwrap_or_else(|| {
                         if show_busy {
-                            "正在读取…".into()
+                            choose("Loading…", "正在读取…").into()
                         } else {
                             String::new()
                         }
                     })
             });
         for (index, (action, name, icon, enabled)) in [
-            (SettingsDetails, "查看详情", "", status.is_some()),
-            (Diagnose, "项目诊断", "", has_cli && self.a.root.is_ok()),
+            (
+                SettingsDetails,
+                choose("Details", "查看详情"),
+                "",
+                status.is_some(),
+            ),
+            (
+                Diagnose,
+                choose("Diagnose", "项目诊断"),
+                "",
+                has_cli && self.a.root.is_ok(),
+            ),
             (
                 Refresh,
                 if show_busy {
-                    "处理中…"
+                    choose("Working…", "处理中…")
                 } else {
-                    "刷新状态"
+                    choose("Refresh", "刷新状态")
                 },
                 "refresh",
                 true,
@@ -1780,11 +1916,16 @@ impl Ui<'_, '_> {
             );
         }
         let mut y = b.y + hdr + 3.;
+        let language_h = if tight { 54. } else { 66. };
+        self.language_picker(r(b.x, y, b.w, language_h));
+        y += language_h + 10.;
         let rh = if tight { 44. } else { 61. };
         self.d.box_(r(b.x, y, b.w, 32. + 2. * rh), 16., PAPER, LINE);
+        let terminal = choose("Terminal integration", "终端集成");
+        let terminal_w = self.d.text_width(terminal, Text::NOTE).ceil();
         self.d.label(
-            r(b.x + 15., y + 3., 180., 27.),
-            "终端集成",
+            r(b.x + 15., y + 3., terminal_w, 27.),
+            terminal,
             Text::NOTE,
             MUTED,
             0,
@@ -1802,7 +1943,7 @@ impl Ui<'_, '_> {
             });
         if let Some(state) = shared_error {
             self.d.label(
-                r(b.x + 94., y + 3., b.w - 110., 27.),
+                r(b.x + 27. + terminal_w, y + 3., b.w - 43. - terminal_w, 27.),
                 &state.profile.detail,
                 Text::NOTE,
                 WARNING,
@@ -1811,38 +1952,49 @@ impl Ui<'_, '_> {
         }
         let shared_error = shared_error.is_some();
         y += 31.;
-        for (i, (s, ic)) in [("PowerShell 自动切换", "terminal"), ("后台加速", "refresh")]
-            .into_iter()
-            .enumerate()
-        {
+        for (i, ic) in ["terminal", "refresh"].into_iter().enumerate() {
             if i == 1 {
                 self.d.line(b.x + 1., y, b.x + b.w - 1., y, LINE, 1.);
             }
             let setting = self.a.setting(i);
             let editable = setting.is_some_and(|setting| setting.editable);
             let loading = setting.is_none() && busy;
+            let availability = if editable || loading && !show_busy {
+                ""
+            } else if loading {
+                choose("Loading", "读取中")
+            } else {
+                choose("Unavailable", "不可用")
+            };
+            let availability_w = self.d.text_width(availability, Text::NOTE).ceil();
             self.setting_text(
                 b.x,
                 y,
-                b.w - 150.,
+                b.w - 80. - availability_w,
                 rh,
-                s,
+                setting_name(i),
                 if shared_error {
                     ""
                 } else if editable && self.a.showing_inline(Toggle(i)) {
                     if i == 0 {
-                        "重新打开 PowerShell 后生效。"
+                        choose(
+                            "Reopen PowerShell to apply changes.",
+                            "重新打开 PowerShell 后生效。",
+                        )
                     } else {
-                        "请重新打开已激活 Cart 的 PowerShell。"
+                        choose(
+                            "Reopen PowerShell sessions using Cart.",
+                            "请重新打开已激活 Cart 的 PowerShell。",
+                        )
                     }
                 } else {
                     setting.map_or(
                         if show_busy {
-                            "正在读取…"
+                            choose("Loading…", "正在读取…")
                         } else if busy {
                             ""
                         } else {
-                            "无法读取设置"
+                            choose("Cannot read settings", "无法读取设置")
                         },
                         |setting| setting.detail.as_str(),
                     )
@@ -1864,16 +2016,10 @@ impl Ui<'_, '_> {
                 0,
             );
             self.ring(Toggle(i), sw.inset(-4.), 15.);
-            if !editable {
+            if !availability.is_empty() {
                 self.d.label(
-                    r(sw.x - 80., y, 70., rh),
-                    if loading && !show_busy {
-                        ""
-                    } else if loading {
-                        "读取中"
-                    } else {
-                        "不可用"
-                    },
+                    r(sw.x - 10. - availability_w, y, availability_w, rh),
+                    availability,
                     Text::NOTE,
                     MUTED,
                     2,
@@ -1882,44 +2028,66 @@ impl Ui<'_, '_> {
             y += rh;
         }
         y += 12.;
-        let path_h = if tight { 64. } else { 77. };
+        let title_h = if tight { 24. } else { 28. };
+        let gap = if tight { 4. } else { 6. };
+        let row_h = if tight { 20. } else { 22. };
+        let path_h = title_h + gap + 2. * row_h + 8.;
         self.d.box_(r(b.x, y, b.w, 31. + path_h), 16., PAPER, LINE);
         self.d.label(
             r(b.x + 15., y + 3., 200., 27.),
-            "安装目录",
+            choose("Installation", "安装目录"),
             Text::NOTE,
             MUTED,
             0,
         );
         y += 31.;
-        self.setting_text(b.x, y, b.w, path_h - 15., "安装位置", "", "folder");
+        self.setting_icon(b.x, y, path_h - 8., "folder");
+        self.d.label(
+            r(b.x + 63., y, b.w - 79., title_h),
+            choose("Install locations", "安装位置"),
+            Text::ITEM,
+            INK,
+            0,
+        );
         let root = self
             .a
             .root
             .as_ref()
             .map(|p| p.display().to_string())
             .map_err(Clone::clone);
-        let ypos = y + path_h - 23.;
+        let first_row = y + title_h + gap;
+        let program = choose("Program folder", "程序目录");
+        let tools = choose("Tools folder", "工具目录");
+        let label_w = self
+            .d
+            .text_width(program, Text::NOTE)
+            .max(self.d.text_width(tools, Text::NOTE))
+            .ceil()
+            + 12.;
         for (id, title, value, valid, top) in [
             (
                 PathId::Program,
-                "程序目录",
+                program,
                 directory,
                 has_directory,
-                ypos - 19.,
+                first_row,
             ),
             (
                 PathId::Root,
-                "工具目录",
+                tools,
                 root.clone().unwrap_or_else(|e| e),
                 root.is_ok(),
-                ypos,
+                first_row + row_h,
             ),
         ] {
-            let label_w = self.d.text_width(title, Text::NOTE).ceil() + 12.;
-            self.d
-                .label(r(b.x + 63., top, label_w, 19.), title, Text::NOTE, MUTED, 0);
-            let area = r(b.x + 63. + label_w, top, b.w - 79. - label_w, 19.);
+            self.d.label(
+                r(b.x + 63., top, label_w, row_h),
+                title,
+                Text::NOTE,
+                MUTED,
+                0,
+            );
+            let area = r(b.x + 63. + label_w, top, b.w - 79. - label_w, row_h);
             if valid {
                 self.path_link(id, area, &value);
             } else {
@@ -1927,10 +2095,13 @@ impl Ui<'_, '_> {
             }
         }
     }
-    fn setting_text(&self, x: f32, y: f32, w: f32, h: f32, s: &str, desc: &str, ic: &str) {
+    fn setting_icon(&self, x: f32, y: f32, h: f32, ic: &str) {
         let box_ = r(x + 15., y + (h - 36.) / 2., 36., 36.);
         self.d.box_(box_, 12., SOFT, 0);
         self.d.icon(ic, box_.inset(8.), MUTED);
+    }
+    fn setting_text(&self, x: f32, y: f32, w: f32, h: f32, s: &str, desc: &str, ic: &str) {
+        self.setting_icon(x, y, h, ic);
         if desc.is_empty() {
             self.d
                 .label(r(x + 63., y, w - 66., h), s, Text::ITEM, INK, 0);
@@ -1953,9 +2124,21 @@ impl Ui<'_, '_> {
                 self.a.overlay_max_scroll = 0;
                 let (message, ink) = match result {
                     Err(FolderPlaceholder::Loading) if !self.a.folder_delay.elapsed() => return,
-                    Err(FolderPlaceholder::Loading) => ("正在读取…".into(), MUTED),
-                    Err(FolderPlaceholder::Error(error)) => (format!("无法读取：{error}"), DANGER),
-                    _ => ("没有下一级目录，可直接选择当前目录。".into(), MUTED),
+                    Err(FolderPlaceholder::Loading) => {
+                        (choose("Loading…", "正在读取…").into(), MUTED)
+                    }
+                    Err(FolderPlaceholder::Error(error)) => (
+                        format_message!("Cannot read folder: {error}", "无法读取：{error}"),
+                        DANGER,
+                    ),
+                    _ => (
+                        choose(
+                            "No subfolders. You can select this folder.",
+                            "没有下一级目录，可直接选择当前目录。",
+                        )
+                        .into(),
+                        MUTED,
+                    ),
                 };
                 self.d.label(area.inset(16.), &message, Text::NOTE, ink, 1);
                 return;
@@ -2034,7 +2217,7 @@ impl Ui<'_, '_> {
             None
         };
         let removable = draft && self.a.own_project_entry().is_some();
-        let inherited = draft && self.a.resolution(tool).source == "父目录";
+        let inherited = draft && self.a.resolution(tool).source == VersionSource::Parent;
         let pin = draft && !removable && self.a.can_save_project();
         let tree = self.a.projects.tree_view;
         let rh = if folder {
@@ -2117,7 +2300,7 @@ impl Ui<'_, '_> {
         if folder {
             self.d.label(
                 r(x + 19., panel.y + 10., width - 70., 30.),
-                "选择项目目录",
+                choose("Choose project folder", "选择项目目录"),
                 Text::DIALOG,
                 INK,
                 0,
@@ -2132,19 +2315,23 @@ impl Ui<'_, '_> {
             self.field(
                 Address,
                 r(x + 15., panel.y + 47., width - 103., 35.),
-                "输入或粘贴目录路径",
+                choose("Enter or paste a folder path", "输入或粘贴目录路径"),
             );
             self.button(
                 Locate,
                 r(x + width - 80., panel.y + 47., 66., 35.),
-                "定位",
+                choose("Go", "定位"),
                 "",
                 Button::Accent,
             );
             self.button(
                 FolderView,
                 r(x + width - 139., panel.y + 9., 88., 31.),
-                if tree { "列表视图" } else { "目录树" },
+                if tree {
+                    choose("List", "列表视图")
+                } else {
+                    choose("Tree", "目录树")
+                },
                 "",
                 Button::Quiet,
             );
@@ -2153,7 +2340,7 @@ impl Ui<'_, '_> {
                 self.button(
                     Drives,
                     r(left, panel.y + 87., 67., 30.),
-                    "此电脑",
+                    choose("This PC", "此电脑"),
                     "",
                     Button::Quiet,
                 );
@@ -2190,11 +2377,19 @@ impl Ui<'_, '_> {
             }
         } else {
             let title = if quick {
-                format!("切换 {} 默认版本", self.a.tools[tool].name)
+                format_message!(
+                    "Change {} default",
+                    "切换 {} 默认版本",
+                    self.a.tools[tool].name
+                )
             } else if draft {
-                format!("{} · 当前目录版本", self.a.tools[tool].name)
+                format_message!(
+                    "{} · This folder",
+                    "{} · 当前目录版本",
+                    self.a.tools[tool].name
+                )
             } else {
-                "我的项目".into()
+                choose("My projects", "我的项目").into()
             };
             self.d.label(
                 r(x + 14., panel.y + 6., width - 26., 26.),
@@ -2214,7 +2409,7 @@ impl Ui<'_, '_> {
         if (draft || quick) && items.is_empty() {
             self.d.label(
                 r(x + 8., yy, width - 16., rh),
-                "暂无可用的本机版本",
+                choose("No local versions available", "暂无可用的本机版本"),
                 Text::NOTE,
                 MUTED,
                 1,
@@ -2225,7 +2420,7 @@ impl Ui<'_, '_> {
             self.button(
                 Save,
                 r(x + 7., action_y, width - 14., 35.),
-                "固定到当前目录",
+                choose("Pin to this folder", "固定到当前目录"),
                 "",
                 Button::Quiet,
             );
@@ -2236,9 +2431,9 @@ impl Ui<'_, '_> {
                 if removable { Remove } else { ProjectSource },
                 r(x + 7., action_y, width - 14., 35.),
                 if removable {
-                    "取消当前目录设置"
+                    choose("Remove override", "取消当前目录设置")
                 } else {
-                    "打开上级目录"
+                    choose("Open parent", "打开上级目录")
                 },
                 "",
                 Button::Quiet,
@@ -2249,7 +2444,7 @@ impl Ui<'_, '_> {
             self.button(
                 ProjectOfficial,
                 r(x + 7., action_y, width - 14., 35.),
-                "安装其他版本",
+                choose("Install another version", "安装其他版本"),
                 "plus",
                 Button::Accent,
             );
@@ -2258,7 +2453,7 @@ impl Ui<'_, '_> {
             self.button(
                 Folder,
                 r(x + 7., action_y + 3., width - 14., 35.),
-                "添加项目",
+                choose("Add project", "添加项目"),
                 "plus",
                 Button::Accent,
             );
@@ -2266,7 +2461,7 @@ impl Ui<'_, '_> {
         if items.is_empty() && m == Modal::Projects {
             self.d.label(
                 r(x + 8., yy, width - 16., rh),
-                "还没有添加项目",
+                choose("No saved projects", "还没有添加项目"),
                 Text::NOTE,
                 MUTED,
                 1,
@@ -2282,13 +2477,19 @@ impl Ui<'_, '_> {
             }
             let bottom = panel.y + height - 52.;
             let hint = if self.a.projects.navigating() && self.a.folder_delay.elapsed() {
-                "正在检查目录…"
+                choose("Checking folder…", "正在检查目录…")
             } else if !self.a.error.is_empty() {
                 &self.a.error
             } else if tree {
-                "单击选中，双击确认，点击箭头展开目录"
+                choose(
+                    "Click to select, double-click to confirm",
+                    "单击选中，双击确认，点击箭头展开目录",
+                )
             } else if self.a.address.is_empty() {
-                "选择磁盘或粘贴目录路径"
+                choose(
+                    "Choose a drive or paste a folder path",
+                    "选择磁盘或粘贴目录路径",
+                )
             } else {
                 &self.a.address
             };
@@ -2306,14 +2507,14 @@ impl Ui<'_, '_> {
             self.button(
                 Cancel,
                 r(x + width - 198., bottom, 66., 36.),
-                "取消",
+                choose("Cancel", "取消"),
                 "",
                 Button::Quiet,
             );
             self.button(
                 Ok,
                 r(x + width - 126., bottom, 110., 36.),
-                "选择此目录",
+                choose("Select folder", "选择此目录"),
                 "",
                 if self.a.projects.navigating() || self.a.address.trim().is_empty() {
                     Button::Disabled
@@ -2358,8 +2559,13 @@ impl Ui<'_, '_> {
                 let tx = row.x + 26. + entry.depth as f32 * 16.;
                 let (label, ink) = match placeholder {
                     FolderPlaceholder::Loading if !self.a.folder_delay.elapsed() => continue,
-                    FolderPlaceholder::Loading => ("正在读取…".to_owned(), MUTED),
-                    FolderPlaceholder::Error(error) => (format!("无法读取：{error}"), DANGER),
+                    FolderPlaceholder::Loading => {
+                        (choose("Loading…", "正在读取…").to_owned(), MUTED)
+                    }
+                    FolderPlaceholder::Error(error) => (
+                        format_message!("Cannot read folder: {error}", "无法读取：{error}"),
+                        DANGER,
+                    ),
                 };
                 self.d.label(
                     r(tx, row.y, row.x + row.w - tx - 8., row.h),
@@ -2502,11 +2708,7 @@ impl Ui<'_, '_> {
             let project_text_width = check_right - tx - if on { 25. } else { 10. };
             let source = on && m == Modal::Draft;
             if source {
-                let label = match self.a.resolution(self.a.tool).source {
-                    "账户全局" => "全局默认",
-                    "父目录" => "上级目录",
-                    other => other,
-                };
+                let label = self.a.resolution(self.a.tool).source.label();
                 self.d.label(
                     r(row.x + row.w - 110., row.y, 77., rh),
                     label,
@@ -2554,7 +2756,7 @@ impl Ui<'_, '_> {
                 self.button(
                     remove,
                     r(row.x + row.w - 52., row.y + (rh - 30.) / 2., 48., 30.),
-                    "移除",
+                    choose("Remove", "移除"),
                     "",
                     Button::Quiet,
                 );
@@ -2587,7 +2789,11 @@ impl Ui<'_, '_> {
         let tool = self.a.tools[i].name.clone();
         let v = self.a.selected.clone();
         let reinstall = self.a.installation(i, &v).is_some();
-        let verb = if reinstall { "重新安装" } else { "安装" };
+        let verb = if reinstall {
+            choose("Reinstall", "重新安装")
+        } else {
+            choose("Install", "安装")
+        };
         let w = 460f32.min(self.w - 28.);
         let cw = w - 42.;
         let head = 78.;
@@ -2598,7 +2804,11 @@ impl Ui<'_, '_> {
         let package = if path.is_some() && self.a.expanded {
             self.a.selected_package.as_ref().map(|pkg| {
                 [
-                    (PathId::Package, "文件名", Some(pkg.filename().to_owned())),
+                    (
+                        PathId::Package,
+                        choose("File name", "文件名"),
+                        Some(pkg.filename().to_owned()),
+                    ),
                     (PathId::Digest, "SHA-256", pkg.sha256().map(str::to_owned)),
                 ]
             })
@@ -2629,7 +2839,12 @@ impl Ui<'_, '_> {
         let mut variables = String::new();
         let (title, sub, height, accent): (String, &str, f32, bool) = match m {
             Modal::Manage(dialog) => self.manage_header(dialog),
-            Modal::Pick => ("选择要安装的工具".into(), "", 272., false),
+            Modal::Pick => (
+                choose("Choose a tool to install", "选择要安装的工具").into(),
+                "",
+                272.,
+                false,
+            ),
             Modal::Install => (
                 format!("{verb} {tool} {v}"),
                 "Windows x64 · ZIP",
@@ -2639,15 +2854,20 @@ impl Ui<'_, '_> {
             Modal::InstallProgress => {
                 let task = self.a.task.as_ref().expect("active install task");
                 let title = if task.close_offer {
-                    "退出 Cart".into()
+                    choose("Quit Cart", "退出 Cart").into()
                 } else if task.replace_path.is_some() {
-                    "确认覆盖已有安装".into()
+                    choose("Replace existing installation?", "确认覆盖已有安装").into()
                 } else {
                     task.title.clone()
                 };
                 (title, &task.target, 330., true)
             }
-            Modal::InstallError => ("安装任务失败".into(), "", 330., true),
+            Modal::InstallError => (
+                choose("Installation failed", "安装任务失败").into(),
+                "",
+                330.,
+                true,
+            ),
             Modal::Info => {
                 let height =
                     self.a
@@ -2663,20 +2883,28 @@ impl Ui<'_, '_> {
                                 + self.value_height(PathId::Exe, cw, &exe)
                                 + FOOTER
                         });
-                (format!("{tool} {v} 安装详情"), "本机安装记录", height, true)
+                (
+                    format_message!("{tool} {v} installation details", "{tool} {v} 安装详情"),
+                    choose("Local installation", "本机安装记录"),
+                    height,
+                    true,
+                )
             }
             Modal::SetGlobal { .. } => {
                 if let Some(preview) = &self.a.env_preview
                     && !preview.warnings.is_empty()
                 {
-                    variables.push_str("已有变量将被覆盖，撤销时尝试恢复原值。\n");
+                    variables.push_str(choose(
+                        "Cart will overwrite existing values and try to restore them on undo.\n",
+                        "已有变量将被覆盖，撤销时尝试恢复原值。\n",
+                    ));
                     variables.push_str(&preview.warnings.join("\n"));
                     variables.push('\n');
                 }
-                variables.push_str("Path（工具目录置顶）");
+                variables.push_str(choose("Path (tool folder first)", "Path（工具目录置顶）"));
                 if let Some(install) = &self.a.selected_installation {
                     for name in &install.home_env {
-                        variables.push('、');
+                        variables.push_str(choose(", ", "、"));
                         variables.push_str(name);
                     }
                 }
@@ -2684,38 +2912,79 @@ impl Ui<'_, '_> {
                     .value_height(PathId::Environment, cw, &variables)
                     .min(111.);
                 (
-                    "设置全局默认版本".into(),
+                    choose("Set global default", "设置全局默认版本").into(),
                     &tool,
                     body_top + 84. + height + FOOTER,
                     true,
                 )
             }
-            Modal::UndoGlobal => ("撤销全局默认版本".into(), &tool, 218., true),
+            Modal::UndoGlobal => (
+                choose("Clear global default", "撤销全局默认版本").into(),
+                &tool,
+                218.,
+                true,
+            ),
             Modal::Import => (
-                format!("导入 {tool} ZIP"),
-                "从本机压缩包导入工具",
+                format_message!("Import {tool} ZIP", "导入 {tool} ZIP"),
+                choose("Import from a local archive", "从本机压缩包导入工具"),
                 365. + FOOTER_GAP,
                 true,
             ),
-            Modal::Log => ("操作记录".into(), "本次会话", 335., false),
-            Modal::Rules => ("编辑 tools.toml".into(), "保存前验证工具规则", 343., false),
+            Modal::Log => (
+                choose("Activity", "操作记录").into(),
+                choose("This session", "本次会话"),
+                335.,
+                false,
+            ),
+            Modal::Rules => (
+                choose("Edit tools.toml", "编辑 tools.toml").into(),
+                choose("Rules are checked before saving", "保存前验证工具规则"),
+                343.,
+                false,
+            ),
             Modal::SettingsReport => (self.a.settings_report_title.clone(), "", 385., false),
             Modal::Folder => (
-                "选择目录".into(),
-                "输入 Windows 路径或浏览目录",
+                choose("Choose folder", "选择目录").into(),
+                choose(
+                    "Enter a Windows path or browse folders",
+                    "输入 Windows 路径或浏览目录",
+                ),
                 369.,
                 false,
             ),
-            Modal::Projects => ("我的项目".into(), "已添加的目录", 298., false),
-            Modal::Draft | Modal::Quick => ("改用本机版本".into(), &tool, 300., true),
-            Modal::Remove => ("撤销当前目录覆盖".into(), &tool, 215., true),
+            Modal::Projects => (
+                choose("My projects", "我的项目").into(),
+                choose("Saved folders", "已添加的目录"),
+                298.,
+                false,
+            ),
+            Modal::Draft | Modal::Quick => (
+                choose("Use a local version", "改用本机版本").into(),
+                &tool,
+                300.,
+                true,
+            ),
+            Modal::Remove => (
+                choose("Remove folder override", "撤销当前目录覆盖").into(),
+                &tool,
+                215.,
+                true,
+            ),
             Modal::ProjectInstall => (
-                "确认项目安装".into(),
-                "当前目录 · 精确版本 · Windows x64",
+                choose("Confirm project installation", "确认项目安装").into(),
+                choose(
+                    "This folder · Exact versions · Windows x64",
+                    "当前目录 · 精确版本 · Windows x64",
+                ),
                 375.,
                 false,
             ),
-            Modal::ProjectDiagnostic => ("项目操作详情".into(), "", 315., false),
+            Modal::ProjectDiagnostic => (
+                choose("Project details", "项目操作详情").into(),
+                "",
+                315.,
+                false,
+            ),
         };
         let inline_error =
             !self.a.error.is_empty() && !matches!(m, Modal::InstallError | Modal::Rules);
@@ -2789,7 +3058,7 @@ impl Ui<'_, '_> {
         let y = b.y + body_top;
         let content_bottom = b.y + h - FOOTER - if inline_error { 26. } else { 0. };
         let mut ok = "";
-        let mut cancel = "取消";
+        let mut cancel = choose("Cancel", "取消");
         match m {
             Modal::Manage(dialog) => {
                 ok = self.manage_body(dialog, r(x, y, cw, content_bottom - y));
@@ -2821,7 +3090,7 @@ impl Ui<'_, '_> {
                     );
                     self.d.label(
                         r(row.x + 55., row.y + 35., row.w - 75., 21.),
-                        &format!("已安装 {} 个版本", self.a.local[k].len()),
+                        &format_message!("{} installed", "已安装 {} 个版本", self.a.local[k].len()),
                         Text::NOTE,
                         TOOL_NOTE,
                         0,
@@ -2834,14 +3103,19 @@ impl Ui<'_, '_> {
             Modal::Install => {
                 let mut yy = y;
                 if let Some(path) = &path {
-                    self.value_block(PathId::Target, r(x, y, cw, path_height), "安装路径", path);
+                    self.value_block(
+                        PathId::Target,
+                        r(x, y, cw, path_height),
+                        choose("Install path", "安装路径"),
+                        path,
+                    );
                     self.button(
                         Expand,
-                        r(x, y + path_height + 4., 206., 29.),
+                        r(x, y + path_height + 4., 250., 29.),
                         if self.a.expanded {
-                            "收起安装包及校验值"
+                            choose("Hide package and checksum", "收起安装包及校验值")
                         } else {
-                            "查看安装包及校验值"
+                            choose("Show package and checksum", "查看安装包及校验值")
                         },
                         if self.a.expanded { "down" } else { "next" },
                         Button::Quiet,
@@ -2857,7 +3131,7 @@ impl Ui<'_, '_> {
                             self.value_header(area, label);
                             self.d.label(
                                 r(x + 10., yy + 27., cw - 20., 20.),
-                                "待获取 · 确认后查询",
+                                choose("Available after confirmation", "待获取 · 确认后查询"),
                                 Text::NOTE,
                                 MUTED,
                                 0,
@@ -2870,11 +3144,17 @@ impl Ui<'_, '_> {
                     self.d.label(
                         r(x, yy, cw, 24.),
                         if self.a.root.is_err() {
-                            "工具安装目录不可用。"
+                            choose("Tools folder unavailable.", "工具安装目录不可用。")
                         } else if reinstall {
-                            "安装前会再次确认覆盖。"
+                            choose(
+                                "Cart will ask before replacing files.",
+                                "安装前会再次确认覆盖。",
+                            )
                         } else {
-                            "确认后校验压缩包并安装。"
+                            choose(
+                                "Cart will verify the archive before installing.",
+                                "确认后校验压缩包并安装。",
+                            )
                         },
                         Text::NOTE,
                         MUTED,
@@ -2882,9 +3162,9 @@ impl Ui<'_, '_> {
                     );
                 }
                 ok = if reinstall {
-                    "确认重新安装"
+                    choose("Reinstall", "确认重新安装")
                 } else {
-                    "确认安装"
+                    choose("Install", "确认安装")
                 };
             }
             Modal::InstallProgress => {
@@ -2892,13 +3172,16 @@ impl Ui<'_, '_> {
                 if task.close_offer {
                     self.d.label(
                         r(x, y, cw, 40.),
-                        "安装任务正在运行。可以继续任务，或取消任务后退出。",
+                        choose(
+                            "Installation in progress. Continue or cancel and quit.",
+                            "安装任务正在运行。可以继续任务，或取消任务后退出。",
+                        ),
                         Text::BODY,
                         INK,
                         0,
                     );
-                    ok = "取消任务并退出";
-                    cancel = "继续任务";
+                    ok = choose("Cancel and quit", "取消任务并退出");
+                    cancel = choose("Continue", "继续任务");
                 } else if let Some(path) = task.replace_path.clone() {
                     let area = r(
                         x,
@@ -2912,13 +3195,21 @@ impl Ui<'_, '_> {
                     );
                     self.d.label(
                         r(x, y, cw, 26.),
-                        "同版本已存在。继续将替换以下目录。",
+                        choose(
+                            "This version exists. Continuing will replace this folder.",
+                            "同版本已存在。继续将替换以下目录。",
+                        ),
                         Text::BODY,
                         INK,
                         0,
                     );
-                    self.value_block(PathId::Target, area, "安装路径", &path);
-                    ok = "覆盖安装";
+                    self.value_block(
+                        PathId::Target,
+                        area,
+                        choose("Install path", "安装路径"),
+                        &path,
+                    );
+                    ok = choose("Replace", "覆盖安装");
                 } else {
                     self.a.overlay_max_scroll = 0;
                     self.d.label(
@@ -2946,14 +3237,14 @@ impl Ui<'_, '_> {
                     cancel = if task.committing() || task.cancelling {
                         ""
                     } else {
-                        "取消任务"
+                        choose("Cancel task", "取消任务")
                     };
                 }
             }
             Modal::InstallError => {
                 let error = self.a.error.clone();
                 self.scroll_text(r(x, y, cw, content_bottom - y), &error);
-                cancel = "关闭";
+                cancel = choose("Close", "关闭");
             }
             Modal::ProjectInstall => {
                 let Some(plan) = self.a.projects.plan.as_ref() else {
@@ -2962,7 +3253,10 @@ impl Ui<'_, '_> {
                 let path = plan.file.to_string_lossy().into_owned();
                 let mut text = String::new();
                 for entry in &plan.entries {
-                    let version = entry.version.as_deref().unwrap_or("版本配置无效");
+                    let version = entry
+                        .version
+                        .as_deref()
+                        .unwrap_or(VersionStatus::Invalid.label());
                     text.push_str(&format!("{}  {version}\n", entry.tool));
                     if let Some(package) = &entry.package {
                         text.push_str(package.filename());
@@ -2976,13 +3270,16 @@ impl Ui<'_, '_> {
                     .next()
                     .is_some_and(|entry| entry.package.is_some())
                 {
-                    ok = "确认安装";
+                    ok = choose("Install", "确认安装");
                 } else {
-                    cancel = "关闭";
+                    cancel = choose("Close", "关闭");
                 }
                 self.d.label(
                     r(x, y, cw, 25.),
-                    "按顺序安装内置工具，自定义工具需手动导入。",
+                    choose(
+                        "Built-in tools install in order. Import custom tools manually.",
+                        "按顺序安装内置工具，自定义工具需手动导入。",
+                    ),
                     Text::NOTE,
                     MUTED,
                     0,
@@ -2997,14 +3294,14 @@ impl Ui<'_, '_> {
                     CopyProjectDiagnostic,
                     r(x, b.y + h - 50., 100., 36.),
                     if self.a.showing_inline(CopyProjectDiagnostic) {
-                        "✓ 已复制"
+                        choose("✓ Copied", "✓ 已复制")
                     } else {
-                        "复制详情"
+                        choose("Copy details", "复制详情")
                     },
                     "",
                     Button::Quiet,
                 );
-                cancel = "关闭";
+                cancel = choose("Close", "关闭");
             }
             Modal::Info => {
                 if let Some(install) = &self.a.selected_installation {
@@ -3014,26 +3311,43 @@ impl Ui<'_, '_> {
                     let budget = ((h - body_top - FOOTER - 6.) / 2.).max(31.);
                     let first = self.value_height(PathId::Home, cw, &home).min(budget);
                     let second = self.value_height(PathId::Exe, cw, &exe).min(budget);
-                    self.value_block(PathId::Home, r(x, y, cw, first), "安装目录", &home);
+                    self.value_block(
+                        PathId::Home,
+                        r(x, y, cw, first),
+                        choose("Install folder", "安装目录"),
+                        &home,
+                    );
                     self.value_block(
                         PathId::Exe,
                         r(x, y + first + 6., cw, second),
                         if executable_exists {
-                            "可执行文件"
+                            choose("Executable", "可执行文件")
                         } else {
-                            "缺少可执行文件"
+                            choose("Missing executable", "缺少可执行文件")
                         },
                         &exe,
                     );
                 }
-                cancel = "关闭";
+                cancel = choose("Close", "关闭");
             }
             Modal::SetGlobal { .. } => {
                 let current = self.a.global_label(i);
                 let cell = (cw - 36.) / 2.;
                 for (left, label, version, bg, ink) in [
-                    (x, "当前版本", &current, SOFT, INK),
-                    (x + cell + 36., "设为默认", &v, PRIMARY_SOFT, PRIMARY),
+                    (
+                        x,
+                        choose("Current version", "当前版本"),
+                        &current,
+                        SOFT,
+                        INK,
+                    ),
+                    (
+                        x + cell + 36.,
+                        choose("New default", "设为默认"),
+                        &v,
+                        PRIMARY_SOFT,
+                        PRIMARY,
+                    ),
                 ] {
                     self.d.box_(r(left, y, cell, 72.), 10., bg, 0);
                     self.d.label(
@@ -3056,33 +3370,42 @@ impl Ui<'_, '_> {
                 self.value_block(
                     PathId::Environment,
                     r(x, y + 84., cw, content_bottom - y - 84.),
-                    "将更新当前账户的环境变量",
+                    choose(
+                        "Cart will update your user environment variables",
+                        "将更新当前账户的环境变量",
+                    ),
                     &variables,
                 );
-                ok = "确认设置";
+                ok = choose("Set default", "确认设置");
             }
             Modal::UndoGlobal | Modal::Remove => {
                 self.d.label(
                     r(x, y, cw, 45.),
                     if m == Modal::Remove {
-                        "取消当前目录设置后，将使用上级目录或全局默认版本。"
+                        choose(
+                            "This folder will inherit the parent or global default.",
+                            "取消当前目录设置后，将使用上级目录或全局默认版本。",
+                        )
                     } else {
-                        "恢复由 Cart 管理的环境变量和 Path，保留手动更改及工具文件。"
+                        choose(
+                            "Restore variables and Path. Keep manual edits and tools.",
+                            "恢复由 Cart 管理的环境变量和 Path，保留手动更改及工具文件。",
+                        )
                     },
                     Text::BODY,
                     INK,
                     0,
                 );
-                ok = "确认撤销";
+                ok = choose("Remove", "确认撤销");
             }
             Modal::Import => {
                 self.button(
                     Zip,
                     r(x, y, cw, 32.),
                     if self.a.zip.as_os_str().is_empty() {
-                        "选择 ZIP 压缩包…"
+                        choose("Choose ZIP…", "选择 ZIP 压缩包…")
                     } else {
-                        "重新选择 ZIP 压缩包…"
+                        choose("Change ZIP…", "重新选择 ZIP 压缩包…")
                     },
                     "folder",
                     Button::Secondary,
@@ -3091,13 +3414,16 @@ impl Ui<'_, '_> {
                 self.path_link(PathId::Zip, r(x, y + 35., cw, 21.), &zip);
                 let label_w = self
                     .d
-                    .text_width("SHA-256（可选）", Text::NOTE)
-                    .max(self.d.text_width("精确版本", Text::NOTE))
+                    .text_width(choose("SHA-256 (optional)", "SHA-256（可选）"), Text::NOTE)
+                    .max(
+                        self.d
+                            .text_width(choose("Exact version", "精确版本"), Text::NOTE),
+                    )
                     .ceil()
                     + 16.;
                 self.d.label(
                     r(x, y + 60., label_w - 10., 32.),
-                    "精确版本",
+                    choose("Exact version", "精确版本"),
                     Text::NOTE,
                     MUTED,
                     0,
@@ -3105,11 +3431,11 @@ impl Ui<'_, '_> {
                 self.field(
                     Version,
                     r(x + label_w, y + 60., cw - label_w, 32.),
-                    "例如 25.0.1",
+                    choose("e.g. 25.0.1", "例如 25.0.1"),
                 );
                 self.d.label(
                     r(x, y + 100., label_w - 10., 32.),
-                    "SHA-256（可选）",
+                    choose("SHA-256 (optional)", "SHA-256（可选）"),
                     Text::NOTE,
                     MUTED,
                     0,
@@ -3117,19 +3443,19 @@ impl Ui<'_, '_> {
                 self.field(
                     Hash,
                     r(x + label_w, y + 100., cw - label_w, 32.),
-                    "64 位十六进制摘要",
+                    choose("64 hexadecimal digits", "64 位十六进制摘要"),
                 );
                 self.check(
                     Overwrite,
                     r(x, y + 143., cw, 31.),
-                    "同版本已安装时重新安装",
+                    choose("Reinstall if already installed", "同版本已安装时重新安装"),
                     self.a.overwrite,
                 );
                 if let Err(error) = &self.a.root {
                     self.d
                         .label(r(x, y + 178., cw, 26.), error, Text::NOTE, DANGER, 0);
                 }
-                ok = "导入 ZIP";
+                ok = choose("Import ZIP", "导入 ZIP");
             }
             Modal::Rules => {
                 let error = self.a.error.clone();
@@ -3139,7 +3465,7 @@ impl Ui<'_, '_> {
                     let prefix = if file.exists() {
                         ""
                     } else {
-                        "尚无规则文件 · "
+                        choose("No rules file yet · ", "尚无规则文件 · ")
                     };
                     let offset = self.d.text_width(prefix, Text::NOTE).ceil();
                     self.d
@@ -3157,16 +3483,19 @@ impl Ui<'_, '_> {
                                 error_top - 7.
                             } - (y + 27.),
                         ),
-                        "使用内置规则。可添加自定义工具规则。",
+                        choose(
+                            "Built-in rules are active. Add custom rules here.",
+                            "使用内置规则。可添加自定义工具规则。",
+                        ),
                     );
-                    ok = "验证并保存";
+                    ok = choose("Check and save", "验证并保存");
                 } else if self.a.settings_work && self.a.settings_delay.elapsed() {
                     self.d.label(
                         r(x, y, cw, 27.),
                         if self.a.settings_writing {
-                            "正在保存…"
+                            choose("Saving…", "正在保存…")
                         } else {
-                            "正在读取规则…"
+                            choose("Loading rules…", "正在读取规则…")
                         },
                         Text::BODY,
                         MUTED,
@@ -3185,7 +3514,7 @@ impl Ui<'_, '_> {
                     self.a.settings_report.join("\n\n")
                 };
                 self.scroll_text(r(x, y, cw, content_bottom - y), &text);
-                cancel = "关闭";
+                cancel = choose("Close", "关闭");
             }
             Modal::Folder | Modal::Projects | Modal::Draft | Modal::Quick => {
                 unreachable!("rendered by popover")
@@ -3200,7 +3529,13 @@ impl Ui<'_, '_> {
                 self.a.overlay_scroll = self.a.overlay_scroll.min(self.a.overlay_max_scroll);
                 self.d.box_(area, 12., SOFT, 0);
                 if items.is_empty() {
-                    self.d.label(area, "暂无操作记录", Text::BODY, MUTED, 1);
+                    self.d.label(
+                        area,
+                        choose("No activity yet", "暂无操作记录"),
+                        Text::BODY,
+                        MUTED,
+                        1,
+                    );
                 }
                 for (j, item) in items
                     .iter()
@@ -3231,7 +3566,7 @@ impl Ui<'_, '_> {
                 if self.a.overlay_max_scroll > 0 {
                     self.overlay_arrows(area);
                 }
-                cancel = "关闭";
+                cancel = choose("Close", "关闭");
             }
         }
         if m != Modal::Pick {
@@ -3261,7 +3596,7 @@ impl Ui<'_, '_> {
                         || self.a.projects.writing && self.a.project_delay.elapsed()
                         || self.a.settings_writing && self.a.settings_delay.elapsed()
                     {
-                        "正在更新…"
+                        choose("Updating…", "正在更新…")
                     } else {
                         ok
                     },
@@ -3302,7 +3637,7 @@ impl Ui<'_, '_> {
                     self.button(
                         UndoGlobal,
                         r(right - 218., by, 105., 36.),
-                        "撤销全局",
+                        choose("Clear default", "撤销全局"),
                         "",
                         Button::Accent,
                     );
@@ -3353,6 +3688,35 @@ impl Ui<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_language_and_tool_path_fit_the_minimum_window() {
+        let assets = Assets::new();
+        let frame = Image::blank(600, 455);
+        let draw = Draw {
+            g: frame.graphics(),
+            assets: &assets,
+        };
+        let mut app = App::new(Result::Ok(r"D:\Tools".into()), Err("fixture".into()), false);
+        app.page = Page::Settings;
+        let mut ui = Ui {
+            a: &mut app,
+            d: &draw,
+            w: 600.,
+            h: 455.,
+            clip: r(0., 0., 600., 455.),
+        };
+        ui.page();
+        let bounds = |action| ui.a.hits.iter().find(|(id, _)| *id == action).unwrap().1;
+        let en = bounds(SetLanguage(Language::English));
+        let zh = bounds(SetLanguage(Language::SimplifiedChinese));
+        assert!(en.x + en.w <= zh.x);
+        for (language, area) in [(Language::English, en), (Language::SimplifiedChinese, zh)] {
+            assert!(area.w >= draw.text_width(language.name(), Text::BODY) + 30.);
+        }
+        let path = bounds(PathLink(PathId::Root));
+        assert!(path.h >= Text::NOTE.size as f32 && path.y + path.h < ui.h);
+    }
 
     #[test]
     fn custom_navigation_and_form_fit_minimum_window_at_common_scales() {
@@ -3487,7 +3851,7 @@ mod tests {
         ui.a.links.select_all(id);
         let text = ui.a.links.selected(id).unwrap();
         assert!(text.contains("Path"));
-        assert!(text.ends_with(&names.join("、")));
+        assert!(text.ends_with(&names.join(choose(", ", "、"))));
     }
 
     #[test]

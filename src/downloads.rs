@@ -961,9 +961,11 @@ fn install_selected(
                 reporter,
             )
         }
-        Err(error) if download::stale_asset(error.as_ref()) => {
-            Err(format!("所选安装包无法使用，请刷新官方版本后重新确认。{error}").into())
-        }
+        Err(error) if download::stale_asset(error.as_ref()) => Err(crate::format_message!(
+            "Package unavailable. Refresh releases and confirm again. {error}",
+            "所选安装包无法使用，请刷新官方版本后重新确认。{error}"
+        )
+        .into()),
         result => result,
     }?;
     destination

@@ -4,8 +4,8 @@ use crate::downloads::{
     project_official, read_install_project,
 };
 use crate::{
-    Project, daemon, display_error, project_selection_with, read_project, remove_project_tool_with,
-    tools, update_project,
+    Project, choose, daemon, display_error, format_message, project_selection_with, read_project,
+    remove_project_tool_with, tools, update_project,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,7 +16,13 @@ pub fn saved_projects(file: &Path) -> Result<Vec<PathBuf>, String> {
     let text = match fs::read_to_string(file) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(format!("无法读取我的项目 · {}", display_error(&error))),
+        Err(error) => {
+            return Err(format_message!(
+                "Cannot read saved projects · {}",
+                "无法读取我的项目 · {}",
+                display_error(&error)
+            ));
+        }
     };
     text.lines()
         .map(|line| {
@@ -24,7 +30,11 @@ pub fn saved_projects(file: &Path) -> Result<Vec<PathBuf>, String> {
             if path.is_absolute() {
                 Ok(path)
             } else {
-                Err("无法读取我的项目 · 列表包含无效路径。".into())
+                Err(choose(
+                    "Cannot read saved projects · Invalid folder path.",
+                    "无法读取我的项目 · 列表包含无效路径。",
+                )
+                .into())
             }
         })
         .collect()
@@ -35,11 +45,21 @@ pub fn update_saved_projects(
     file: &Path,
     edit: impl FnOnce(&mut Vec<PathBuf>) -> bool,
 ) -> Result<Vec<PathBuf>, String> {
-    let write_error =
-        |error: std::io::Error| format!("无法保存我的项目 · {}", display_error(&error));
-    let _lock =
-        crate::project_lock::acquire_named("Local\\cart-saved-projects", "等待更新我的项目超时。")
-            .map_err(|error| display_error(&*error))?;
+    let write_error = |error: std::io::Error| {
+        format_message!(
+            "Cannot save projects · {}",
+            "无法保存我的项目 · {}",
+            display_error(&error)
+        )
+    };
+    let _lock = crate::project_lock::acquire_named(
+        "Local\\cart-saved-projects",
+        choose(
+            "Timed out updating saved projects.",
+            "等待更新我的项目超时。",
+        ),
+    )
+    .map_err(|error| display_error(&*error))?;
     let mut paths = saved_projects(file)?;
     if edit(&mut paths) {
         if let Some(parent) = file.parent() {
@@ -79,14 +99,22 @@ impl ProjectConfig {
 
 pub fn directory(path: &Path) -> Result<PathBuf, String> {
     if !path.is_absolute() {
-        return Err("请选择完整的 Windows 目录路径。".into());
+        return Err(choose(
+            "Choose a full Windows folder path.",
+            "请选择完整的 Windows 目录路径。",
+        )
+        .into());
     }
     let path = std::path::absolute(path).map_err(|error| display_error(&error))?;
     if !fs::metadata(&path)
         .map_err(|error| format!("{} · {}", path.display(), display_error(&error)))?
         .is_dir()
     {
-        return Err(format!("{} 不是目录。", path.display()));
+        return Err(format_message!(
+            "{} is not a folder.",
+            "{} 不是目录。",
+            path.display()
+        ));
     }
     Ok(path)
 }
@@ -212,7 +240,11 @@ pub fn install_plan(
         let mut requirements = read_install_project(&file)?;
         if let Some((tool, expected)) = only {
             if requirements.get(tool).map(Option::as_deref) != Some(expected) {
-                return Err("当前目录的工具要求已变化，请刷新项目后重试。".into());
+                return Err(choose(
+                    "Tool requirements changed. Refresh the project and try again.",
+                    "当前目录的工具要求已变化，请刷新项目后重试。",
+                )
+                .into());
             }
             requirements.retain(|name, _| name == tool);
         }
@@ -227,17 +259,27 @@ pub fn install_plan(
                 {
                     match local.check_exe() {
                         Ok(()) => continue,
-                        Err(_) if !crate::downloads::supports(tool) => {
-                            Some("入口失效，请手动重新导入。".into())
-                        }
+                        Err(_) if !crate::downloads::supports(tool) => Some(
+                            choose(
+                                "Broken entry file. Import this version again manually.",
+                                "入口失效，请手动重新导入。",
+                            )
+                            .into(),
+                        ),
                         Err(error) => Some(display_error(&*error)),
                     }
                 } else if !crate::downloads::supports(tool) {
                     Some(
                         if inventory.contains_key(tool) {
-                            "自定义工具，请手动导入此版本。"
+                            choose(
+                                "Custom tool. Import this version manually.",
+                                "自定义工具，请手动导入此版本。",
+                            )
                         } else {
-                            "工具未配置，请先添加工具并手动导入此版本。"
+                            choose(
+                                "Add this tool first, then import this version manually.",
+                                "工具未配置，请先添加工具并手动导入此版本。",
+                            )
                         }
                         .into(),
                     )
@@ -256,7 +298,7 @@ pub fn install_plan(
                         .then(|| no_cached_project_package(tool, version))
                 }
             } else {
-                Some("版本配置无效。".into())
+                Some(choose("Invalid version configuration.", "版本配置无效。").into())
             };
             entries.push(InstallEntry {
                 tool: tool.clone(),
@@ -294,7 +336,7 @@ mod tests {
         assert!(
             plan.entries
                 .iter()
-                .all(|e| e.issue.as_deref().unwrap().contains("手动导入"))
+                .all(|e| e.issue.as_deref().unwrap().contains("manually"))
         );
         assert!(plan.into_requests().is_empty());
         fs::remove_dir_all(dir).unwrap();

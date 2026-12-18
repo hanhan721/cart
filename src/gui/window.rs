@@ -6,6 +6,7 @@ mod model;
 mod paint;
 mod tool_labels;
 mod view;
+use cart::choose;
 use model::{Action, App, BUILTIN_COUNT, Modal, PAGE_SIZE, Page};
 use paint::*;
 use std::{
@@ -991,15 +992,18 @@ impl Window {
                     self.a.show_inline(id, Duration::from_secs(2));
                 } else {
                     self.a.clear_inline(id);
-                    self.a.error = "复制失败，请重试".into();
+                    self.a.error = choose("Copy failed. Try again.", "复制失败，请重试").into();
                 }
             }
             Action::Zip | Action::Manage(model::Manage::Upload) => {
                 let mut filename = [0u16; 32768];
                 let filter = if id == Action::Zip {
-                    wide("ZIP 压缩包\0*.zip\0")
+                    wide(choose("ZIP archive\0*.zip\0", "ZIP 压缩包\0*.zip\0"))
                 } else {
-                    wide("工具图标\0*.png;*.ico\0")
+                    wide(choose(
+                        "Tool icon\0*.png;*.ico\0",
+                        "工具图标\0*.png;*.ico\0",
+                    ))
                 };
                 let mut choose: OPENFILENAMEW = zeroed();
                 choose.lStructSize = size_of::<OPENFILENAMEW>() as u32;
@@ -1589,7 +1593,8 @@ impl Window {
                             {
                                 MessageBoxW(
                                     self.h,
-                                    wide("复制失败，请重试").as_ptr(),
+                                    wide(choose("Copy failed. Try again.", "复制失败，请重试"))
+                                        .as_ptr(),
                                     wide("Cart").as_ptr(),
                                     MB_OK | MB_ICONWARNING,
                                 );

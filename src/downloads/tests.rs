@@ -223,7 +223,7 @@ fn gui_refresh_preserves_failed_sections_and_reports_cache_write_errors() {
         },
     );
     assert_eq!(report.updated_sections, 0);
-    assert!(report.failures[0].contains("无法写入共享缓存"));
+    assert!(report.failures[0].contains("Cannot write to shared cache"));
     assert!(cached_official_releases(&blocked, "go").packages.is_empty());
 }
 

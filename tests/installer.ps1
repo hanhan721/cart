@@ -342,7 +342,7 @@ if (Test-Path -LiteralPath $desktopProfile) { throw 'Disabling the tip left the 
 if ((Test-Path -LiteralPath $loader) -or (Get-InstalledDaemon)) { throw 'Disabling the daemon did not stop it and remove the loader.' }
 if ((Get-Content -Raw -LiteralPath $languageFile) -cne 'en') { throw 'Setup did not save the English language choice on reinstall.' }
 $help = & $cart unknown-command 2>&1 | Out-String
-if ($LASTEXITCODE -ne 1 -or $help -notmatch 'Usage: cart') { throw "Reinstalled Cart did not use English: $help" }
+if ($LASTEXITCODE -ne 1 -or $help -notmatch 'Invalid command or arguments.*cart --help') { throw "Reinstalled Cart did not use English: $help" }
 Assert-InstalledActivation $false
 Invoke-Installer reinstall-disabled | Out-Null
 Assert-CmdAutoRun $true

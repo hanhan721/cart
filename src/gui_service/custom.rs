@@ -1,6 +1,6 @@
 use super::settings::{RulesFile, ordinary};
 pub use crate::tools::{ICONS, Rule, invalid_home_env, relative_exe, tool_name};
-use crate::{display_error, tools};
+use crate::{choose, display_error, format_message, tools};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -52,7 +52,10 @@ pub fn omit_invalid(file: &RulesFile) -> Result<String, String> {
     let table = doc
         .get_mut("tools")
         .and_then(Item::as_table_like_mut)
-        .ok_or("请手动修正 tools 表。")?;
+        .ok_or(choose(
+            "Fix the tools table manually.",
+            "请手动修正 tools 表。",
+        ))?;
     for (id, _) in errors {
         let matching = table
             .iter()
@@ -78,18 +81,22 @@ pub fn edit(
         doc["tools"] = Item::Table(table);
     }
     let inline = doc["tools"].is_inline_table();
-    let table = doc["tools"]
-        .as_table_like_mut()
-        .ok_or("tools 需要是表格，请修正高级配置。")?;
+    let table = doc["tools"].as_table_like_mut().ok_or(choose(
+        "tools must be a table. Check advanced settings.",
+        "tools 需要是表格，请修正高级配置。",
+    ))?;
     let key = table
         .iter()
         .find(|(key, _)| key.eq_ignore_ascii_case(id))
         .map(|(key, _)| key.to_owned());
     if editing != key.is_some() {
         return Err(if editing {
-            "工具配置已变化，请刷新。"
+            choose(
+                "Tool settings changed. Refresh to continue.",
+                "工具配置已变化，请刷新。",
+            )
         } else {
-            "工具标识已存在。"
+            choose("Tool ID already exists.", "工具标识已存在。")
         }
         .into());
     }
@@ -106,7 +113,7 @@ pub fn edit(
         let entry = table
             .get_mut(&key)
             .and_then(Item::as_table_like_mut)
-            .ok_or("规则格式无效。")?;
+            .ok_or(choose("Invalid rule format.", "规则格式无效。"))?;
         let mut set = |name: &str, mut item: Item| {
             if let Some(old) = entry.get_mut(name) {
                 if let Some(v) = old.as_value() {
@@ -143,7 +150,11 @@ pub(super) fn validate_change(file: &RulesFile, text: &str) -> crate::Result<boo
     let new = tools::rules_text(&file.path, text)?;
     for (name, _) in crate::user_env::list_selections()? {
         if old.effective.contains_key(&name) && !new.contains_key(&name) {
-            return Err(format!("请先撤销 {name} 的全局默认版本。").into());
+            return Err(format_message!(
+                "Clear the global default for {name} first.",
+                "请先撤销 {name} 的全局默认版本。"
+            )
+            .into());
         }
     }
     let shims = |map: &BTreeMap<String, Rule>| {
@@ -177,14 +188,20 @@ pub fn conflicts(root: &Path, id: &str, name: &str, exe: &Path, catalog: &Catalo
             .file_stem()
             .is_some_and(|s| s.eq_ignore_ascii_case(stem))
         {
-            warnings.push(format!("与 {other} 使用同名命令"));
+            warnings.push(format_message!(
+                "Same command as {other}",
+                "与 {other} 使用同名命令"
+            ));
         }
         if name.eq_ignore_ascii_case(if rule.display_name.is_empty() {
             other
         } else {
             &rule.display_name
         }) {
-            warnings.push(format!("与 {other} 显示名称相同"));
+            warnings.push(format_message!(
+                "Same display name as {other}",
+                "与 {other} 显示名称相同"
+            ));
         }
     }
     if stem.is_empty() {
@@ -204,7 +221,14 @@ pub fn conflicts(root: &Path, id: &str, name: &str, exe: &Path, catalog: &Catalo
                 {
                     continue;
                 }
-                warnings.insert(0, format!("PATH 已有同名命令：{}", path.display()));
+                warnings.insert(
+                    0,
+                    format_message!(
+                        "Command already on PATH: {}",
+                        "PATH 已有同名命令：{}",
+                        path.display()
+                    ),
+                );
                 return warnings;
             }
         }
@@ -230,15 +254,19 @@ fn read_limited(path: &Path) -> crate::Result<Vec<u8>> {
         .take(MAX_BYTES + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_BYTES {
-        return Err("图片限 5 MiB。".into());
+        return Err(choose("Images must be 5 MiB or smaller.", "图片限 5 MiB。").into());
     }
     Ok(bytes)
 }
 
 pub fn upload(path: &Path) -> Result<Upload, String> {
     let bytes = read_limited(path).map_err(|e| display_error(&*e))?;
-    let picture =
-        decode(&bytes).map_err(|e| format!("无法读取 PNG/ICO（最大 4096 × 4096）：{e}"))?;
+    let picture = decode(&bytes).map_err(|e| {
+        format_message!(
+            "Cannot read PNG/ICO (max 4096 × 4096): {e}",
+            "无法读取 PNG/ICO（最大 4096 × 4096）：{e}"
+        )
+    })?;
     Ok(Upload {
         icon: format!("local:{:x}", Sha256::digest(&bytes)),
         picture,
@@ -250,7 +278,7 @@ fn decode(bytes: &[u8]) -> crate::Result<Picture> {
     use std::ptr::null;
     use windows::Win32::{Graphics::Imaging::*, System::Com::*};
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") && !bytes.starts_with(&[0, 0, 1, 0]) {
-        return Err("图片格式无效。".into());
+        return Err(choose("Invalid image format.", "图片格式无效。").into());
     }
     struct Com;
     impl Drop for Com {
@@ -274,7 +302,7 @@ fn decode(bytes: &[u8]) -> crate::Result<Picture> {
             let (mut w, mut h) = (0, 0);
             frame.GetSize(&mut w, &mut h)?;
             if w == 0 || h == 0 || w.max(h) > 4096 {
-                return Err("尺寸超限。".into());
+                return Err(choose("Image too large.", "尺寸超限。").into());
             }
             if best
                 .as_ref()
@@ -283,7 +311,7 @@ fn decode(bytes: &[u8]) -> crate::Result<Picture> {
                 best = Some((frame, w, h));
             }
         }
-        let (frame, w, h) = best.ok_or("图片没有可用帧。")?;
+        let (frame, w, h) = best.ok_or(choose("No usable image frames.", "图片没有可用帧。"))?;
         let ratio = 160. / w.max(h) as f32;
         let width = ((w as f32 * ratio).round() as u32).max(1);
         let height = ((h as f32 * ratio).round() as u32).max(1);
@@ -312,17 +340,17 @@ fn read_icon(root: &Path, id: &str) -> crate::Result<Vec<u8>> {
     let dir = root.join(".cart-icons");
     let path = dir.join(id);
     if !ordinary(&dir, true)? || !ordinary(&path, false)? {
-        return Err("找不到图标。".into());
+        return Err(choose("Icon not found.", "找不到图标。").into());
     }
     let bytes = read_limited(&path)?;
     if format!("{:x}", Sha256::digest(&bytes)) != id {
-        return Err("图标已损坏。".into());
+        return Err(choose("Damaged icon.", "图标已损坏。").into());
     }
     Ok(bytes)
 }
 
 pub(super) fn store_icon(root: &Path, image: &Upload) -> crate::Result<Option<std::path::PathBuf>> {
-    let id = tools::local_icon(&image.icon).ok_or("图标标识无效。")?;
+    let id = tools::local_icon(&image.icon).ok_or(choose("Invalid icon ID.", "图标标识无效。"))?;
     let dir = root.join(".cart-icons");
     if !ordinary(&dir, true)? {
         fs::create_dir(&dir)?;

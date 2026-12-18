@@ -1,6 +1,8 @@
 use crate::setup_shell::{self, PowerShell};
 use crate::user_env::{SetupKey, SetupValue::*};
-use crate::{Result, daemon, display_error, project_lock, shims, tools};
+use crate::{
+    Result, choose, daemon, display_error, format_message, messages, project_lock, shims, tools,
+};
 use std::env;
 use std::fs;
 use std::io;
@@ -9,10 +11,70 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const LOADER: &str = "setup/cart-daemon-init.ps1";
-const INSTALL_REQUIRED: &str =
-    "当前程序目录不属于此账户的 Cart 安装。请运行安装程序后再管理终端集成。";
-const PROFILE_HINT: &str = "PowerShell profile 路径或 Cart 归属记录已变化，请重新运行安装程序。";
 const REPARSE_POINT: u32 = 0x400;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Language {
+    English,
+    SimplifiedChinese,
+}
+
+impl Language {
+    pub fn current() -> Self {
+        if messages::chinese() {
+            Self::SimplifiedChinese
+        } else {
+            Self::English
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::English => "English",
+            Self::SimplifiedChinese => "简体中文",
+        }
+    }
+
+    pub fn save(self) -> std::result::Result<(), String> {
+        let locale = match self {
+            Self::English => "en",
+            Self::SimplifiedChinese => "zh-CN",
+        };
+        let write = || -> io::Result<()> {
+            let path = messages::language_file()?;
+            let setup = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            if !ordinary(setup, true)? {
+                fs::create_dir(setup)?;
+            }
+            ordinary(&path, false)?;
+            setup_shell::write_replace(&path, locale.as_bytes())
+        };
+        write().map_err(|error| display_error(&error))?;
+        messages::set_locale(locale);
+        Ok(())
+    }
+}
+
+fn install_required() -> &'static str {
+    choose(
+        "Run Setup for this account to manage terminal integration.",
+        "当前程序目录不属于此账户的 Cart 安装。请运行安装程序后再管理终端集成。",
+    )
+}
+
+fn profile_hint() -> &'static str {
+    choose(
+        "The PowerShell profile path or Cart ownership record changed. Run Setup again.",
+        "PowerShell profile 路径或 Cart 归属记录已变化，请重新运行安装程序。",
+    )
+}
+
+fn loader_changed() -> &'static str {
+    choose(
+        "The background script differs from Cart's version. Run Setup again.",
+        "后台加载脚本与当前 Cart 生成的内容不同，请重新运行安装程序修复。",
+    )
+}
 
 pub struct Setting {
     pub enabled: bool,
@@ -43,7 +105,10 @@ fn directory() -> Result<PathBuf> {
     let executable = env::current_exe()?;
     Ok(executable
         .parent()
-        .ok_or("无法确定 Cart 程序目录。")?
+        .ok_or(choose(
+            "Cannot locate the Cart program folder.",
+            "无法确定 Cart 程序目录。",
+        ))?
         .to_owned())
 }
 
@@ -59,7 +124,8 @@ pub(super) fn ordinary(path: &Path, directory: bool) -> io::Result<bool> {
         {
             Ok(true)
         }
-        Ok(_) => Err(io::Error::other(format!(
+        Ok(_) => Err(io::Error::other(format_message!(
+            "Unsupported path type or reparse point: {}",
             "路径类型或重解析点不受支持：{}",
             path.display()
         ))),
@@ -89,11 +155,16 @@ fn shell() -> Result<PowerShell> {
     let (supported, legacy) = setup_shell::installed_shells();
     supported.ok_or_else(|| {
         match legacy {
-            Some(shell) => format!(
+            Some(shell) => format_message!(
+                "PowerShell {} detected. Auto-switching requires 7.2 or later.",
                 "检测到 PowerShell {}；自动切换需要 7.2 或更新版本。",
                 shell.version
             ),
-            None => "未找到可用的 PowerShell 7。请安装 PowerShell 7.2 或更新版本。".into(),
+            None => choose(
+                "PowerShell 7 unavailable. Install PowerShell 7.2 or later.",
+                "未找到可用的 PowerShell 7。请安装 PowerShell 7.2 或更新版本。",
+            )
+            .into(),
         }
         .into()
     })
@@ -105,7 +176,7 @@ fn recorded_profile(key: &SetupKey) -> Result<Option<(PathBuf, String, bool)>> {
         (Some(path), Some(code)) if Path::new(&path).is_absolute() && !code.is_empty() => Ok(Some(
             (path.into(), code, key.number("ProfileCreated")? == Some(1)),
         )),
-        _ => Err(PROFILE_HINT.into()),
+        _ => Err(profile_hint().into()),
     }
 }
 
@@ -113,27 +184,39 @@ fn profile_state(key: &SetupKey, shell: &PowerShell) -> Result<Setting> {
     let recorded = recorded_profile(key)?;
     let enabled = if let Some((path, code, _)) = &recorded {
         if !crate::user_env::same_path(&shell.profile, &path.to_string_lossy()) {
-            return Err(PROFILE_HINT.into());
+            return Err(profile_hint().into());
         }
         setup_shell::profile_present(path, code)?
     } else {
         false
     };
     let detail = if !shell.can_edit_profile() {
-        format!(
+        format_message!(
+            "PowerShell {} · {} / {}. Use the CLI or the Cart PowerShell shortcut if available.",
             "PowerShell {} · {} / {}。可使用 CLI。若已有 Cart PowerShell 快捷方式，可尝试手动激活。",
-            shell.version, shell.language, shell.policy
+            shell.version,
+            shell.language,
+            shell.policy
         )
     } else if enabled {
-        format!(
+        format_message!(
+            "PowerShell {} · Applies to new terminals. {}",
             "PowerShell {} · 对新打开的终端生效。{}",
             shell.version,
             shell.executable.display()
         )
     } else if key.number("IntegrationRequested")? == Some(1) {
-        "安装曾请求启用，当前 profile 中没有对应配置块。".into()
+        choose(
+            "Enabled in Setup, but the profile block is missing.",
+            "安装曾请求启用，当前 profile 中没有对应配置块。",
+        )
+        .into()
     } else {
-        format!("PowerShell {} · 新终端可用 CLI。", shell.version)
+        format_message!(
+            "PowerShell {} · CLI available in new terminals.",
+            "PowerShell {} · 新终端可用 CLI。",
+            shell.version
+        )
     };
     Ok(Setting {
         enabled: enabled && shell.can_edit_profile(),
@@ -146,9 +229,11 @@ fn background_enabled(directory: &Path, key: &SetupKey) -> Result<bool> {
     let loader = ordinary(&directory.join(LOADER), false)?;
     let requested = key.number("DaemonRequested")?;
     if loader && requested == Some(0) {
-        return Err(
-            "后台设置已关闭，但仍存在 PowerShell 后台加载脚本。请重新运行安装程序修复。".into(),
-        );
+        return Err(choose(
+            "Background cache disabled, but its PowerShell script remains. Run Setup again.",
+            "后台设置已关闭，但仍存在 PowerShell 后台加载脚本。请重新运行安装程序修复。",
+        )
+        .into());
     }
     Ok(loader)
 }
@@ -157,15 +242,23 @@ fn background_state(directory: &Path, key: &SetupKey, start: bool) -> Result<Set
     let enabled = background_enabled(directory, key)?;
     let detail = if !enabled {
         if key.number("DaemonRequested")? == Some(1) {
-            "安装曾请求启用，当前没有加载脚本。Cart 正在使用本地回退。".into()
+            choose(
+                "Startup script missing. Cart is using local data.",
+                "安装曾请求启用，当前没有加载脚本。Cart 正在使用本地回退。",
+            )
+            .into()
         } else {
-            "日常操作使用本地回退，安装仍使用临时进程。".into()
+            choose(
+                "Uses local data and temporary install processes.",
+                "日常操作使用本地回退，安装仍使用临时进程。",
+            )
+            .into()
         }
     } else {
         let exe = directory.join("cart.exe");
         let loader = directory.join(LOADER);
         if fs::read(&loader)? != setup_shell::daemon_loader(&exe)? {
-            return Err("后台加载脚本与当前 Cart 生成的内容不同，请重新运行安装程序修复。".into());
+            return Err(loader_changed().into());
         }
         let available = (|| -> Result<bool> {
             if daemon::available()? {
@@ -184,9 +277,18 @@ fn background_state(directory: &Path, key: &SetupKey, start: bool) -> Result<Set
             Ok(false)
         })();
         match available {
-            Ok(true) => "当前登录会话中的 Cart 后台可用。".into(),
-            Ok(false) => "当前登录会话的 Cart 后台尚未就绪，日常操作使用本地回退。".into(),
-            Err(error) => format!(
+            Ok(true) => choose(
+                "Background cache ready for this session.",
+                "当前登录会话中的 Cart 后台可用。",
+            )
+            .into(),
+            Ok(false) => choose(
+                "Background cache not ready. Using local data.",
+                "当前登录会话的 Cart 后台尚未就绪，日常操作使用本地回退。",
+            )
+            .into(),
+            Err(error) => format_message!(
+                "Background cache unavailable. Using local data. {}",
                 "后台不可用，日常操作使用本地回退。{}",
                 display_error(&*error)
             ),
@@ -206,9 +308,9 @@ pub fn status(root: Option<&Path>, start_background: bool) -> std::result::Resul
         let cli_file = ordinary(&executable, false);
         let cli = matches!(&cli_file, Ok(true));
         let state = (|| -> Result<SetupKey> {
-            let key = SetupKey::open(false)?.ok_or(INSTALL_REQUIRED)?;
+            let key = SetupKey::open(false)?.ok_or_else(install_required)?;
             if !managed(&directory, &key)? {
-                return Err(INSTALL_REQUIRED.into());
+                return Err(install_required().into());
             }
             Ok(key)
         })();
@@ -224,11 +326,26 @@ pub fn status(root: Option<&Path>, start_background: bool) -> std::result::Resul
         };
         let launchers = match (cli_file, root) {
             (Ok(true), Some(root)) => shims::status(root, &executable).unwrap_or_else(|error| {
-                vec![format!("无法读取启动器状态：{}", display_error(&*error))]
+                vec![format_message!(
+                    "Cannot read launcher status: {}",
+                    "无法读取启动器状态：{}",
+                    display_error(&*error)
+                )]
             }),
-            (Ok(true), None) => vec!["请先设置 CART_INSTALL_ROOT。".into()],
-            (Ok(false), _) => vec![format!("找不到同目录 CLI：{}", executable.display())],
-            (Err(error), _) => vec![format!(
+            (Ok(true), None) => vec![
+                choose(
+                    "Set CART_INSTALL_ROOT first.",
+                    "请先设置 CART_INSTALL_ROOT。",
+                )
+                .into(),
+            ],
+            (Ok(false), _) => vec![format_message!(
+                "Cart CLI not found: {}",
+                "找不到同目录 CLI：{}",
+                executable.display()
+            )],
+            (Err(error), _) => vec![format_message!(
+                "Cannot read Cart CLI: {} · {}",
                 "无法读取同目录 CLI：{} · {}",
                 executable.display(),
                 display_error(&error)
@@ -250,11 +367,16 @@ pub fn status(root: Option<&Path>, start_background: bool) -> std::result::Resul
 pub fn set_terminal(profile: bool, enabled: bool) -> std::result::Result<(), String> {
     let update = || -> Result<()> {
         let directory = directory()?;
-        let _lock =
-            project_lock::acquire_named("Local\\cart-setup-settings", "等待更新终端设置超时。")?;
-        let key = SetupKey::open(true)?.ok_or(INSTALL_REQUIRED)?;
+        let _lock = project_lock::acquire_named(
+            "Local\\cart-setup-settings",
+            choose(
+                "Timed out updating terminal settings.",
+                "等待更新终端设置超时。",
+            ),
+        )?;
+        let key = SetupKey::open(true)?.ok_or_else(install_required)?;
         if !managed(&directory, &key)? {
-            return Err(INSTALL_REQUIRED.into());
+            return Err(install_required().into());
         }
         let exe = directory.join("cart.exe");
         if profile {
@@ -275,7 +397,7 @@ fn set_profile(key: &SetupKey, exe: &Path, shell: &PowerShell, enabled: bool) ->
     if recorded.as_ref().is_some_and(|(old, _, _)| {
         !crate::user_env::same_path(&shell.profile, &old.to_string_lossy())
     }) {
-        return Err(PROFILE_HINT.into());
+        return Err(profile_hint().into());
     }
     if !enabled {
         let Some((path, code, created)) = recorded else {
@@ -316,7 +438,8 @@ fn set_background(directory: &Path, key: &SetupKey, exe: &Path, enabled: bool) -
     })?;
     if !enabled {
         run_cli(exe, &["--stop-installed-daemon"], None, None).map_err(|error| {
-            format!(
+            format_message!(
+                "Cache disabled, but the background process could not be stopped. {}",
                 "后台加速已关闭，但停止此安装的后台进程失败。{}",
                 display_error(&*error)
             )
@@ -334,7 +457,7 @@ fn update_background(
     let exists = ordinary(loader, false)?;
     let expected = (exists || enabled).then(generate).transpose()?;
     if exists && fs::read(loader)? != expected.as_deref().unwrap_or_default() {
-        return Err("后台加载脚本与当前 Cart 生成的内容不同，请重新运行安装程序修复。".into());
+        return Err(loader_changed().into());
     }
     key.apply(&[("DaemonRequested", Number(u32::from(enabled)))], || {
         if enabled && !exists {
@@ -346,7 +469,11 @@ fn update_background(
         }
         if !enabled && exists {
             if fs::read(loader)? != expected.as_deref().unwrap_or_default() {
-                return Err("后台加载脚本在更新期间发生了变化。".into());
+                return Err(choose(
+                    "The background script changed during the update.",
+                    "后台加载脚本在更新期间发生了变化。",
+                )
+                .into());
             }
             fs::remove_file(loader)?;
         }
@@ -381,7 +508,11 @@ pub fn load_rules(root: &Path) -> std::result::Result<RulesFile, String> {
     let path = root.join("tools.toml");
     let original = read_rules(&path).map_err(|error| crate::read_error(&path, error))?;
     if original.as_ref().is_some_and(|text| text.contains('\0')) {
-        return Err("tools.toml 含有空字符，请使用外部编辑器修正后重试。".into());
+        return Err(choose(
+            "Remove null characters from tools.toml in an external editor and try again.",
+            "tools.toml 含有空字符，请使用外部编辑器修正后重试。",
+        )
+        .into());
     }
     Ok(RulesFile { path, original })
 }
@@ -396,16 +527,19 @@ pub fn save_with_icon(
 ) -> std::result::Result<(bool, bool), String> {
     let save = || -> Result<(bool, bool)> {
         let path = &file.path;
-        let root = path.parent().ok_or("工具目录无效。")?;
+        let root = path
+            .parent()
+            .ok_or(choose("Invalid tools folder.", "工具目录无效。"))?;
         tools::check_root(root)?;
         let _lock = project_lock::acquire_rules(root)?;
         let check_original = || -> io::Result<()> {
             if read_rules(path)? == file.original {
                 return Ok(());
             }
-            Err(io::Error::other(
+            Err(io::Error::other(choose(
+                "Another program changed tools.toml. Reopen the editor.",
                 "tools.toml 已被其他程序修改。请重新打开编辑器。",
-            ))
+            )))
         };
         check_original()?;
         let normalize = |text: &str| text.replace("\r\n", "\n");
@@ -447,9 +581,9 @@ pub fn save_with_icon(
 pub fn refresh_launchers(root: &Path) -> std::result::Result<(), String> {
     (|| -> Result<()> {
         let directory = directory()?;
-        let key = SetupKey::open(false)?.ok_or(INSTALL_REQUIRED)?;
+        let key = SetupKey::open(false)?.ok_or_else(install_required)?;
         if !managed(&directory, &key)? {
-            return Err(INSTALL_REQUIRED.into());
+            return Err(install_required().into());
         }
         run_cli(&directory.join("cart.exe"), &["refresh"], Some(root), None)
     })()
@@ -465,12 +599,20 @@ pub fn diagnose(root: &Path, project: &Path) -> std::result::Result<Diagnosis, S
     (|| -> Result<Diagnosis> {
         let exe = directory()?.join("cart.exe");
         let output = cli(&exe, &["doctor"], Some(root), Some(project))?;
-        let mut lines = vec![format!("项目目录　{}", project.display())];
+        let mut lines = vec![format_message!(
+            "Project folder  {}",
+            "项目目录　{}",
+            project.display()
+        )];
         for stream in [&output.stdout, &output.stderr] {
             lines.extend(String::from_utf8_lossy(stream).lines().map(str::to_owned));
         }
         if !output.status.success() {
-            lines.push(format!("退出状态　{}", output.status));
+            lines.push(format_message!(
+                "Exit status  {}",
+                "退出状态　{}",
+                output.status
+            ));
         }
         Ok(Diagnosis {
             passed: output.status.success(),
@@ -487,7 +629,12 @@ fn cli(
     cwd: Option<&Path>,
 ) -> Result<std::process::Output> {
     if !ordinary(exe, false)? {
-        return Err(format!("找不到同目录的 Cart CLI：{}", exe.display()).into());
+        return Err(format_message!(
+            "Cart CLI not found: {}",
+            "找不到同目录的 Cart CLI：{}",
+            exe.display()
+        )
+        .into());
     }
     let mut command = Command::new(exe);
     command.args(args).creation_flags(0x0800_0000);
@@ -497,9 +644,14 @@ fn cli(
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
-    Ok(command
-        .output()
-        .map_err(|error| format!("无法运行 {}：{}", exe.display(), display_error(&error)))?)
+    Ok(command.output().map_err(|error| {
+        format_message!(
+            "Cannot run {}: {}",
+            "无法运行 {}：{}",
+            exe.display(),
+            display_error(&error)
+        )
+    })?)
 }
 
 fn run_cli(exe: &Path, args: &[&str], root: Option<&Path>, cwd: Option<&Path>) -> Result<()> {

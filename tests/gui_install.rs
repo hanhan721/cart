@@ -508,6 +508,29 @@ fn rejects_a_malformed_worker_request_with_a_structured_error() {
 }
 
 #[test]
+fn worker_and_cli_follow_the_language_changed_on_reinstall() {
+    let fixture = Fixture::new();
+    let exe = fixture.shims.join("cart.exe");
+    let setup = fixture.shims.join("setup");
+    fs::create_dir(&setup).unwrap();
+    fs::copy(CART, &exe).unwrap();
+    for (locale, heading, error) in [
+        ("zh-CN", "用法", "安装任务没有指定版本。"),
+        ("en", "Usage", "No versions specified for installation."),
+    ] {
+        fs::write(setup.join("cart-language"), locale).unwrap();
+        let help = fixture.command(&exe).arg("--help").output().unwrap();
+        assert!(help.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&help.stdout).lines().next(),
+            Some(heading)
+        );
+        let events = Worker::start_command(&mut fixture.command(&exe), json!([])).finish("failed");
+        assert_eq!(events[0]["message"], error);
+    }
+}
+
+#[test]
 fn gui_launcher_requires_a_sibling_and_waits_for_the_worker_result() {
     use cart::gui_service::install::{Completion, Event, InstallRequest, InstallTask};
     use std::path::PathBuf;
@@ -568,9 +591,9 @@ fn gui_launcher_requires_a_sibling_and_waits_for_the_worker_result() {
             String::from_utf8_lossy(&result.stdout)
         );
     };
-    launch("找不到同目录");
+    launch("Installation worker not found");
     fs::copy(test_binary, &sibling).unwrap();
-    launch("异常退出");
+    launch("exited unexpectedly");
     fs::copy(CART, &sibling).unwrap();
     launch("installed");
     assert_eq!(
@@ -718,6 +741,8 @@ fn project_worker_checks_the_confirmed_manifest_and_keeps_partial_results() {
         }),
     );
     let driver = fixture.project.join("project-test-driver.exe");
+    fs::create_dir(fixture.project.join("setup")).unwrap();
+    fs::write(fixture.project.join("setup/cart-language"), "zh-CN").unwrap();
     fs::copy(std::env::current_exe().unwrap(), &driver).unwrap();
     fs::copy(CART, fixture.project.join("cart.exe")).unwrap();
     let output = fixture

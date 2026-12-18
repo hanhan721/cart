@@ -1,5 +1,6 @@
 //! Selectable read-only values. Only filesystem paths can open in Explorer.
 use super::paint::{Draw, INK, LINK, PRIMARY, PRIMARY_TINT, R, Text, r, wide, with_alpha};
+use cart::choose;
 use std::{collections::HashMap, ops::Range, path::Path, process::Command};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -317,22 +318,23 @@ impl Links {
 pub fn reveal(value: &str) -> Result<(), &'static str> {
     let path = Path::new(value);
     if !path.is_absolute() {
-        return Err("无法打开非绝对路径");
+        return Err(choose("An absolute path is required", "无法打开非绝对路径"));
     }
     let meta = path.metadata().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            "路径不存在"
+            choose("Path does not exist", "路径不存在")
         } else {
-            "无法访问路径"
+            choose("Cannot access path", "无法访问路径")
         }
     })?;
     if meta.is_dir() {
-        let windows = std::env::var_os("SystemRoot").ok_or("无法定位资源管理器")?;
+        let windows = std::env::var_os("SystemRoot")
+            .ok_or(choose("Cannot find File Explorer", "无法定位资源管理器"))?;
         return Command::new(Path::new(&windows).join("explorer.exe"))
             .arg(path)
             .spawn()
             .map(|_| ())
-            .map_err(|_| "无法打开资源管理器");
+            .map_err(|_| choose("Cannot open File Explorer", "无法打开资源管理器"));
     }
 
     // An absolute file PIDL with zero children asks Explorer to select the
@@ -349,12 +351,15 @@ pub fn reveal(value: &str) -> Result<(), &'static str> {
         ) < 0
             || pidl.is_null()
         {
-            return Err("无法定位文件");
+            return Err(choose("Cannot locate file", "无法定位文件"));
         }
         let status = SHOpenFolderAndSelectItems(pidl, 0, std::ptr::null(), 0);
         ILFree(pidl);
         if status < 0 {
-            return Err("无法在资源管理器中定位文件");
+            return Err(choose(
+                "Cannot show file in File Explorer",
+                "无法在资源管理器中定位文件",
+            ));
         }
     }
     Ok(())

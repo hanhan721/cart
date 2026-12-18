@@ -1118,10 +1118,11 @@ impl SetupKey {
                 .map(|error| crate::display_error(&*error))
                 .collect::<Vec<_>>();
             if !restore_errors.is_empty() {
-                return Err(format!(
+                return Err(crate::format_message!(
+                    "{}. Could not restore setup settings: {}",
                     "{}；无法恢复安装设置：{}",
                     crate::display_error(&*error),
-                    restore_errors.join("；")
+                    restore_errors.join(choose(" · ", "；"))
                 )
                 .into());
             }

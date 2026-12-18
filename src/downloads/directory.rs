@@ -2,7 +2,7 @@ use super::{
     InstallOutcome, Reporter, archive,
     gui_task::{Event, Stage},
 };
-use crate::{Result, tools};
+use crate::{Result, choose, format_message, tools};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -16,7 +16,12 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 fn check(path: &Path) -> Result<()> {
     if fs::symlink_metadata(path)?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err(format!("不支持符号链接、目录联接或重解析点：{}", path.display()).into());
+        return Err(format_message!(
+            "Unsupported symlink, junction or reparse point: {}",
+            "不支持符号链接、目录联接或重解析点：{}",
+            path.display()
+        )
+        .into());
     }
     Ok(())
 }
@@ -29,17 +34,29 @@ fn guard(path: &Path) -> Result<File> {
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err("目录或文件是重解析点。".into());
+        return Err(choose(
+            "The folder or file is a reparse point.",
+            "目录或文件是重解析点。",
+        )
+        .into());
     }
     Ok(file)
 }
 
 fn check_rule(root: &Path, tool: &str, version: &str, exe: &Path) -> Result<()> {
     if tools::version_parts(version).is_none() {
-        return Err("请输入 1 至 4 段数字版本号。".into());
+        return Err(choose(
+            "Enter a version with one to four numeric parts.",
+            "请输入 1 至 4 段数字版本号。",
+        )
+        .into());
     }
     if super::supports(tool) || !tools::rules(root)?.get(tool).is_some_and(|r| r.exe == exe) {
-        return Err("自定义工具规则已变化，请刷新后重试。".into());
+        return Err(choose(
+            "Custom tool rules changed. Refresh and try again.",
+            "自定义工具规则已变化，请刷新后重试。",
+        )
+        .into());
     }
     Ok(())
 }
@@ -53,7 +70,11 @@ pub(super) fn validate(
 ) -> Result<()> {
     check_rule(root, tool, version, exe)?;
     if !source.is_absolute() || !source.is_dir() {
-        return Err("请输入已解压目录的绝对路径。".into());
+        return Err(choose(
+            "Enter the full path to the extracted folder.",
+            "请输入已解压目录的绝对路径。",
+        )
+        .into());
     }
     for parent in source.ancestors() {
         check(parent)?
@@ -81,18 +102,31 @@ pub(super) fn validate(
         if lower(path).starts_with(lower(&source))
             || (i != 0 && lower(&source).starts_with(lower(path)))
         {
-            return Err("源目录与安装目录、备份或暂存目录重叠。".into());
+            return Err(choose(
+                "Source overlaps the installation, backup or staging folder.",
+                "源目录与安装目录、备份或暂存目录重叠。",
+            )
+            .into());
         }
     }
     let entry = source.join(exe);
     if !entry.is_file() {
-        return Err(format!("找不到入口文件 {}", exe.display()).into());
+        return Err(format_message!(
+            "Entry file not found: {}",
+            "找不到入口文件 {}",
+            exe.display()
+        )
+        .into());
     }
     for p in entry.ancestors().take_while(|p| *p != source) {
         check(p)?
     }
     if !entry.canonicalize()?.starts_with(source) {
-        return Err("入口文件超出源目录。".into());
+        return Err(choose(
+            "Entry file is outside the source folder.",
+            "入口文件超出源目录。",
+        )
+        .into());
     }
     Ok(())
 }
@@ -106,7 +140,7 @@ fn copy_tree(
 ) -> Result<()> {
     // Bound recursion even on extended-length Win32 paths.
     if source.components().count() > 512 {
-        return Err("源目录层级过深。".into());
+        return Err(choose("Source folder is nested too deeply.", "源目录层级过深。").into());
     }
     let _directory = guard(source)?;
     let _target = guard(target)?;
@@ -128,7 +162,11 @@ fn copy_tree(
                 reporter.checkpoint()?;
                 let n = input.read(buffer)?;
                 if n == 0 {
-                    return Err("复制时源文件已变化。".into());
+                    return Err(choose(
+                        "Source file changed during copying.",
+                        "复制时源文件已变化。",
+                    )
+                    .into());
                 }
                 output.write_all(&buffer[..n])?;
                 copied += n as u64;
@@ -141,7 +179,11 @@ fn copy_tree(
                 }
             }
             if copied != length || input.metadata()?.len() != length {
-                return Err("复制时源文件已变化。".into());
+                return Err(choose(
+                    "Source file changed during copying.",
+                    "复制时源文件已变化。",
+                )
+                .into());
             }
         }
     }
@@ -174,11 +216,20 @@ pub(super) fn import(
     let path = dir.join(version);
     let backup = dir.join(format!(".cart-backup-{version}"));
     validate(root, tool, version, source, exe)?;
-    archive::recover(&path, &backup)
-        .map_err(|e| format!("恢复备份 {} 失败：{e}", backup.display()))?;
+    archive::recover(&path, &backup).map_err(|e| {
+        format_message!(
+            "Cannot restore backup {}: {e}",
+            "恢复备份 {} 失败：{e}",
+            backup.display()
+        )
+    })?;
     let existing = archive::installation_exists(&path)?;
     if existing && !replace {
-        return Err("版本已存在，请重新确认覆盖。".into());
+        return Err(choose(
+            "Version already installed. Confirm replacement again.",
+            "版本已存在，请重新确认覆盖。",
+        )
+        .into());
     }
     let stamp = if existing {
         Some(fs::metadata(&path)?.creation_time())
@@ -192,12 +243,12 @@ pub(super) fn import(
         reporter.phase(Stage::Copy)?;
         copy_tree(source, &stage, reporter, &mut 0, &mut vec![0; 512 * 1024])?;
         if !stage.join(exe).is_file() {
-            return Err("复制后入口文件缺失。".into());
+            return Err(choose("Entry file missing after copying.", "复制后入口文件缺失。").into());
         }
         if existing
             && !reporter
                 .task
-                .ok_or("需要确认覆盖。")?
+                .ok_or(choose("Confirm replacement to continue.", "需要确认覆盖。"))?
                 .confirm_replace(&destination)?
         {
             return Ok(InstallOutcome::Cancelled);
@@ -207,7 +258,11 @@ pub(super) fn import(
         if archive::installation_exists(&path)? != existing
             || existing && Some(fs::metadata(&path)?.creation_time()) != stamp
         {
-            return Err("目标目录已变化，请重新导入。".into());
+            return Err(choose(
+                "Destination changed. Import again.",
+                "目标目录已变化，请重新导入。",
+            )
+            .into());
         }
         check(&stage)?;
         if !stage.join(exe).is_file()
@@ -216,18 +271,29 @@ pub(super) fn import(
                 .canonicalize()?
                 .starts_with(stage.canonicalize()?)
         {
-            return Err("提交前暂存目录或入口文件已变化。".into());
+            return Err(choose(
+                "Staging folder or entry file changed before installation finished.",
+                "提交前暂存目录或入口文件已变化。",
+            )
+            .into());
         }
         reporter.phase(Stage::Commit)?;
         archive::publish(&stage, &path, &backup, existing)?;
         if existing && let Err(e) = fs::remove_dir_all(&backup) {
-            reporter.warning(format!("清理备份 {} 失败：{e}", backup.display()))
+            reporter.warning(format_message!(
+                "Cannot clean up backup {}: {e}",
+                "清理备份 {} 失败：{e}",
+                backup.display()
+            ))
         }
         Ok(InstallOutcome::Installed)
     })();
     if matches!(result, Ok(InstallOutcome::Installed)) {
         if let Err(e) = crate::daemon::refresh_inventory(root) {
-            reporter.warning(format!("后台刷新失败：{e}"))
+            reporter.warning(format_message!(
+                "Background refresh failed: {e}",
+                "后台刷新失败：{e}"
+            ))
         }
     } else if stage.exists() {
         let _ = fs::remove_dir_all(&stage);

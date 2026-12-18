@@ -1,6 +1,7 @@
 use super::{
     Action, App, BUILTIN_COUNT, Modal, PAGE_SIZE, Page, service, settings, settings_service,
 };
+use cart::choose;
 use service::{custom as api, install::InstallRequest};
 use std::path::{Path, PathBuf};
 
@@ -17,13 +18,13 @@ pub enum Field {
 impl Field {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Id => "工具标识",
-            Self::Name => "显示名称",
-            Self::Entry => "入口文件",
-            Self::Argument(_) => "检查参数",
-            Self::Home(_) => "环境变量",
-            Self::Directory => "版本目录",
-            Self::Version => "版本号",
+            Self::Id => choose("Tool ID", "工具标识"),
+            Self::Name => choose("Name", "显示名称"),
+            Self::Entry => choose("Entry file", "入口文件"),
+            Self::Argument(_) => choose("Argument", "检查参数"),
+            Self::Home(_) => choose("Variable", "环境变量"),
+            Self::Directory => choose("Folder", "版本目录"),
+            Self::Version => choose("Version", "版本号"),
         }
     }
 }
@@ -54,26 +55,26 @@ impl Manage {
     pub fn label(self) -> &'static str {
         use Manage::*;
         match self {
-            More => "更多操作",
-            Menu(_) => "管理工具",
-            New => "添加工具",
-            Edit => "编辑工具",
-            Remove => "移除工具",
-            Open => "打开工具目录",
-            Advanced => "高级设置",
-            Basic => "基本设置",
-            Icons => "更换图标",
+            More => choose("More actions", "更多操作"),
+            Menu(_) => choose("Manage tool", "管理工具"),
+            New => choose("Add tool", "添加工具"),
+            Edit => choose("Edit tool", "编辑工具"),
+            Remove => choose("Remove tool", "移除工具"),
+            Open => choose("Open tool folder", "打开工具目录"),
+            Advanced => choose("Advanced", "高级设置"),
+            Basic => choose("Basic", "基本设置"),
+            Icons => choose("Change icon", "更换图标"),
             Icon(i) => api::ICONS[i],
-            Auto => "恢复自动匹配",
-            Upload => "选择 PNG / ICO",
-            AddArgument => "添加检查参数",
-            AddHome => "添加环境变量",
-            Delete(_) => "删除此项",
-            Shim => "创建命令启动器",
-            Import => "导入版本",
-            Browse => "浏览",
-            Problems => "查看配置异常",
-            CleanDraft => "移除异常条目",
+            Auto => choose("Auto-detect", "恢复自动匹配"),
+            Upload => choose("Choose PNG / ICO", "选择 PNG / ICO"),
+            AddArgument => choose("Add argument", "添加检查参数"),
+            AddHome => choose("Add variable", "添加环境变量"),
+            Delete(_) => choose("Remove item", "删除此项"),
+            Shim => choose("Create launcher", "创建命令启动器"),
+            Import => choose("Import version", "导入版本"),
+            Browse => choose("Browse", "浏览"),
+            Problems => choose("View rule errors", "查看配置异常"),
+            CleanDraft => choose("Remove invalid rules", "移除异常条目"),
         }
     }
 }
@@ -324,7 +325,10 @@ impl App {
                 };
                 let file = settings_service::load_rules(&self.root.clone()?)?;
                 let rule = if editing {
-                    api::saved_rule(&file, &id).ok_or("工具尚未配置，请刷新或查看高级配置。")?
+                    api::saved_rule(&file, &id).ok_or(choose(
+                        "Tool not configured. Refresh or check advanced settings.",
+                        "工具尚未配置，请刷新或查看高级配置。",
+                    ))?
                 } else {
                     api::Rule {
                         version_args: vec!["--version".into()],
@@ -410,7 +414,7 @@ impl App {
                     .rules
                     .get(&id)
                     .cloned()
-                    .ok_or("请先添加工具。")?;
+                    .ok_or(choose("Add the tool first.", "请先添加工具。"))?;
                 let version = if self.page == Page::Project {
                     self.resolution(self.tool)
                         .version
@@ -486,7 +490,11 @@ impl App {
     }
     fn submit_custom(&mut self, dialog: Dialog) -> Result<(), String> {
         if self.settings_work || self.local_loading {
-            return Err("正在读取配置，请稍后重试。".into());
+            return Err(choose(
+                "Loading settings. Try again shortly.",
+                "正在读取配置，请稍后重试。",
+            )
+            .into());
         }
         if dialog == Dialog::Import {
             let state = &self.custom;
@@ -498,7 +506,10 @@ impl App {
                 &state.rule.exe,
                 true,
             )?;
-            return self.start_install_task(vec![request], "导入本地版本");
+            return self.start_install_task(
+                vec![request],
+                choose("Import local version", "导入本地版本"),
+            );
         }
         if dialog == Dialog::Remove && self.global(self.tool).is_some() {
             self.apply(Action::UndoGlobal);
@@ -517,7 +528,14 @@ impl App {
                 t.id == id && (t.official() || !state.editing && self.inventory.contains_key(&id))
             })
         {
-            state.field_error = Some((Field::Id, "标识无效、重复或由内置工具保留。".into()));
+            state.field_error = Some((
+                Field::Id,
+                choose(
+                    "Invalid, duplicate or reserved tool ID.",
+                    "标识无效、重复或由内置工具保留。",
+                )
+                .into(),
+            ));
             self.open(Modal::Manage(Dialog::Basic));
             return Ok(());
         }
@@ -525,7 +543,11 @@ impl App {
         if !removing && !api::relative_exe(state.entry.trim()) {
             state.field_error = Some((
                 Field::Entry,
-                "请输入版本目录内的 .exe、.cmd 或 .bat 相对路径。".into(),
+                choose(
+                    "Enter a relative path to an .exe, .cmd or .bat file.",
+                    "请输入版本目录内的 .exe、.cmd 或 .bat 相对路径。",
+                )
+                .into(),
             ));
             self.open(Modal::Manage(Dialog::Basic));
             self.focus = Some(Action::Field(Field::Entry));
@@ -533,7 +555,14 @@ impl App {
         }
         if !removing && let Some(i) = api::invalid_home_env(&state.rule.home_env) {
             let row = state.rule.version_args.len() + i;
-            state.field_error = Some((Field::Home(i), "变量名无效、保留或重复。".into()));
+            state.field_error = Some((
+                Field::Home(i),
+                choose(
+                    "Invalid, reserved or duplicate variable name.",
+                    "变量名无效、保留或重复。",
+                )
+                .into(),
+            ));
             self.open(Modal::Manage(Dialog::Advanced));
             self.overlay_scroll = row;
             self.focus = Some(Action::Field(Field::Home(i)));
@@ -545,7 +574,10 @@ impl App {
         } else {
             state.name.trim().into()
         };
-        let file = self.rules.as_ref().ok_or("请重新打开工具表单。")?;
+        let file = self
+            .rules
+            .as_ref()
+            .ok_or(choose("Reopen the tool form.", "请重新打开工具表单。"))?;
         let text = api::edit(file, &id, state.editing, (!removing).then_some(&state.rule))?;
         if !removing
             && state.editing

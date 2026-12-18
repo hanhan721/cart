@@ -1,5 +1,6 @@
 use super::{Action, App, Modal, WorkResult, folders};
 use cart::gui_service::project::{self, InstallPlan, ProjectConfig};
+use cart::{choose, format_message};
 use std::borrow::Cow;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -162,7 +163,11 @@ pub fn startup_directory(
             .map_err(|error| error.to_string())
             .and_then(|path| project::directory(&path))
     } else {
-        Err("启动参数应为 --project <目录>。".into())
+        Err(choose(
+            "Expected --project <folder>.",
+            "启动参数应为 --project <目录>。",
+        )
+        .into())
     };
     (path, true)
 }
@@ -181,20 +186,39 @@ pub enum VersionStatus {
 impl VersionStatus {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Installed => "已安装",
-            Self::Missing => "待安装",
-            Self::NoOfficial => "无官方下载",
-            Self::Broken => "安装失效",
-            Self::Invalid => "版本配置无效",
-            Self::Unavailable => "无法确认",
-            Self::None => "未配置",
+            Self::Installed => choose("Installed", "已安装"),
+            Self::Missing => choose("Missing", "待安装"),
+            Self::NoOfficial => choose("Manual import", "无官方下载"),
+            Self::Broken => choose("Broken", "安装失效"),
+            Self::Invalid => choose("Invalid version", "版本配置无效"),
+            Self::Unavailable => choose("Unknown", "无法确认"),
+            Self::None => choose("Not set", "未配置"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VersionSource {
+    Current,
+    Parent,
+    Global,
+    None,
+}
+
+impl VersionSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Current => choose("This folder", "当前目录"),
+            Self::Parent => choose("Parent", "上级目录"),
+            Self::Global => choose("Global", "全局默认"),
+            Self::None => "—",
         }
     }
 }
 
 pub struct Resolution<'a> {
     pub version: Option<&'a str>,
-    pub source: &'static str,
+    pub source: VersionSource,
     pub location: Option<Cow<'a, str>>,
     pub status: VersionStatus,
 }
@@ -294,7 +318,13 @@ impl App {
                 if !accepted {
                     self.project_note(feedback, true);
                 } else if let Some(error) = read_error {
-                    self.project_note(format!("{feedback} · 重新解析失败 · {error}"), true);
+                    self.project_note(
+                        format_message!(
+                            "{feedback} · Reload failed · {error}",
+                            "{feedback} · 重新解析失败 · {error}"
+                        ),
+                        true,
+                    );
                 } else {
                     self.logs.push(feedback);
                     if !removing {
@@ -319,7 +349,9 @@ impl App {
                     Ok(_) => {
                         self.load_local(super::LocalUpdate::Background);
                         self.load_project(true);
-                        self.logs.push("当前选择的版本已就绪。".into());
+                        self.logs.push(
+                            choose("Selected versions are ready.", "当前选择的版本已就绪。").into(),
+                        );
                     }
                     Err(error) => {
                         self.load_project(true);
@@ -487,9 +519,9 @@ impl App {
                 return Resolution {
                     version: entry.version.as_deref(),
                     source: if entry.file == config.file {
-                        "当前目录"
+                        VersionSource::Current
                     } else {
-                        "父目录"
+                        VersionSource::Parent
                     },
                     location: Some(entry.file.to_string_lossy()),
                     status: self.project_version_status(i, entry.version.as_deref()),
@@ -498,7 +530,7 @@ impl App {
             if let Some(global) = self.global(i) {
                 return Resolution {
                     version: global.version.as_deref(),
-                    source: "账户全局",
+                    source: VersionSource::Global,
                     location: Some(Cow::Borrowed(&global.bin)),
                     status: if global.available {
                         VersionStatus::Installed
@@ -510,7 +542,7 @@ impl App {
         }
         Resolution {
             version: None,
-            source: "—",
+            source: VersionSource::None,
             location: None,
             status: if self.projects.config().is_none()
                 || self.projects.error().is_some()
@@ -558,7 +590,8 @@ impl App {
             .filter(|version| {
                 resolved.status == VersionStatus::Installed
                     && self.is_installed(self.tool, version)
-                    && (resolved.source != "账户全局" || self.is_current(self.tool, version))
+                    && (resolved.source != VersionSource::Global
+                        || self.is_current(self.tool, version))
             })
             .unwrap_or_default()
             .to_owned();
@@ -624,9 +657,12 @@ impl App {
             let result = if removing {
                 project::remove(&path, &tool).map(|removed| {
                     if removed {
-                        "已移除当前目录覆盖"
+                        choose("Folder override removed", "已移除当前目录覆盖")
                     } else {
-                        "当前目录已无此覆盖"
+                        choose(
+                            "This folder no longer has that override",
+                            "当前目录已无此覆盖",
+                        )
                     }
                     .into()
                 })
@@ -640,7 +676,12 @@ impl App {
                         &install.expect("validated choice"),
                     )
                 })
-                .map(|()| format!("已保存项目版本 · {tool} {version}"))
+                .map(|()| {
+                    format_message!(
+                        "Project version saved · {tool} {version}",
+                        "已保存项目版本 · {tool} {version}"
+                    )
+                })
             };
             let snapshot = project::read(&path, prefer_daemon, true);
             let _ = sender.send(WorkResult::Project(Reply::Write {
@@ -689,9 +730,9 @@ impl App {
         if let Err(error) = self.start_install_task(
             plan.into_requests(),
             if count == 1 {
-                "安装项目版本"
+                choose("Install project version", "安装项目版本")
             } else {
-                "补齐当前目录"
+                choose("Install missing versions", "补齐当前目录")
             },
         ) {
             self.dismiss();

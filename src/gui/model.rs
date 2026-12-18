@@ -4,6 +4,7 @@ use cart::gui_service::{
     self as service, GlobalSelection, LocalInstallation, LocalInventory, LocalSnapshot,
     OfficialPackage, RefreshReport, ReleaseCatalog,
 };
+use cart::{choose, format_message};
 pub use folders::FolderPlaceholder;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -20,14 +21,26 @@ mod project;
 #[path = "settings.rs"]
 mod settings;
 use install::TaskView;
-pub use project::{VersionStatus, startup_directory};
+pub use project::{VersionSource, VersionStatus, startup_directory};
 use service::settings as settings_service;
+pub use settings_service::Language;
 #[path = "custom.rs"]
 mod custom;
 pub use custom::{Dialog, Field, Manage};
 pub const BUILTIN_COUNT: usize = 4;
 pub const PAGE_SIZE: usize = 4;
-pub const GLOBAL_HINT: &str = "写入当前账户的环境变量，项目配置优先。";
+pub fn global_hint() -> &'static str {
+    choose(
+        "Sets user environment variables. Project settings take priority.",
+        "写入当前账户的环境变量，项目配置优先。",
+    )
+}
+pub fn setting_name(index: usize) -> &'static str {
+    match index {
+        0 => choose("PowerShell auto-switching", "PowerShell 自动切换"),
+        _ => choose("Background cache", "后台加速"),
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     Home,
@@ -70,6 +83,7 @@ pub enum Action {
     Expand,
     PathLink(PathId),
     UndoGlobal,
+    SetLanguage(Language),
     Toggle(usize),
     Rules,
     Shims,
@@ -241,6 +255,7 @@ pub struct App {
     pub settings_status: Option<Result<settings_service::Status, String>>,
     pub settings_work: bool,
     pub settings_writing: bool,
+    settings_reload: bool,
     pub rules_changed: bool,
     pub rules: Option<settings_service::RulesFile>,
     pub rule_edit: String,
@@ -337,6 +352,7 @@ impl App {
             settings_status: None,
             settings_work: false,
             settings_writing: false,
+            settings_reload: false,
             rules_changed: false,
             rules: None,
             rule_edit: String::new(),
@@ -352,7 +368,7 @@ impl App {
             error: String::new(),
             expanded: false,
             links: Links::default(),
-            status: "就绪".into(),
+            status: String::new(),
             status_failed: false,
             status_until: None,
             inline_until: HashMap::new(),
@@ -490,7 +506,7 @@ impl App {
                             let status = if errors.is_empty() {
                                 message
                             } else {
-                                format!("{message} · {}", errors.join("；"))
+                                format!("{message} · {}", errors.join(choose(" · ", "；")))
                             };
                             self.feedback(status, !errors.is_empty());
                             if self.is_current(self.tool, &self.selected) {
@@ -498,12 +514,18 @@ impl App {
                             }
                         }
                         LocalUpdate::Refresh if errors.is_empty() => {
-                            self.logs.push("已刷新本机工具".into());
+                            self.logs
+                                .push(choose("Local tools refreshed", "已刷新本机工具").into());
                         }
-                        LocalUpdate::Refresh => self.feedback(errors.join("；"), true),
+                        LocalUpdate::Refresh => {
+                            self.feedback(errors.join(choose(" · ", "；")), true)
+                        }
                         LocalUpdate::Installed(message) => {
                             if !errors.is_empty() {
-                                self.feedback(format!("{message} · {}", errors.join("；")), true);
+                                self.feedback(
+                                    format!("{message} · {}", errors.join(choose(" · ", "；"))),
+                                    true,
+                                );
                             } else if self.install_result_visible() {
                                 self.logs.push(message);
                             } else {
@@ -540,15 +562,27 @@ impl App {
                         }
                     }
                     let status = match (report.updated_sections, report.write_failures) {
-                        _ if !failed => "官方版本已刷新",
-                        (0, 0) if report.catalog.cached_sections == 0 => "刷新失败",
-                        (0, 0) => "刷新失败 · 使用已有缓存",
-                        (0, _) if report.catalog.cached_sections == 0 => {
-                            "刷新失败 · 无法写入共享缓存"
+                        _ if !failed => choose("Official releases refreshed", "官方版本已刷新"),
+                        (0, 0) if report.catalog.cached_sections == 0 => {
+                            choose("Refresh failed", "刷新失败")
                         }
-                        (0, _) => "无法写入共享缓存 · 使用已有缓存",
-                        (_, 0) => "部分系列刷新失败",
-                        _ => "部分系列刷新失败 · 共享缓存写入失败",
+                        (0, 0) => choose(
+                            "Refresh failed · Using cached releases",
+                            "刷新失败 · 使用已有缓存",
+                        ),
+                        (0, _) if report.catalog.cached_sections == 0 => choose(
+                            "Refresh failed · Cannot write to shared cache",
+                            "刷新失败 · 无法写入共享缓存",
+                        ),
+                        (0, _) => choose(
+                            "Cannot write to shared cache · Using cached releases",
+                            "无法写入共享缓存 · 使用已有缓存",
+                        ),
+                        (_, 0) => choose("Some series failed to refresh", "部分系列刷新失败"),
+                        _ => choose(
+                            "Some series failed to refresh · Cannot write to shared cache",
+                            "部分系列刷新失败 · 共享缓存写入失败",
+                        ),
                     }
                     .to_owned();
                     let mut feedback = format!("{name} · {status}");
@@ -592,16 +626,18 @@ impl App {
     }
 
     fn update_local(&mut self, snapshot: LocalSnapshot) {
-        self.inventory_error = snapshot
-            .inventory
-            .as_ref()
-            .err()
-            .map(|error| format!("无法读取本机清单 · {error}"));
-        self.globals_error = snapshot
-            .globals
-            .as_ref()
-            .err()
-            .map(|error| format!("无法读取全局选择 · {error}"));
+        self.inventory_error = snapshot.inventory.as_ref().err().map(|error| {
+            format_message!(
+                "Cannot read local tools · {error}",
+                "无法读取本机清单 · {error}"
+            )
+        });
+        self.globals_error = snapshot.globals.as_ref().err().map(|error| {
+            format_message!(
+                "Cannot read global defaults · {error}",
+                "无法读取全局选择 · {error}"
+            )
+        });
         self.custom.catalog = snapshot.custom;
         self.inventory = snapshot.inventory.unwrap_or_default();
         self.globals = snapshot.globals.unwrap_or_default();
@@ -709,7 +745,8 @@ impl App {
             && self.catalogs[tool].data.packages != data.packages)
             .then(|| self.capture_versions());
         for error in &data.read_errors {
-            self.logs.push(format!(
+            self.logs.push(format_message!(
+                "{} · Cannot read release cache · {error}",
                 "{} · 无法读取版本缓存 · {error}",
                 self.tools[tool].name
             ));
@@ -736,22 +773,22 @@ impl App {
     pub fn global_label(&self, tool: usize) -> String {
         let Some(selection) = self.global(tool) else {
             return if self.globals_error.is_some() {
-                "读取失败"
+                choose("Read failed", "读取失败")
             } else {
-                "未设置"
+                choose("Not set", "未设置")
             }
             .into();
         };
         let version = selection.version.as_deref().unwrap_or("");
         if !selection.available {
             return if version.is_empty() {
-                "已失效".into()
+                choose("Unavailable", "已失效").into()
             } else {
-                format!("{version} · 失效")
+                format_message!("{version} · Unavailable", "{version} · 失效")
             };
         }
         if self.inventory_error.is_none() && !self.is_current(tool, version) {
-            return format!("{version} · 外部");
+            return format_message!("{version} · External", "{version} · 外部");
         }
         version.into()
     }
@@ -953,7 +990,7 @@ impl App {
         self.previous_default = None;
         self.status_until = None;
         self.status_failed = false;
-        self.status = "就绪".into();
+        self.status.clear();
         self.status_t = 1.;
     }
     fn clear_feedback(&mut self) {
@@ -1170,6 +1207,7 @@ impl App {
             Cancel if self.cancel_custom() => {}
             Cancel => self.dismiss(),
             Ok => self.confirm(),
+            SetLanguage(language) => self.set_language(language),
             Toggle(i) => self.toggle_terminal(i),
             Rules if self.modal == Some(Modal::Rules) => self.active_edit = Some(Rules),
             Rules => self.open_rules(),
@@ -1216,7 +1254,7 @@ impl App {
                     self.reset_draft();
                     if !self.tools[i].official() {
                         self.custom_project_fix(i);
-                    } else if self.resolution(i).source == "父目录" {
+                    } else if self.resolution(i).source == VersionSource::Parent {
                         self.apply(ProjectSource);
                     } else {
                         self.apply(InstallProject);
@@ -1252,7 +1290,13 @@ impl App {
                     self.clear_inline(Action::Save);
                     self.draft = version;
                     if !self.projects.current_available() {
-                        self.project_note("无法读取当前目录配置，未保存版本。", true);
+                        self.project_note(
+                            choose(
+                                "Cannot read this folder's settings. Version not saved.",
+                                "无法读取当前目录配置，未保存版本。",
+                            ),
+                            true,
+                        );
                     } else if self.can_save_project() {
                         self.apply(Save);
                     }
@@ -1447,32 +1491,57 @@ impl App {
         let sender = self.sender.clone();
         std::thread::spawn(move || {
             let result = if undo {
-                bin.ok_or_else(|| "缺少全局选择，请刷新后重试。".to_owned())
-                    .and_then(|bin| service::unset_global(&tool, &bin))
-                    .map(|removed| {
-                        if removed {
-                            format!("已撤销 {name} 默认版本，请重开终端或 IDE")
-                        } else {
-                            format!("{name} 未设置全局默认")
-                        }
-                    })
+                bin.ok_or_else(|| {
+                    choose(
+                        "Global default missing. Refresh and try again.",
+                        "缺少全局选择，请刷新后重试。",
+                    )
+                    .to_owned()
+                })
+                .and_then(|bin| service::unset_global(&tool, &bin))
+                .map(|removed| {
+                    if removed {
+                        format_message!(
+                            "Cleared the {name} default. Reopen your terminal or IDE.",
+                            "已撤销 {name} 默认版本，请重开终端或 IDE"
+                        )
+                    } else {
+                        format_message!("No global default for {name}", "{name} 未设置全局默认")
+                    }
+                })
             } else {
                 install
-                    .ok_or_else(|| "缺少本机安装，请刷新后重试。".to_owned())
+                    .ok_or_else(|| {
+                        choose(
+                            "Local installation missing. Refresh and try again.",
+                            "缺少本机安装，请刷新后重试。",
+                        )
+                        .to_owned()
+                    })
                     .and_then(|install| {
                         service::set_global(
                             &root,
                             &tool,
                             &version,
                             &install,
-                            preview.as_ref().ok_or("请重新确认环境变量。")?,
+                            preview.as_ref().ok_or(choose(
+                                "Confirm the environment variables again.",
+                                "请重新确认环境变量。",
+                            ))?,
                         )
                     })
                     .map(|()| {
                         if detail {
-                            "已设为默认，请重开终端或 IDE".into()
+                            choose(
+                                "Default set. Reopen your terminal or IDE.",
+                                "已设为默认，请重开终端或 IDE",
+                            )
+                            .into()
                         } else {
-                            format!("{name} {version} 已设为默认，请重开终端或 IDE")
+                            format_message!(
+                                "{name} {version} is now the default. Reopen your terminal or IDE.",
+                                "{name} {version} 已设为默认，请重开终端或 IDE"
+                            )
                         }
                     })
             };
@@ -1601,81 +1670,85 @@ impl App {
     pub fn control_name(&self, id: Action) -> String {
         use Action::*;
         match id {
-            Home => "本机工具",
-            Custom => "自定义工具",
+            Home => choose("Local tools", "本机工具"),
+            Custom => choose("Custom tools", "自定义工具"),
             Manage(cmd) => cmd.label(),
             Field(field) => field.label(),
             Back if !self.detail_from_project && !self.tools[self.tool].official() => {
-                "返回自定义工具"
+                choose("Back to custom tools", "返回自定义工具")
             }
-            Project => "项目",
-            Settings => "设置",
-            Min => "最小化",
-            Max => "最大化或还原",
-            Close => "关闭窗口",
-            Refresh => "刷新",
-            RefreshOfficial => "刷新版本库",
-            PreviousTools => "上一组工具",
-            NextTools => "下一组工具",
-            Pick => "安装版本",
-            Back if self.detail_from_project => "返回项目",
-            Back => "返回本机工具",
-            Import => "导入 ZIP",
-            Local => "已安装",
-            Official => "版本库",
-            Search => "搜索版本号或系列",
-            Exact => "精确匹配",
-            Clear => "清除筛选",
-            Log => "操作记录",
-            Quick(_) => "切换默认版本",
-            RestoreDefault => "撤销版本切换",
-            ProjectFix(_) => "处理缺少的版本",
-            Ancestor(_) => "定位到上级目录",
-            Drives => "此电脑",
-            FolderView => "切换目录视图",
-            Cancel if self.task.as_ref().is_some_and(|task| task.close_offer) => "继续任务",
-            Cancel if self.task.is_some() => "取消任务",
-            Cancel => "关闭或取消",
-            Ok if self.task.as_ref().is_some_and(|task| task.close_offer) => "取消任务并退出",
+            Project => choose("Project", "项目"),
+            Settings => choose("Settings", "设置"),
+            Min => choose("Minimize", "最小化"),
+            Max => choose("Maximize or restore", "最大化或还原"),
+            Close => choose("Close window", "关闭窗口"),
+            Refresh => choose("Refresh", "刷新"),
+            RefreshOfficial => choose("Refresh releases", "刷新版本库"),
+            PreviousTools => choose("Previous tools", "上一组工具"),
+            NextTools => choose("Next tools", "下一组工具"),
+            Pick => choose("Install version", "安装版本"),
+            Back if self.detail_from_project => choose("Back to project", "返回项目"),
+            Back => choose("Back to local tools", "返回本机工具"),
+            Import => choose("Import ZIP", "导入 ZIP"),
+            Local => choose("Installed", "已安装"),
+            Official => choose("Releases", "版本库"),
+            Search => choose("Search version or series", "搜索版本号或系列"),
+            Exact => choose("Exact match", "精确匹配"),
+            Clear => choose("Clear filters", "清除筛选"),
+            Log => choose("Activity", "操作记录"),
+            Quick(_) => choose("Change default version", "切换默认版本"),
+            RestoreDefault => choose("Undo version change", "撤销版本切换"),
+            ProjectFix(_) => choose("Resolve missing version", "处理缺少的版本"),
+            Ancestor(_) => choose("Go to parent folder", "定位到上级目录"),
+            Drives => choose("This PC", "此电脑"),
+            FolderView => choose("Switch folder view", "切换目录视图"),
+            Cancel if self.task.as_ref().is_some_and(|task| task.close_offer) => {
+                choose("Continue task", "继续任务")
+            }
+            Cancel if self.task.is_some() => choose("Cancel task", "取消任务"),
+            Cancel => choose("Close or cancel", "关闭或取消"),
+            Ok if self.task.as_ref().is_some_and(|task| task.close_offer) => {
+                choose("Cancel and quit", "取消任务并退出")
+            }
             Ok if self
                 .task
                 .as_ref()
                 .is_some_and(|task| task.replace_path.is_some()) =>
             {
-                "覆盖安装"
+                choose("Replace", "覆盖安装")
             }
-            Ok => "确认",
-            Expand => "安装包及校验值",
+            Ok => choose("Confirm", "确认"),
+            Expand => choose("Package and checksum", "安装包及校验值"),
             PathLink(id) => return self.links.value(id).into(),
-            GlobalHelp(_) => GLOBAL_HINT,
-            UndoGlobal => "撤销全局设置",
-            Rules => "编辑 tools.toml",
-            Shims if self.showing_inline(id) => "已同步",
-            Shims => "同步命令启动器",
-            SettingsDetails => "查看设置详情",
-            Diagnose => "诊断当前项目",
-            Draft => "改用本机版本",
-            Save => "固定到当前目录",
-            Remove => "移除本目录设置",
-            Folder => "选择目录",
-            Projects => "我的项目",
-            InstallProject => "安装项目要求的版本",
-            InstallProjectAll => "补齐当前目录",
-            ProjectOfficial => "安装其他版本",
-            ProjectSource => "打开上级目录",
-            ProjectDiagnostic => "查看项目错误详情",
-            CopyProjectDiagnostic if self.showing_inline(id) => "已复制",
-            CopyProjectDiagnostic => "复制错误详情",
-            ProjectUp => "向上滚动工具列表",
-            ProjectDown => "向下滚动工具列表",
-            Address => "目录地址",
-            Locate => "定位",
-            Zip => "选择 ZIP 压缩包",
-            Version => "精确版本",
+            GlobalHelp(_) => global_hint(),
+            UndoGlobal => choose("Clear global default", "撤销全局设置"),
+            Rules => choose("Edit tools.toml", "编辑 tools.toml"),
+            Shims if self.showing_inline(id) => choose("Synced", "已同步"),
+            Shims => choose("Sync launchers", "同步命令启动器"),
+            SettingsDetails => choose("View settings details", "查看设置详情"),
+            Diagnose => choose("Diagnose current project", "诊断当前项目"),
+            Draft => choose("Use a local version", "改用本机版本"),
+            Save => choose("Pin to this folder", "固定到当前目录"),
+            Remove => choose("Remove folder override", "移除本目录设置"),
+            Folder => choose("Choose folder", "选择目录"),
+            Projects => choose("My projects", "我的项目"),
+            InstallProject => choose("Install required version", "安装项目要求的版本"),
+            InstallProjectAll => choose("Install missing versions", "补齐当前目录"),
+            ProjectOfficial => choose("Install another version", "安装其他版本"),
+            ProjectSource => choose("Open parent folder", "打开上级目录"),
+            ProjectDiagnostic => choose("View project errors", "查看项目错误详情"),
+            CopyProjectDiagnostic if self.showing_inline(id) => choose("Copied", "已复制"),
+            CopyProjectDiagnostic => choose("Copy error details", "复制错误详情"),
+            ProjectUp => choose("Scroll tools up", "向上滚动工具列表"),
+            ProjectDown => choose("Scroll tools down", "向下滚动工具列表"),
+            Address => choose("Folder path", "目录地址"),
+            Locate => choose("Go", "定位"),
+            Zip => choose("Choose ZIP archive", "选择 ZIP 压缩包"),
+            Version => choose("Exact version", "精确版本"),
             Hash => "SHA-256",
-            Overwrite => "同版本已安装时重新安装",
-            ScrollUp => "向上滚动",
-            ScrollDown => "向下滚动",
+            Overwrite => choose("Reinstall if already installed", "同版本已安装时重新安装"),
+            ScrollUp => choose("Scroll up", "向上滚动"),
+            ScrollDown => choose("Scroll down", "向下滚动"),
             Tool(i)
                 if self.page == Page::Home
                     && self.modal.is_none()
@@ -1684,19 +1757,27 @@ impl App {
                     && !self.local_loading
                     && self.inventory_error.is_none() =>
             {
-                return format!("{}，尚未安装，查看版本", self.tools[i].name);
+                return format_message!(
+                    "{}, not installed, view versions",
+                    "{}，尚未安装，查看版本",
+                    self.tools[i].name
+                );
             }
             Tool(i) | ProjectTool(i) => self.tools.get(i).map_or("", |tool| tool.name.as_str()),
+            SetLanguage(language) if language == Language::current() => {
+                return format_message!("{}, selected", "{}，已选择", language.name());
+            }
+            SetLanguage(language) => language.name(),
             Toggle(i) => {
                 return format!(
                     "{} {}",
-                    ["PowerShell 自动切换", "后台加速"][i],
+                    setting_name(i),
                     if self.setting(i).is_none_or(|setting| !setting.editable) {
-                        "不可用"
+                        choose("Unavailable", "不可用")
                     } else if self.settings[i] {
-                        "已启用"
+                        choose("Enabled", "已启用")
                     } else {
-                        "已关闭"
+                        choose("Off", "已关闭")
                     }
                 );
             }
@@ -1710,21 +1791,25 @@ impl App {
                 let tool = &self.tools[self.tool].name;
                 if matches!(id, Install(..)) && self.installation(self.tool, version).is_some() {
                     let status = if self.is_current(self.tool, version) {
-                        "全局默认"
+                        VersionSource::Global.label()
                     } else if self.is_installed(self.tool, version) {
-                        "已安装"
+                        VersionStatus::Installed.label()
                     } else {
-                        "缺少可执行文件"
+                        choose("Missing executable", "缺少可执行文件")
                     };
-                    return format!("重新安装 {tool} {version} · {status}");
+                    return format_message!(
+                        "Reinstall {tool} {version} · {status}",
+                        "重新安装 {tool} {version} · {status}"
+                    );
                 }
                 return format!(
                     "{} {tool} {version}",
                     match id {
-                        Install(..) => "安装",
-                        Info(..) => "安装详情",
-                        _ if self.is_current(self.tool, version) => "撤销全局",
-                        _ => "设为默认",
+                        Install(..) => choose("Install", "安装"),
+                        Info(..) => choose("Installation details", "安装详情"),
+                        _ if self.is_current(self.tool, version) =>
+                            choose("Clear default", "撤销全局"),
+                        _ => choose("Set default", "设为默认"),
                     },
                 );
             }
@@ -1737,7 +1822,8 @@ impl App {
                     .unwrap_or_default();
             }
             FolderToggle(i) => {
-                return format!(
+                return format_message!(
+                    "Expand or collapse {}",
                     "展开或收起 {}",
                     self.projects
                         .tree
@@ -1759,7 +1845,11 @@ impl App {
             }
             RemoveSavedProject(i) => {
                 return self.projects.saved.get(i).map_or_else(String::new, |path| {
-                    format!("从我的项目移除 {}", path.display())
+                    format_message!(
+                        "Remove {} from My projects",
+                        "从我的项目移除 {}",
+                        path.display()
+                    )
                 });
             }
         }
@@ -1828,6 +1918,91 @@ impl App {
 mod tests {
     use super::*;
     use std::fs;
+
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn gui_follows_setup_language_on_restart() {
+        const EXPECTED: &str = "CART_GUI_TEST_LOCALE";
+        if let Ok(locale) = std::env::var(EXPECTED) {
+            let mut app = App::new(Err("fixture".into()), Err("fixture".into()), false);
+            let check = |app: &App, language| {
+                let (settings, folder, tool) = match language {
+                    Language::SimplifiedChinese => ("设置", "当前目录", "Go 官方工具链"),
+                    Language::English => ("Settings", "This folder", "Official Go toolchain"),
+                };
+                assert_eq!(app.control_name(Action::Settings), settings);
+                assert_eq!(VersionSource::Current.label(), folder);
+                assert_eq!(app.tools[2].source(), tool);
+            };
+            let (before, after) = match locale.as_str() {
+                "zh-CN" => (Language::SimplifiedChinese, Language::English),
+                "en" => (Language::English, Language::SimplifiedChinese),
+                "blocked" => {
+                    app.page = Page::Settings;
+                    app.apply(Action::SetLanguage(Language::SimplifiedChinese));
+                    check(&app, Language::English);
+                    assert!(app.modal == Some(Modal::SettingsReport));
+                    assert!(!app.settings_report.is_empty());
+                    return;
+                }
+                _ => panic!("unexpected test locale"),
+            };
+            check(&app, before);
+            app.apply(Action::Settings);
+            app.apply(Action::SetLanguage(after));
+            check(&app, after);
+            while app.settings_work {
+                let WorkResult::Settings(reply) =
+                    app.messages.recv_timeout(Duration::from_secs(5)).unwrap()
+                else {
+                    panic!("expected a settings update");
+                };
+                app.receive_settings(reply);
+            }
+            // The first status probe started before the switch. Its old text must not win.
+            assert!(
+                app.setting(0)
+                    .unwrap()
+                    .detail
+                    .contains(choose("Run Setup", "安装程序"))
+            );
+            return;
+        }
+
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("target/gui-locale-{}", std::process::id()));
+        let _cleanup = Cleanup(root.clone());
+        fs::create_dir_all(root.join("setup")).unwrap();
+        let driver = root.join("cart-gui.exe");
+        fs::copy(std::env::current_exe().unwrap(), &driver).unwrap();
+        let file = root.join("setup/cart-language");
+        let launch = |locale: &str| {
+            let result = std::process::Command::new(&driver)
+                .arg("gui_follows_setup_language_on_restart")
+                .env(EXPECTED, locale)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stdout)
+            );
+        };
+        fs::create_dir(&file).unwrap();
+        launch("blocked");
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, "zh-CN").unwrap();
+        for (locale, saved) in [("zh-CN", "en"), ("en", "zh-CN")] {
+            launch(locale);
+            assert_eq!(fs::read_to_string(&file).unwrap(), saved);
+        }
+    }
 
     fn local(versions: &[&str], selected: Option<&str>) -> LocalSnapshot {
         let inventory = versions
@@ -1919,8 +2094,8 @@ mod tests {
         app.receive_work();
         assert!(app.can_restore_default());
         assert_eq!(app.status, "已设为默认，请重开终端或 IDE");
-        assert_eq!(app.logs[1], "已刷新本机工具");
-        assert!(app.logs[2].contains("官方版本已刷新"));
+        assert_eq!(app.logs[1], "Local tools refreshed");
+        assert!(app.logs[2].contains("Official releases refreshed"));
 
         let mut snapshot = local(&[], None);
         snapshot.inventory = Err("目录不可用".into());
@@ -1953,7 +2128,7 @@ mod tests {
             app.receive_work();
         };
         complete(&mut app);
-        assert_eq!(app.status, "就绪");
+        assert!(app.status.is_empty());
         assert!(app.just_installed(0, "21"));
         assert_eq!(app.logs.last().unwrap(), "已安装 Java 21");
 
@@ -2102,7 +2277,7 @@ mod tests {
         app.apply(exact_global);
         assert!(app.modal.is_none());
         app.update_local(local(&["21", "22"], None));
-        assert_eq!(app.global_label(0), "未设置");
+        assert_eq!(app.global_label(0), "Not set");
     }
 
     #[test]
@@ -2136,12 +2311,6 @@ mod tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target")
             .join(format!("gui-project-view-{}", std::process::id()));
-        struct Cleanup(PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
         let _cleanup = Cleanup(root.clone());
         let parent = root.join("parent 项目");
         let child = parent.join("child");
@@ -2204,8 +2373,8 @@ mod tests {
         app.apply(Action::Project);
         settle(&mut app);
         assert!(app.projects.saved.is_empty());
-        assert_eq!(app.resolution(0).source, "账户全局");
-        assert_eq!(app.resolution(1).source, "父目录");
+        assert_eq!(app.resolution(0).source, VersionSource::Global);
+        assert_eq!(app.resolution(1).source, VersionSource::Parent);
         assert_eq!(
             app.resolution(1).location.unwrap(),
             parent_file.to_string_lossy()
@@ -2226,12 +2395,12 @@ mod tests {
         assert_eq!(app.draft, "21");
         app.apply(Action::Choice(0));
         settle(&mut app);
-        assert_eq!(app.resolution(0).source, "账户全局");
+        assert_eq!(app.resolution(0).source, VersionSource::Global);
         assert_eq!(fs::read_to_string(&child_file).unwrap(), child_text);
         app.apply(Action::Draft);
         app.apply(Action::Save);
         settle(&mut app);
-        assert_eq!(app.resolution(0).source, "当前目录");
+        assert_eq!(app.resolution(0).source, VersionSource::Current);
         assert_eq!(app.resolution(0).status, VersionStatus::Installed);
         assert_eq!(app.focus, Some(Action::Draft));
         assert!(app.just_saved());
@@ -2241,9 +2410,9 @@ mod tests {
         app.apply(Action::Remove);
         app.apply(Action::Ok);
         settle(&mut app);
-        assert_eq!(app.resolution(0).source, "账户全局");
+        assert_eq!(app.resolution(0).source, VersionSource::Global);
         assert_eq!(fs::read_to_string(&parent_file).unwrap(), parent_text);
-        assert_eq!(app.logs.last().unwrap(), "已移除当前目录覆盖");
+        assert_eq!(app.logs.last().unwrap(), "Folder override removed");
         app.project_note("无法写入项目配置", true);
         app.note("无关后台反馈");
         assert!(app.project_diagnostic().contains("无法写入项目配置"));
@@ -2266,7 +2435,7 @@ mod tests {
         settle(&mut app);
         assert_eq!(app.focus, Some(Action::Folder));
         assert_eq!(app.projects.saved, [parent.clone()]);
-        assert_eq!(app.resolution(1).source, "当前目录");
+        assert_eq!(app.resolution(1).source, VersionSource::Current);
 
         fs::write(&parent_file, "[invalid").unwrap();
         app.load_project(true);
@@ -2305,7 +2474,7 @@ mod tests {
             app.own_project_entry().and_then(Option::as_deref),
             Some("21")
         );
-        assert!(app.project_diagnostic().contains("重新解析失败"));
+        assert!(app.project_diagnostic().contains("Reload failed"));
         assert_eq!(fs::read_to_string(&parent_file).unwrap(), "[invalid");
 
         // A fresh window reloads the account list. Removing the active entry

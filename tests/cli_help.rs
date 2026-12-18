@@ -7,6 +7,31 @@ use std::fs;
 use support::{CART, Fixture, assert_error};
 
 #[test]
+fn saved_powershell_loader_remains_valid_after_a_language_change() {
+    let fixture = Fixture::new();
+    let executable = fixture.shims.join("cart.exe");
+    let setup = fixture.shims.join("setup");
+    fs::copy(CART, &executable).unwrap();
+    fs::create_dir(&setup).unwrap();
+    let loader = |locale| {
+        fs::write(setup.join("cart-language"), locale).unwrap();
+        let output = fixture
+            .command(&executable)
+            .args(["init", "pwsh", "--daemon"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        output.stdout
+    };
+    let saved = loader("en");
+    assert!(!saved.is_empty());
+    assert!(
+        saved == loader("zh-CN"),
+        "Background cache would reject the saved loader"
+    );
+}
+
+#[test]
 fn help_lists_commands_and_examples_in_both_languages() {
     for (locale, usage_heading, examples_heading, java_usage) in [
         ("en", "Usage", "Examples", "cart list java[@major] --remote"),

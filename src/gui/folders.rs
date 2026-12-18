@@ -1,3 +1,4 @@
+use cart::{choose, format_message};
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
@@ -136,16 +137,16 @@ pub(super) fn read_directories(
     path: &Path,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<Entry>, String> {
-    let entries = fs::read_dir(path).map_err(|error| format!("无法读取目录 · {error}"))?;
+    let read_error =
+        |error| format_message!("Cannot read folder · {error}", "无法读取目录 · {error}");
+    let entries = fs::read_dir(path).map_err(read_error)?;
     let mut children = Vec::new();
     for entry in entries {
         if cancelled() {
-            return Err("已取消".into());
+            return Err(choose("Cancelled", "已取消").into());
         }
-        let entry = entry.map_err(|error| format!("无法读取目录 · {error}"))?;
-        let kind = entry
-            .file_type()
-            .map_err(|error| format!("无法读取目录 · {error}"))?;
+        let entry = entry.map_err(read_error)?;
+        let kind = entry.file_type().map_err(read_error)?;
         if (kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()))
             && !is_hidden_directory(&entry)
         {
