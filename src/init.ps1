@@ -39,6 +39,9 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
         Installed = $payload.installed
         Messages = $payload.messages
         Chinese = $payload.chinese
+        # A cold pipe write can itself take more than 20 ms on a busy CPU.
+        # Share one deadline across all cache misses in a directory change.
+        DirectoryTimeoutMs = 100
         Configs = @{}
         OriginalEnv = @{}
         ActiveEnv = @{}
@@ -148,7 +151,7 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
                 if ($response.Length -lt $end) { [Array]::Resize([ref]$response, $end) }
                 Read-CartPipeBytes $pipe $response $Token $received $end
             }
-            $Token.ThrowIfCancellationRequested()
+            # The cancellable reads completed. A timer firing now must not discard the reply.
             $data = ConvertFrom-Json -AsHashtable -InputObject ([Text.Encoding]::UTF8.GetString($response, 4, $size)) -ErrorAction Stop
             if ($data -isnot [Collections.IDictionary] -or $data.ok -isnot [bool]) { throw $messages.response }
             if (-not $data.ok) { throw ($messages.daemonError -f $data.error) }
@@ -215,7 +218,8 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
         }
         foreach ($name in @($state.OriginalEnv.get_Keys())) {
             if (-not $Variables.ContainsKey($name)) {
-                [Environment]::SetEnvironmentVariable($name, $state.OriginalEnv[$name])
+                # PowerShell otherwise binds a missing value to the empty string.
+                [Environment]::SetEnvironmentVariable($name, ($state.OriginalEnv[$name] ?? [NullString]::Value))
                 $state.OriginalEnv.Remove($name)
             }
         }
@@ -253,7 +257,7 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
                         if ($null -eq $entry -or $entry.Modified -ne $file.LastWriteTimeUtc) {
                             $modified = $file.LastWriteTimeUtc
                             $config = if ($state.PipeName) {
-                                if (-not $budget) { $budget = [Threading.CancellationTokenSource]::new(20) }
+                                if (-not $budget) { $budget = [Threading.CancellationTokenSource]::new($state.DirectoryTimeoutMs) }
                                 if ($file.FullName -eq $UpdatedProject) {
                                     Invoke-CartDaemonRequest project $file.FullName $budget.Token -StartDaemon -Force `
                                         -InvalidateInventory $env:CART_INSTALL_ROOT
@@ -291,7 +295,7 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
                 }
                 $install = if ($state.Installed -and $state.Installed[$tool]) { $state.Installed[$tool][$version] }
                 if (-not $install -and $state.PipeName -and -not $reloaded) {
-                    if (-not $budget) { $budget = [Threading.CancellationTokenSource]::new(20) }
+                    if (-not $budget) { $budget = [Threading.CancellationTokenSource]::new($state.DirectoryTimeoutMs) }
                     $state.Installed = Invoke-CartDaemonRequest inventory $env:CART_INSTALL_ROOT $budget.Token
                     $reloaded = $true
                     $install = if ($state.Installed[$tool]) { $state.Installed[$tool][$version] }
@@ -320,7 +324,8 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
             }
         } catch {
             Set-CartEnvironment
-            $message = if ($budget -and $budget.IsCancellationRequested) {
+            $message = if ($budget -and $budget.IsCancellationRequested -and
+                $_.Exception.GetBaseException() -is [OperationCanceledException]) {
                 $state.Messages.timeout
             } elseif ($state.Chinese -and $_.TargetObject -isnot [string]) {
                 $state.Messages.operationFailed -f ('0x{0:X8}' -f $_.Exception.HResult)

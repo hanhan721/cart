@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string]$InstallRoot,
     [long]$AffinityMask,
     [string]$ChildProject,
+    [string]$ColdFirstProject,
     [string]$Loader,
     [switch]$Measure
 )
@@ -13,16 +14,35 @@ $exe = (Resolve-Path -LiteralPath $Cart).Path
 $env:CART_INSTALL_ROOT = (Resolve-Path -LiteralPath $InstallRoot).Path
 if ($AffinityMask) { [Diagnostics.Process]::GetCurrentProcess().ProcessorAffinity = [IntPtr]$AffinityMask }
 
-function Assert-Java([string]$Expected) {
+function Assert-Java([string]$Expected, [switch]$PathOnly) {
     $java = (Get-Command java.exe -CommandType Application -TotalCount 1).Source
     if ((Split-Path -Leaf $env:JAVA_HOME) -ne $Expected -or
         $env:JAVA_HOME -ne $env:JDK_HOME -or $java -ne (Join-Path $env:JAVA_HOME 'bin/java.exe')) {
         throw "Expected Java $Expected in $PWD at line $($MyInvocation.ScriptLineNumber), got JAVA_HOME=$env:JAVA_HOME, java=$java"
     }
+    if ($PathOnly) { return }
     $version = & $java -version 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0 -or $version -notmatch ('version "' + [regex]::Escape($Expected) + '"')) {
         throw "Unexpected JDK version: $version"
     }
+}
+
+if ($ColdFirstProject) {
+    $neutral = Split-Path -Parent $ColdFirstProject
+    Set-Location -LiteralPath $neutral
+    Remove-Item -LiteralPath Env:JAVA_HOME, Env:JDK_HOME -ErrorAction Ignore
+    $originalPath = $env:Path
+    . $Loader
+    # Exercise both cache misses before starting a JVM or warming up the shell.
+    $warnings = @(Set-Location -LiteralPath $ColdFirstProject 3>&1)
+    Assert-Java '21.0.1' -PathOnly
+    $warnings += @(Set-Location -LiteralPath $ChildProject 3>&1)
+    Assert-Java '21.0.2'
+    $warnings += @(Set-Location -LiteralPath $neutral 3>&1)
+    if ($warnings.Count -or $null -ne $env:JAVA_HOME -or $null -ne $env:JDK_HOME -or $env:Path -cne $originalPath) {
+        throw "Cold project switching or environment restoration failed: $warnings"
+    }
+    return
 }
 
 if ($ChildProject) {
@@ -65,9 +85,9 @@ function Stop-TestDaemon {
     }
 }
 
-function Start-Fault([bool]$Malformed) {
-    Start-Job -ArgumentList $pipeName, $userSid, $Malformed -ScriptBlock {
-        param($Name, $UserSid, $Malformed)
+function Start-TestServer([string]$Behavior) {
+    Start-Job -ArgumentList $pipeName, $userSid, $Behavior -ScriptBlock {
+        param($Name, $UserSid, $Behavior)
         $sid = [Security.Principal.SecurityIdentifier]::new($UserSid)
         $security = [IO.Pipes.PipeSecurity]::new()
         $security.SetOwner($sid)
@@ -92,7 +112,12 @@ function Start-Fault([bool]$Malformed) {
                 if ($count -eq 0) { return }
                 $offset += $count
             }
-            if ($Malformed) {
+            if ($Behavior -eq 'delayed') {
+                $reply = [Text.Encoding]::UTF8.GetBytes('{"ok":true,"value":{"tools":{"java":"21.0.2"}}}')
+                $bytes = [BitConverter]::GetBytes($reply.Length) + $reply
+                Start-Sleep -Milliseconds 35
+                $server.Write($bytes, 0, $bytes.Length)
+            } elseif ($Behavior -eq 'malformed') {
                 $bytes = [byte[]]@(0, 0, 0, 0)
                 $server.Write($bytes, 0, $bytes.Length)
             }
@@ -232,11 +257,15 @@ try {
     }
 
     Stop-TestDaemon
+    pwsh -NoProfile -File $PSCommandPath -Cart $exe -InstallRoot $env:CART_INSTALL_ROOT `
+        -Loader $loaderFile -ColdFirstProject $first -ChildProject $second
+    if ($LASTEXITCODE -ne 0) { throw 'Cold daemon project switching failed' }
+    Stop-TestDaemon
     $offline = Assert-Fallback $uncached 'daemon is unavailable'
-    $faults = foreach ($malformed in $false, $true) {
+    $faults = foreach ($behavior in 'stall', 'malformed', 'delayed') {
         Set-Location -LiteralPath $first
         Assert-Java '21.0.1'
-        $job = Start-Fault $malformed
+        $job = Start-TestServer $behavior
         try {
             $ready = $false
             foreach ($index in 1..60) {
@@ -244,7 +273,11 @@ try {
                 Start-Sleep -Milliseconds 50
             }
             if (-not $ready) { throw 'Fault provider did not start' }
-            if ($malformed) {
+            if ($behavior -eq 'delayed') {
+                $warnings = @(Set-Location -LiteralPath $uncached 3>&1)
+                if ($warnings.Count) { throw "Delayed project reply failed: $warnings" }
+                Assert-Java '21.0.2'
+            } elseif ($behavior -eq 'malformed') {
                 $budget = [Threading.CancellationTokenSource]::new(500)
                 try {
                     try {

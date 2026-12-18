@@ -29,9 +29,16 @@ function Assert-Java($Version) {
 }
 
 if ($ChildDir) {
+    Remove-Item -LiteralPath Env:JAVA_HOME -ErrorAction Ignore
+    $env:JDK_HOME = ''
+    $originalJdk = $env:JDK_HOME
     Set-Location -LiteralPath $ChildDir
     Invoke-Expression (Get-CartInit)
     Assert-Java '25.0.2'
+    Set-Location -LiteralPath (Split-Path -Parent $ChildDir)
+    if ($null -ne $env:JAVA_HOME -or $env:JDK_HOME -cne $originalJdk) {
+        throw 'Leaving the project did not restore the original unset and empty Java variables'
+    }
     exit 0
 }
 

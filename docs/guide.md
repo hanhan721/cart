@@ -323,7 +323,7 @@ $env:CART_INSTALL_ROOT = 'D:\tools\cart'
 . 'D:\tools\cart\activate.ps1'
 ```
 
-后台通过命名管道提供服务，关闭终端后可继续运行。切换目录时先查会话缓存。需要请求后台时，切目录的等待预算为 20 ms，激活和 `cart refresh` 为 500 ms。这些值是超时设置。若提示环境未完整应用，进入目标目录后执行 `cart refresh` 再检查。
+后台通过命名管道提供服务，关闭终端后可继续运行。切换目录时先查会话缓存。需要查询后台时，同一次目录切换中的请求共用 100 ms 超时上限。激活和 `cart refresh` 的超时上限为 500 ms。若提示环境未完整应用，进入目标目录后执行 `cart refresh` 再检查。
 
 ### cart refresh
 
