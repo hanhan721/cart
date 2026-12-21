@@ -4,6 +4,7 @@ use crate::{Result, choose, doctor, tools};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 pub(super) struct Destination<'a> {
     root: &'a Path,
@@ -182,12 +183,44 @@ pub(super) fn lock_installation(cache: &Path, tool: &str, version: &str) -> Resu
     }
 }
 
+// A handle in a freshly probed directory can briefly prevent a Windows rename.
+// Retry only the failed move, keeping the installation lock and any backup intact.
+fn rename_directory(source: &Path, target: &Path) -> io::Result<()> {
+    let started = Instant::now();
+    let mut retries_ms = Vec::new();
+    let mut delays = [50, 100, 200, 400, 800].into_iter();
+    while let Err(error) = fs::rename(source, target) {
+        // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
+        if matches!(error.raw_os_error(), Some(5 | 32 | 33))
+            && let Some(delay) = delays.next()
+        {
+            std::thread::sleep(Duration::from_millis(delay));
+            retries_ms.push(started.elapsed().as_millis());
+            continue;
+        }
+        let mut message = crate::format_message!(
+            "Could not rename directory {} -> {}: {error}",
+            "无法重命名目录 {} -> {}：{error}",
+            source.display(),
+            target.display(),
+        );
+        if !retries_ms.is_empty() {
+            message.push_str(&crate::format_message!(
+                " (retried at {retries_ms:?} ms)",
+                "（已在第 {retries_ms:?} 毫秒重试）",
+            ));
+        }
+        return Err(io::Error::new(error.kind(), message));
+    }
+    Ok(())
+}
+
 pub(super) fn recover(destination: &Path, backup: &Path) -> io::Result<()> {
     if backup.try_exists()? {
         if installation_exists(destination)? {
             remove_directory(backup)?;
         } else {
-            fs::rename(backup, destination)?;
+            rename_directory(backup, destination)?;
         }
     }
     Ok(())
@@ -219,7 +252,7 @@ pub(super) fn publish(
     existing: bool,
 ) -> Result<()> {
     if existing {
-        fs::rename(destination, backup).map_err(|error| {
+        rename_directory(destination, backup).map_err(|error| {
             format!(
                 "{} {}: {error}",
                 choose(
@@ -230,8 +263,8 @@ pub(super) fn publish(
             )
         })?;
     }
-    if let Err(error) = fs::rename(home, destination) {
-        if existing && let Err(restore) = fs::rename(backup, destination) {
+    if let Err(error) = rename_directory(home, destination) {
+        if existing && let Err(restore) = rename_directory(backup, destination) {
             return Err(format!(
                 "{} {error}; {} {}: {restore}",
                 choose("Could not publish:", "无法落位："),

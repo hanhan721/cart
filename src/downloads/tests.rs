@@ -332,6 +332,33 @@ fn paginates_and_prefers_newest_build_of_exact_match() {
 }
 
 #[test]
+fn publish_survives_a_short_lock_on_the_staged_runtime() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let temp = Temp::new();
+    let stage = temp.0.join(".cart-stage-26.15.0/node-v26.15.0-win-x64");
+    let destination = temp.0.join("26.15.0");
+    fs::create_dir_all(&stage).unwrap();
+    fs::write(stage.join("node.exe"), "runtime").unwrap();
+    let locked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1 | 2) // Allow reads and writes, but not deletion or renaming.
+        .open(stage.join("node.exe"))
+        .unwrap();
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(235));
+        drop(locked);
+    });
+    let result = publish(&stage, &destination, &temp.0.join("backup"), false);
+    release.join().unwrap();
+    result.unwrap();
+    assert_eq!(
+        fs::read_to_string(destination.join("node.exe")).unwrap(),
+        "runtime"
+    );
+}
+
+#[test]
 fn failed_replacement_and_interrupted_swap_restore_old_installation() {
     let temp = Temp::new();
     let destination = temp.0.join("21.0.2");
