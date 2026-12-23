@@ -11,8 +11,26 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub fn user_state_file(name: &str) -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .map(|profile| PathBuf::from(profile).join(".local").join("share"))
+        })?;
+    Some(base.join("Cart").join(name))
+}
+
+pub fn saved_projects_path() -> Option<PathBuf> {
+    user_state_file("projects.txt")
+}
+
 #[cfg(windows)]
 pub fn saved_projects(file: &Path) -> Result<Vec<PathBuf>, String> {
+    saved_project_entries(file)?.into_iter().collect()
+}
+
+pub(crate) fn saved_project_entries(file: &Path) -> Result<Vec<Result<PathBuf, String>>, String> {
     let text = match fs::read_to_string(file) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -24,20 +42,22 @@ pub fn saved_projects(file: &Path) -> Result<Vec<PathBuf>, String> {
             ));
         }
     };
-    text.lines()
-        .map(|line| {
+    Ok(text
+        .lines()
+        .enumerate()
+        .map(|(index, line)| {
             let path = PathBuf::from(line);
             if path.is_absolute() {
                 Ok(path)
             } else {
-                Err(choose(
-                    "Cannot read saved projects · Invalid folder path.",
-                    "无法读取我的项目 · 列表包含无效路径。",
-                )
-                .into())
+                let line = index + 1;
+                Err(format_message!(
+                    "Invalid saved project folder on line {line}.",
+                    "我的项目第 {line} 行的目录无效。"
+                ))
             }
         })
-        .collect()
+        .collect())
 }
 
 #[cfg(windows)]

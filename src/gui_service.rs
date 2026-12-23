@@ -28,6 +28,7 @@ pub use crate::downloads::gui_catalog::{
     OfficialPackage, RefreshReport, ReleaseCatalog, cached_official_releases,
     official_install_path, refresh_official_releases,
 };
+pub use crate::uninstall::UninstallPreview;
 pub mod install {
     pub use crate::downloads::gui_task::{
         Completion, Event, InstallRequest, InstallTask, Item, Outcome, Stage,
@@ -246,6 +247,25 @@ pub fn unset_global(tool: &str, expected_bin: &str) -> std::result::Result<bool,
     let tool = tools::tool_name(tool)
         .ok_or_else(|| choose("Invalid tool name.", "工具名称无效。").to_owned())?;
     user_env::unset(&tool, Some(expected_bin)).map_err(|error| display_error(&*error))
+}
+
+pub fn uninstall_preview(
+    root: &Path,
+    tool: &str,
+    version: &str,
+    directory: Option<&Path>,
+) -> std::result::Result<UninstallPreview, String> {
+    crate::uninstall::preview(root, tool, version, directory)
+        .map_err(|error| display_error(&*error))
+}
+
+pub fn uninstall(
+    root: &Path,
+    preview: &UninstallPreview,
+) -> std::result::Result<Option<String>, String> {
+    crate::uninstall::remove(root, preview)
+        .map(|removal| removal.warning)
+        .map_err(|error| display_error(&*error))
 }
 
 #[cfg(test)]

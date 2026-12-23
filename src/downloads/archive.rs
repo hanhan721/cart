@@ -38,7 +38,7 @@ impl<'a> Destination<'a> {
         fs::create_dir_all(&tool_dir)?;
         let lock = lock_installation(&cache, tool, version)?;
         let path = tool_dir.join(version);
-        let backup = tool_dir.join(format!(".cart-backup-{version}"));
+        let backup = backup_path(&tool_dir, version);
         recover(&path, &backup)?;
         let existing = installation_exists(&path)?;
         if existing && !reinstall {
@@ -185,7 +185,7 @@ pub(super) fn lock_installation(cache: &Path, tool: &str, version: &str) -> Resu
 
 // A handle in a freshly probed directory can briefly prevent a Windows rename.
 // Retry only the failed move, keeping the installation lock and any backup intact.
-fn rename_directory(source: &Path, target: &Path) -> io::Result<()> {
+pub(crate) fn rename_directory(source: &Path, target: &Path) -> io::Result<()> {
     let started = Instant::now();
     let mut retries_ms = Vec::new();
     let mut delays = [50, 100, 200, 400, 800].into_iter();
@@ -213,6 +213,10 @@ fn rename_directory(source: &Path, target: &Path) -> io::Result<()> {
         return Err(io::Error::new(error.kind(), message));
     }
     Ok(())
+}
+
+pub(crate) fn backup_path(tool_dir: &Path, version: &str) -> PathBuf {
+    tool_dir.join(format!(".cart-backup-{version}"))
 }
 
 pub(super) fn recover(destination: &Path, backup: &Path) -> io::Result<()> {

@@ -30,6 +30,8 @@ mod shims;
 #[cfg(windows)]
 mod tool_exec;
 #[cfg(windows)]
+mod uninstall;
+#[cfg(windows)]
 mod user_env;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -624,6 +626,7 @@ fn help() -> &'static str {
   cart install
   cart install <tool>@<version> [--exact] [--reinstall]
   cart import <tool>@<full.version> <ZIP> [--sha256 <digest>] [--reinstall]
+  cart uninstall <tool>@<version> [--yes]
   cart use [-g] <tool>@<version>
   cart use -g <tool>@<version> --allow-env-overwrite
   cart unuse [-g] <tool>
@@ -637,6 +640,7 @@ Examples
   cart list java@21 --remote              # Show available Java 21 releases
   cart install                            # Install tools from local cart.toml
   cart install java@21                    # Install the latest Java 21 release
+  cart uninstall java@17.0.12             # Remove an installed Java version
   cart use java@21                        # Select Java 21 for this project
   cart exec java@21 -- java --version     # Run once with installed Java 21",
         r"用法
@@ -649,6 +653,7 @@ Examples
   cart install
   cart install 工具@版本 [--exact] [--reinstall]
   cart import 工具@完整版本 ZIP路径 [--sha256 摘要] [--reinstall]
+  cart uninstall 工具@版本 [--yes]
   cart use [-g] 工具@版本
   cart use -g 工具@版本 --allow-env-overwrite
   cart unuse [-g] 工具
@@ -662,6 +667,7 @@ Examples
   cart list java@21 --remote              # 查看可安装的 Java 21 版本
   cart install                            # 按当前目录的 cart.toml 安装工具
   cart install java@21                    # 安装最新的 Java 21 版本
+  cart uninstall java@17.0.12             # 卸载本机已安装的 Java 版本
   cart use java@21                        # 为当前项目选择 Java 21
   cart exec java@21 -- java --version     # 用已安装的 Java 21 临时运行一次",
     )
@@ -670,7 +676,7 @@ Examples
 fn run(args: &[String]) -> Result<()> {
     if matches!(
         args.first().map(String::as_str),
-        Some("list" | "use" | "unuse" | "doctor" | "install")
+        Some("list" | "use" | "unuse" | "doctor" | "install" | "uninstall")
     ) && !args.iter().any(|v| v == "--plain" || v == "--remote")
         && let Ok(root) = install_root()
         && let Ok(set) = tools::load_rules(&root)
@@ -696,6 +702,14 @@ fn run(args: &[String]) -> Result<()> {
         ["install"] => downloads::install_project(),
         #[cfg(windows)]
         ["install", target, options @ ..] => downloads::install(target, options),
+        #[cfg(windows)]
+        ["uninstall", target] => uninstall::run(target, false),
+        #[cfg(windows)]
+        ["uninstall", target, "--yes"] | ["uninstall", "--yes", target] => {
+            uninstall::run(target, true)
+        }
+        #[cfg(windows)]
+        ["uninstall", ..] => Err(uninstall::usage().into()),
         ["use", "-g", request, "--allow-env-overwrite"]
         | ["use", "-g", "--allow-env-overwrite", request]
         | ["use", request, "-g", "--allow-env-overwrite"]

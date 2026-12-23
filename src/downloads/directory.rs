@@ -5,7 +5,7 @@ use super::{
 use crate::{Result, choose, format_message, tools};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::{self, Read, Write},
     os::windows::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
@@ -27,18 +27,18 @@ fn check(path: &Path) -> Result<()> {
 }
 
 // Deny renames while walking a directory, and inspect the opened object itself.
-fn guard(path: &Path) -> Result<File> {
+pub(crate) fn guard(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err(choose(
-            "The folder or file is a reparse point.",
-            "目录或文件是重解析点。",
-        )
-        .into());
+        return Err(io::Error::other(format_message!(
+            "Unsupported symlink, junction or reparse point: {}",
+            "不支持符号链接、目录联接或重解析点：{}",
+            path.display()
+        )));
     }
     Ok(file)
 }
@@ -86,7 +86,7 @@ pub(super) fn validate(
         dir.clone(),
         root.join(".cart-downloads"),
         dir.join(version),
-        dir.join(format!(".cart-backup-{version}")),
+        archive::backup_path(&dir, version),
         dir.join(format!(".cart-stage-{version}")),
     ];
     for (i, path) in paths.iter_mut().enumerate() {
@@ -214,7 +214,7 @@ pub(super) fn import(
     let _directory = guard(&dir)?;
     let _lock = archive::lock_installation(&cache, tool, version)?;
     let path = dir.join(version);
-    let backup = dir.join(format!(".cart-backup-{version}"));
+    let backup = archive::backup_path(&dir, version);
     validate(root, tool, version, source, exe)?;
     archive::recover(&path, &backup).map_err(|e| {
         format_message!(

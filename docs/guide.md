@@ -13,6 +13,7 @@ Cart 在 Windows x64 上管理开发工具。命令行程序是 `cart.exe`，桌
 | 设置 Windows 用户默认版本 | [`cart use -g java@21`](#cart-use) | [工具 → 选择默认版本](#设置和撤销全局默认版本) |
 | 撤销项目选择 | [`cart unuse java`](#cart-unuse) | [项目 → 取消当前目录设置](#为项目选择版本) |
 | 导入本地 ZIP | [`cart import java@21.0.2 'E:\packages\jdk.zip'`](#cart-import) | [工具 → Java → 导入 ZIP](#安装或导入内置工具) |
+| 卸载本机版本 | [`cart uninstall java@17.0.12`](#cart-uninstall) | [工具 → 已安装 → 卸载版本](#卸载本机工具版本) |
 | 管理 Maven 等工具 | [编辑 `tools.toml`](#自定义工具规则) | [自定义 → 添加工具](#添加自定义工具) |
 | 核对实际版本 | [`cart doctor`](#cart-doctor) | [设置 → 项目诊断](#自动切换与项目诊断) |
 | 只为一条命令换版本 | [`cart exec java@25 -- java -version`](#cart-exec) | 在终端执行 |
@@ -102,7 +103,7 @@ maven = { version = "3.9.9" }
 
 以下示例使用 PowerShell。命令格式中的 `<…>` 需要替换，`[…]` 表示可选，`|` 表示任选一项。路径含空格时请加引号。
 
-[`帮助`](#帮助) · [`list`](#cart-list) · [`install`](#cart-install) · [`import`](#cart-import) · [`use`](#cart-use) · [`unuse`](#cart-unuse) · [`exec`](#cart-exec) · [`doctor`](#cart-doctor) · [`init pwsh`](#cart-init-pwsh) · [`refresh`](#cart-refresh)
+[`帮助`](#帮助) · [`list`](#cart-list) · [`install`](#cart-install) · [`import`](#cart-import) · [`uninstall`](#cart-uninstall) · [`use`](#cart-use) · [`unuse`](#cart-unuse) · [`exec`](#cart-exec) · [`doctor`](#cart-doctor) · [`init pwsh`](#cart-init-pwsh) · [`refresh`](#cart-refresh)
 
 ### 帮助
 
@@ -200,6 +201,24 @@ cart import node@22.14.0 'E:\packages\node.zip' --sha256 $digest
 ```
 
 Cart 保留源 ZIP 并记录其摘要。指定 `--sha256` 后，摘要不符会在解压前停止。导入过程只检查目录布局，不运行包中的工具。可导入布局兼容的其他发行版 JDK。已有版本默认跳过，使用 `--reinstall` 可在确认后替换。自定义工具请使用[本地目录导入](#添加自定义工具)。
+
+### cart uninstall
+
+```text
+cart uninstall <工具>@<完整版本> [--yes]
+```
+
+```powershell
+cart uninstall java@17.0.12
+```
+
+删除本机已安装的某个精确版本。版本号必须与安装目录名完全一致；`java@21` 不会匹配 `java@21.0.2`。命令先显示安装目录、占用空间、全局默认状态和已知项目引用，再询问确认。非交互脚本需要显式传入 `--yes`。
+
+- 全局默认版本不能直接卸载。请先执行 [`cart unuse -g <工具>`](#cart-unuse) 或切换到其他版本。
+- Cart 会检查当前目录及上级目录、我的项目和后台缓存中的项目配置。发现引用、读不到配置或项目列表不完整时，确认前会显示详情。
+- 卸载清理该版本的安装目录和安装备份。项目 `cart.toml`、其他版本、下载缓存和 `tools.toml` 均保留。
+- 如果版本目录被占用而无法移动，原目录会保留，关闭占用程序后可重试。若版本已移出但仍有文件待清理，命令返回成功并列出残留路径。关闭占用程序后，在重新安装前运行同一卸载命令即可重试清理。
+- 成功后刷新后台缓存；已激活的 PowerShell 会自动刷新当前会话，如提示未同步可执行 [`cart refresh`](#cart-refresh)。
 
 ### cart use
 
@@ -308,7 +327,7 @@ cart.exe init pwsh | Out-String | Invoke-Expression
 cart.exe init pwsh --daemon | Out-String | Invoke-Expression
 ```
 
-激活后，切换目录会更新 `Path` 和工具声明的变量。离开配置生效的目录时，Cart 移除自己加入的路径，恢复原有变量。项目级 `cart use`、`cart unuse` 以及成功的 `cart install`、`cart import` 也会刷新当前会话。直接运行 `cart.exe` 会绕过负责刷新父会话的 PowerShell 函数。
+激活后，切换目录会更新 `Path` 和工具声明的变量。离开配置生效的目录时，Cart 移除自己加入的路径，恢复原有变量。项目级 `cart use`、`cart unuse` 以及成功的 `cart install`、`cart import`、`cart uninstall` 也会刷新当前会话。直接运行 `cart.exe` 会绕过负责刷新父会话的 PowerShell 函数。
 
 手动部署时可以预生成脚本。以下示例假设 `D:\tools\cart` 已存在，且作为工具目录使用。
 
@@ -392,6 +411,13 @@ cart-gui.exe --project .
 3. 重新打开终端或 IDE。要移除默认值，在 **已安装** 中找到标有「全局默认」的版本，点 **撤销全局** → **确认撤销**。恢复规则与 [`cart unuse -g`](#cart-unuse) 相同。
 
 ![将 Java 设为全局默认版本前，Cart 列出版本变化和将更新的三个环境变量](screenshots/global-preview.png)
+
+### 卸载本机工具版本
+
+1. 打开工具或自定义工具的 **已安装** 列表，点击目标版本行查看安装详情。
+2. 点 **卸载版本**。确认页会显示安装目录、占用空间、全局默认状态、已知项目引用和无法确认的项目。
+3. 核对后点 **确认卸载**。全局默认版本需要先在详情页点 **撤销全局**，或把默认版本切换到其他版本。
+4. 卸载会移除这个版本的安装目录和安装备份，项目配置会保留。若卸载后显示有残留文件，请关闭占用程序，在重新安装前用 `cart uninstall <工具>@<版本>` 重试清理。
 
 ### 为项目选择版本
 

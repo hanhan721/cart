@@ -122,16 +122,20 @@ pub fn preview(tool: &str, installation: &Installation) -> Result<EnvironmentPre
     Ok(plan(&environment, &selections, tool, installation)?.0)
 }
 
-pub fn set(tool: &str, installation: &Installation, expected: &EnvironmentPreview) -> Result<()> {
+pub(crate) fn lock_updates() -> Result<crate::project_lock::NamedLock> {
     let (sid, _) = crate::daemon::identity()?;
+    crate::project_lock::acquire_named(
+        &format!("Global\\cart-user-env-{sid}"),
+        choose(
+            "Timed out waiting to update the user environment",
+            "等待更新用户环境变量超时。",
+        ),
+    )
+}
+
+pub fn set(tool: &str, installation: &Installation, expected: &EnvironmentPreview) -> Result<()> {
     {
-        let _lock = crate::project_lock::acquire_named(
-            &format!("Global\\cart-user-env-{sid}"),
-            choose(
-                "Timed out waiting to update the user environment",
-                "等待更新用户环境变量超时。",
-            ),
-        )?;
+        let _lock = lock_updates()?;
         // A rule edit or removal may have completed while the confirmation was open.
         let root = installation
             .home
@@ -359,15 +363,8 @@ fn broadcast() {
 }
 
 pub fn unset(tool: &str, expected_bin: Option<&str>) -> Result<bool> {
-    let (sid, _) = crate::daemon::identity()?;
     let removed = {
-        let _lock = crate::project_lock::acquire_named(
-            &format!("Global\\cart-user-env-{sid}"),
-            choose(
-                "Timed out waiting to update the user environment",
-                "等待更新用户环境变量超时。",
-            ),
-        )?;
+        let _lock = lock_updates()?;
         let environment = Key::create("Environment", REG_OPTION_NON_VOLATILE)?;
         let selections = Key::create(GLOBAL_TOOLS, REG_OPTION_NON_VOLATILE)?;
         unset_selection(&environment, &selections, tool, expected_bin)?

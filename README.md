@@ -38,6 +38,7 @@ Cart 为每个工具单独查找版本。下图中的 `shop\api` 指定了 Java�
 | 让新开的终端和 IDE 使用同一套默认工具 | `cart use -g java@21` 更新当前用户的 `Path`、`JAVA_HOME` 和 `JDK_HOME`。桌面端可[预览变更和撤销](docs/guide.md#设置和撤销全局默认版本)。 |
 | 用另一版工具临时跑一次 | `cart exec java@25 -- java -version` 用已安装的 Java 25 运行一次，项目配置保持原样。 |
 | 在内网或离线机器上安装 | 可[导入本地 ZIP](docs/guide.md#cart-import)，或给 Maven 等[自定义工具](docs/guide.md#添加自定义工具)导入解压目录。在线下载支持续传和 SHA-256 校验。 |
+| 删除不再使用的工具版本 | `cart uninstall java@17.0.12`，或点击版本行进入详情后点 **卸载版本**。全局默认和项目引用会先检查并提示。 |
 | 排查「选了一个版本，跑的却是另一个」 | `cart list --details` 查看选择来源和路径，`cart doctor` 核对项目工具实际报告的版本。 |
 
 ## 资源占用与性能

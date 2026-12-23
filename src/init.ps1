@@ -379,6 +379,15 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
             }
             return
         }
+        if ($args.Count -ge 2 -and $args[0] -ceq 'uninstall') {
+            & $state.Exe @args
+            $uninstallExit = $LASTEXITCODE
+            if ($uninstallExit -eq 0) {
+                Update-CartEnvironment -StartDaemon -Refresh
+                $global:LASTEXITCODE = $uninstallExit
+            }
+            return
+        }
         if ($args.Count -eq 2 -and $args[0] -ceq 'use') {
             if ($PWD.Provider.Name -ne 'FileSystem') { throw $state.Messages.filesystem }
             $encoded = & $state.Exe --use-tool $args[1]

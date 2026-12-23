@@ -10,25 +10,15 @@ use std::time::{Duration, Instant};
 mod folder_loader;
 use folder_loader::{Loader, Navigation, Response};
 
-fn user_state_file(name: &str) -> Option<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .map(|profile| PathBuf::from(profile).join(".local").join("share"))
-        })?;
-    Some(base.join("Cart").join(name))
-}
-
 fn load_cached_folder() -> Option<PathBuf> {
-    let file = user_state_file("last-folder.txt")?;
+    let file = project::user_state_file("last-folder.txt")?;
     let text = std::fs::read_to_string(file).ok()?;
     let text = text.trim();
     (!text.is_empty()).then(|| folders::clean_path(Path::new(text)))
 }
 
 fn save_cached_folder(path: &Path) {
-    let Some(file) = user_state_file("last-folder.txt") else {
+    let Some(file) = project::user_state_file("last-folder.txt") else {
         return;
     };
     if let Some(parent) = file.parent() {
@@ -225,7 +215,7 @@ pub struct Resolution<'a> {
 
 impl App {
     pub(super) fn initialize_saved_projects(&mut self, explicit: bool) {
-        self.projects.saved_file = user_state_file("projects.txt");
+        self.projects.saved_file = project::saved_projects_path();
         if explicit
             && let Ok(path) = self.projects.directory.clone()
             && let Err(error) = self.projects.save_directory(&path)

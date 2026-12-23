@@ -77,8 +77,18 @@ fn help_lists_commands_and_examples_in_both_languages() {
         );
         assert!(forms.contains(&java_usage.strip_prefix("cart ").unwrap()));
         for command in [
-            "--help", "-h", "list", "install", "import", "use", "unuse", "doctor", "init",
-            "refresh", "exec",
+            "--help",
+            "-h",
+            "list",
+            "install",
+            "import",
+            "uninstall",
+            "use",
+            "unuse",
+            "doctor",
+            "init",
+            "refresh",
+            "exec",
         ] {
             assert!(
                 forms
@@ -100,6 +110,7 @@ fn help_lists_commands_and_examples_in_both_languages() {
                 "cart list java@21 --remote",
                 "cart install",
                 "cart install java@21",
+                "cart uninstall java@17.0.12",
                 "cart use java@21",
                 "cart exec java@21 -- java --version",
             ]

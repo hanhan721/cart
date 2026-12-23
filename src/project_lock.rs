@@ -89,7 +89,7 @@ mod platform {
 }
 
 #[cfg(windows)]
-pub use platform::{acquire, acquire_named, acquire_rules, acquire_shims};
+pub use platform::{NamedLock, acquire, acquire_named, acquire_rules, acquire_shims};
 
 #[cfg(not(windows))]
 pub fn acquire(_path: &std::path::Path) -> crate::Result<std::sync::MutexGuard<'static, ()>> {

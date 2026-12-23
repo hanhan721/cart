@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use url::Url;
 
 mod archive;
+pub(crate) use archive::{backup_path, rename_directory};
 mod directory;
+pub(crate) use directory::guard as guard_path;
 mod cache;
 mod download;
 pub(crate) mod gui_catalog;
@@ -1145,6 +1147,10 @@ fn report_archive_with(root: &Path, tool: &str, version: &str, home: &Path, repo
             official.publisher()
         )),
     }
+}
+
+pub(crate) fn lock_installation(cache: &Path, tool: &str, version: &str) -> Result<File> {
+    archive::lock_installation(cache, tool, version)
 }
 
 pub(crate) fn interactive() -> bool {

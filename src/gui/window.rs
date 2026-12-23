@@ -572,8 +572,10 @@ impl Window {
         self.render_region(None);
     }
     unsafe fn render_region(&mut self, dirty: Option<RECT>) {
-        self.s.global_work =
-            self.a.global_work || self.a.projects.writing || self.a.settings_writing;
+        self.s.global_work = self.a.global_work
+            || self.a.uninstall_working
+            || self.a.projects.writing
+            || self.a.settings_writing;
         self.s.task_work = self.a.task.is_some();
         // Keep the confirmation frame during short operations. Do not delay
         // replacement prompts, cancellation, or the window-close decision.
@@ -1612,7 +1614,7 @@ impl Window {
                     }
                 }
                 if key == VK_ESCAPE {
-                    if self.a.global_work || self.a.settings_writing {
+                    if self.a.global_work || self.a.uninstall_working || self.a.settings_writing {
                         return true;
                     }
                     if self.a.modal.is_some() {

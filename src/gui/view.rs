@@ -2890,6 +2890,12 @@ impl Ui<'_, '_> {
                     true,
                 )
             }
+            Modal::Uninstall => (
+                format_message!("Uninstall {tool} {v}", "卸载 {tool} {v}"),
+                choose("Remove this installed version", "删除本机安装的这个版本"),
+                350.,
+                true,
+            ),
             Modal::SetGlobal { .. } => {
                 if let Some(preview) = &self.a.env_preview
                     && !preview.warnings.is_empty()
@@ -3330,6 +3336,111 @@ impl Ui<'_, '_> {
                 }
                 cancel = choose("Close", "关闭");
             }
+            Modal::Uninstall
+                if self
+                    .a
+                    .uninstall_preview
+                    .as_ref()
+                    .is_some_and(|preview| preview.cleanup_only) =>
+            {
+                self.scroll_text(
+                    r(x, y, cw, content_bottom - y),
+                    choose(
+                        "This version has already been removed. Retry deleting the remaining files.",
+                        "该版本已卸载。可以重试清理残留文件。",
+                    ),
+                );
+                ok = choose("Retry cleanup", "重试清理");
+                cancel = choose("Close", "关闭");
+            }
+            Modal::Uninstall => {
+                if let Some(preview) = self.a.uninstall_preview.clone() {
+                    let mut text = String::new();
+                    text.push_str(&format_message!(
+                        "Install folder: {}\n",
+                        "安装目录：{}\n",
+                        preview.home.display()
+                    ));
+                    text.push_str(&format_message!(
+                        "Size: {}\n",
+                        "占用空间：{}\n",
+                        preview.size_label()
+                    ));
+                    if preview.global_default {
+                        text.push_str(choose(
+                            "\nThis version is the global default. Clear the global default or switch to another version before uninstalling.\n",
+                            "\n该版本是全局默认版本。请先撤销全局默认或切换到其他版本，再卸载。\n",
+                        ));
+                    } else {
+                        text.push_str(choose(
+                            "\nCart will remove only this version folder. Project files are not changed.\n",
+                            "\nCart 只会删除这个版本目录，不会修改项目配置文件。\n",
+                        ));
+                    }
+                    if !preview.references.is_empty() {
+                        text.push_str(&format_message!(
+                            "\nReferenced by {} project(s):\n",
+                            "\n被 {} 个项目引用：\n",
+                            preview.references.len()
+                        ));
+                        for path in &preview.references {
+                            text.push_str(&format!("  {}\n", path.display()));
+                        }
+                        text.push_str(choose(
+                            "Uninstalling will leave these projects pointing to a missing version.\n",
+                            "卸载后这些项目的配置将指向缺失的版本。\n",
+                        ));
+                    } else if preview.reference_errors.is_empty() && preview.unreadable.is_empty() {
+                        text.push_str(choose(
+                            "\nNo known project references.\n",
+                            "\n暂无已知项目引用。\n",
+                        ));
+                    }
+                    if !preview.unreadable.is_empty() {
+                        text.push_str(&format_message!(
+                            "\nCould not verify {} project(s):\n",
+                            "\n无法确认 {} 个项目是否引用该版本：\n",
+                            preview.unreadable.len()
+                        ));
+                        for path in &preview.unreadable {
+                            text.push_str(&format!("  {}\n", path.display()));
+                        }
+                    }
+                    if !preview.reference_errors.is_empty() {
+                        text.push_str(choose(
+                            "\nProject reference check is incomplete:\n",
+                            "\n项目引用检查未完成：\n",
+                        ));
+                        for error in &preview.reference_errors {
+                            text.push_str(&format!("  {error}\n"));
+                        }
+                    }
+                    self.scroll_text(r(x, y, cw, content_bottom - y), &text);
+                    if !preview.global_default {
+                        ok = choose("Uninstall", "确认卸载");
+                    }
+                } else if self.a.uninstall_loading && self.a.uninstall_delay.elapsed() {
+                    self.d.label(
+                        r(x, y, cw, 30.),
+                        choose(
+                            "Checking version and project references…",
+                            "正在检查版本和项目引用…",
+                        ),
+                        Text::BODY,
+                        MUTED,
+                        0,
+                    );
+                } else if self.a.error.is_empty() {
+                    self.d.label(
+                        r(x, y, cw, 30.),
+                        choose("Reading local installation…", "正在读取本机安装…"),
+                        Text::BODY,
+                        MUTED,
+                        0,
+                    );
+                }
+                cancel = choose("Close", "关闭");
+            }
             Modal::SetGlobal { .. } => {
                 let current = self.a.global_label(i);
                 let cell = (cw - 36.) / 2.;
@@ -3578,6 +3689,8 @@ impl Ui<'_, '_> {
             }
             if !ok.is_empty() {
                 let pending = self.a.global_work
+                    || self.a.uninstall_loading
+                    || self.a.uninstall_working
                     || self.a.projects.writing
                     || self.a.local_loading
                         && matches!(
@@ -3586,6 +3699,7 @@ impl Ui<'_, '_> {
                                 | Modal::UndoGlobal
                                 | Modal::Install
                                 | Modal::Import
+                                | Modal::Uninstall
                         );
                 let disabled =
                     pending || matches!(m, Modal::Install | Modal::Import) && self.a.root.is_err();
@@ -3595,8 +3709,13 @@ impl Ui<'_, '_> {
                     if self.a.global_work && self.a.global_delay.elapsed()
                         || self.a.projects.writing && self.a.project_delay.elapsed()
                         || self.a.settings_writing && self.a.settings_delay.elapsed()
+                        || self.a.uninstall_working && self.a.uninstall_delay.elapsed()
                     {
-                        choose("Updating…", "正在更新…")
+                        if self.a.uninstall_working && self.a.uninstall_delay.elapsed() {
+                            choose("Removing…", "正在卸载…")
+                        } else {
+                            choose("Updating…", "正在更新…")
+                        }
                     } else {
                         ok
                     },
@@ -3607,6 +3726,7 @@ impl Ui<'_, '_> {
                         m,
                         Modal::Remove
                             | Modal::UndoGlobal
+                            | Modal::Uninstall
                             | Modal::InstallProgress
                             | Modal::Manage(Dialog::Remove)
                     ) || m == Modal::Import && self.a.overwrite
@@ -3626,21 +3746,37 @@ impl Ui<'_, '_> {
                     r(right - 136. - cancel_width, by, cancel_width, 36.),
                     cancel,
                     "",
-                    if self.a.global_work || self.a.projects.writing || self.a.settings_writing {
+                    if self.a.global_work
+                        || self.a.uninstall_working
+                        || self.a.projects.writing
+                        || self.a.settings_writing
+                    {
                         Button::Disabled
                     } else {
                         Button::Secondary
                     },
                 );
             } else if !cancel.is_empty() {
-                if m == Modal::Info && self.a.is_current(i, &v) {
-                    self.button(
-                        UndoGlobal,
-                        r(right - 218., by, 105., 36.),
-                        choose("Clear default", "撤销全局"),
-                        "",
-                        Button::Accent,
-                    );
+                if m == Modal::Info {
+                    let current = self.a.is_current(i, &v);
+                    if current {
+                        self.button(
+                            UndoGlobal,
+                            r(right - 331., by, 105., 36.),
+                            choose("Clear default", "撤销全局"),
+                            "",
+                            Button::Accent,
+                        );
+                    }
+                    if self.a.selected_installation.is_some() {
+                        self.button(
+                            Uninstall,
+                            r(right - 218., by, 105., 36.),
+                            choose("Uninstall", "卸载版本"),
+                            "",
+                            Button::Secondary,
+                        );
+                    }
                 }
                 self.button(
                     Cancel,
@@ -3880,6 +4016,46 @@ mod tests {
         ui.a.links.finish(407., height - 10.);
         assert_eq!(ui.a.links.selected(id), Some(digest.as_str()));
         assert!(!ui.a.can_open_path(id));
+    }
+
+    #[test]
+    fn gui_uninstall_confirmation_blocks_global_default() {
+        let assets = Assets::new();
+        let frame = Image::blank(600, 455);
+        let draw = Draw {
+            g: frame.graphics(),
+            assets: &assets,
+        };
+        let mut app = App::new(Err("fixture".into()), Err("fixture".into()), false);
+        app.selected = "21.0.2".into();
+        app.uninstall_preview = Some(cart::gui_service::UninstallPreview {
+            tool: "java".into(),
+            version: "21.0.2".into(),
+            home: r"D:\Tools\java\21.0.2".into(),
+            bytes: 1024 * 1024,
+            global_default: false,
+            references: vec![r"D:\work\demo\cart.toml".into()],
+            unreadable: vec![],
+            reference_errors: vec![],
+            cleanup_only: false,
+        });
+        app.open(Modal::Uninstall);
+        let mut ui = Ui {
+            a: &mut app,
+            d: &draw,
+            w: 600.,
+            h: 455.,
+            clip: r(0., 0., 600., 455.),
+        };
+        ui.dialog(Modal::Uninstall, 1.);
+        assert!(ui.a.hits.iter().any(|(id, _)| *id == Ok));
+        assert!(ui.a.hits.iter().any(|(id, _)| *id == Cancel));
+
+        ui.a.hits.clear();
+        ui.a.uninstall_preview.as_mut().unwrap().global_default = true;
+        ui.dialog(Modal::Uninstall, 1.);
+        assert!(ui.a.hits.iter().all(|(id, _)| *id != Ok));
+        assert!(ui.a.hits.iter().any(|(id, _)| *id == Cancel));
     }
 
     #[test]

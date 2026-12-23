@@ -76,6 +76,7 @@ pub enum Action {
     Install(usize, u64),
     Info(usize, u64),
     Global(usize, u64),
+    Uninstall,
     GlobalHelp(Option<usize>),
     Log,
     Cancel,
@@ -132,6 +133,7 @@ pub enum Modal {
     InstallProgress,
     InstallError,
     Info,
+    Uninstall,
     SetGlobal { allow_undo: bool },
     UndoGlobal,
     Import,
@@ -194,6 +196,10 @@ enum LocalUpdate {
     Refresh,
     Global(String),
     Installed(String),
+    Uninstalled {
+        message: String,
+        warning: Option<String>,
+    },
 }
 
 enum WorkResult {
@@ -203,6 +209,12 @@ enum WorkResult {
     Refreshed(usize, RefreshReport),
     Project(project::Reply),
     Settings(settings::Reply),
+    UninstallPreview {
+        tool: String,
+        version: String,
+        result: Result<service::UninstallPreview, String>,
+    },
+    UninstallFinished(Result<Option<String>, String>),
 }
 
 #[derive(Default)]
@@ -245,6 +257,10 @@ pub struct App {
     pub selected_package: Option<OfficialPackage>,
     pub env_preview: Option<service::EnvironmentPreview>,
     pub selected_installation: Option<LocalInstallation>,
+    pub uninstall_preview: Option<service::UninstallPreview>,
+    pub uninstall_loading: bool,
+    pub uninstall_working: bool,
+    pub uninstall_delay: LoadingDelay,
     selected_global_bin: Option<String>,
     previous_default: Option<(String, Option<String>)>,
     pub projects: project::Projects,
@@ -342,6 +358,10 @@ impl App {
             selected_package: None,
             env_preview: None,
             selected_installation: None,
+            uninstall_preview: None,
+            uninstall_loading: false,
+            uninstall_working: false,
+            uninstall_delay: LoadingDelay::default(),
             selected_global_bin: None,
             previous_default: None,
             projects: project::Projects::new(directory),
@@ -413,7 +433,7 @@ impl App {
     }
 
     fn load_local(&mut self, update: LocalUpdate) {
-        if self.local_loading || self.global_work {
+        if self.local_loading || self.global_work || self.uninstall_working {
             return;
         }
         self.local_loading = true;
@@ -467,6 +487,8 @@ impl App {
             || !self.folder_delay.elapsed()
             || self.settings_work
             || self.global_work
+            || self.uninstall_loading
+            || self.uninstall_working
             || self.task.is_some()
             || self.projects.busy()
             || self.catalogs.iter().any(|catalog| catalog.work.is_some())
@@ -532,6 +554,14 @@ impl App {
                                 self.note(message);
                             }
                         }
+                        LocalUpdate::Uninstalled { message, warning } => {
+                            let warnings: Vec<_> = warning.into_iter().chain(errors).collect();
+                            if !warnings.is_empty() {
+                                self.feedback(format!("{message}\n{}", warnings.join("\n")), true);
+                            } else {
+                                self.note(message);
+                            }
+                        }
                         LocalUpdate::Background => self.logs.extend(errors),
                     }
                 }
@@ -548,6 +578,61 @@ impl App {
                 WorkResult::Cached(tool, data) => self.update_catalog(tool, data),
                 WorkResult::Project(reply) => self.receive_project(reply),
                 WorkResult::Settings(reply) => self.receive_settings(reply),
+                WorkResult::UninstallPreview {
+                    tool,
+                    version,
+                    result,
+                } => {
+                    self.uninstall_loading = false;
+                    if self.modal == Some(Modal::Uninstall)
+                        && self.tools[self.tool].id == tool
+                        && self.selected == version
+                    {
+                        match result {
+                            Ok(preview) => self.uninstall_preview = Some(preview),
+                            Err(error) => {
+                                self.logs.push(format_message!(
+                                    "Uninstall check failed · {error}",
+                                    "卸载检查失败 · {error}"
+                                ));
+                                self.error = error;
+                            }
+                        }
+                    }
+                }
+                WorkResult::UninstallFinished(result) => {
+                    self.uninstall_working = false;
+                    match result {
+                        Ok(warning) => {
+                            let tool = self.tools[self.tool].name.clone();
+                            let version = self.selected.clone();
+                            let message = if self
+                                .uninstall_preview
+                                .as_ref()
+                                .is_some_and(|p| p.cleanup_only)
+                            {
+                                format_message!(
+                                    "Retried uninstall cleanup for {tool} {version}",
+                                    "已重试 {tool} {version} 的卸载清理"
+                                )
+                            } else {
+                                format_message!(
+                                    "Uninstalled {tool} {version}",
+                                    "已卸载 {tool} {version}"
+                                )
+                            };
+                            self.dismiss();
+                            self.load_local(LocalUpdate::Uninstalled { message, warning });
+                        }
+                        Err(error) => {
+                            self.logs.push(format_message!(
+                                "Uninstall failed · {error}",
+                                "卸载失败 · {error}"
+                            ));
+                            self.error = error;
+                        }
+                    }
+                }
                 WorkResult::Refreshed(tool, mut report) => {
                     let name = self.tools[tool].name.clone();
                     let failed = !report.failures.is_empty();
@@ -613,6 +698,9 @@ impl App {
         changed |= self.local_delay.poll(self.local_loading, now);
         changed |= self.settings_delay.poll(self.settings_work, now);
         changed |= self.global_delay.poll(self.global_work, now);
+        changed |= self
+            .uninstall_delay
+            .poll(self.uninstall_loading || self.uninstall_working, now);
         changed |= self.project_delay.poll(self.projects.busy(), now);
         changed |= self.folder_delay.poll(
             self.modal == Some(Modal::Folder)
@@ -1050,6 +1138,8 @@ impl App {
         self.focus = self.origin.take();
         self.error.clear();
         self.links = Links::default();
+        self.uninstall_preview = None;
+        self.uninstall_loading = false;
     }
     pub fn detail(&mut self, i: usize, official: bool) {
         self.detail_from_project = self.page == Page::Project;
@@ -1080,7 +1170,10 @@ impl App {
     }
     pub fn apply(&mut self, a: Action) {
         use Action::*;
-        if self.global_work || (self.settings_writing && self.modal.is_some()) {
+        if self.global_work
+            || self.uninstall_working
+            || (self.settings_writing && self.modal.is_some())
+        {
             return;
         }
         if self.projects.writing || self.projects.planning {
@@ -1187,6 +1280,7 @@ impl App {
                 self.active_edit = Some(Search)
             }
             Install(..) | Info(..) | Global(..) => self.select_version(a),
+            Uninstall => self.open_uninstall(),
             Expand => self.expanded = !self.expanded,
             UndoGlobal => {
                 if let Some(global) = self.global(self.tool) {
@@ -1425,6 +1519,72 @@ impl App {
             self.previous_default = previous.map(|v| (self.tools[self.tool].id.clone(), v));
         }
     }
+    fn open_uninstall(&mut self) {
+        if self.modal != Some(Modal::Info) || self.uninstall_working {
+            return;
+        }
+        if self.selected_installation.is_none() {
+            return;
+        }
+        let root = match &self.root {
+            Ok(root) => root.clone(),
+            Err(error) => {
+                self.error.clone_from(error);
+                return;
+            }
+        };
+        let tool = self.tools[self.tool].id.clone();
+        let version = self.selected.clone();
+        let directory = self.projects.directory.as_ref().ok().cloned();
+        let row = self.local[self.tool]
+            .iter()
+            .position(|value| value == &version)
+            .map(|index| self.row_action(index));
+        self.uninstall_preview = None;
+        self.uninstall_loading = true;
+        self.uninstall_delay.start();
+        self.open(Modal::Uninstall);
+        if let Some(row) = row {
+            self.origin = Some(row);
+        }
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            let result = service::uninstall_preview(&root, &tool, &version, directory.as_deref());
+            let _ = sender.send(WorkResult::UninstallPreview {
+                tool,
+                version,
+                result,
+            });
+        });
+    }
+
+    fn confirm_uninstall(&mut self) {
+        if self.uninstall_loading || self.uninstall_working || self.local_loading {
+            return;
+        }
+        let Some(preview) = self.uninstall_preview.clone() else {
+            return;
+        };
+        if preview.global_default {
+            return;
+        }
+        let root = match &self.root {
+            Ok(root) => root.clone(),
+            Err(error) => {
+                self.error.clone_from(error);
+                return;
+            }
+        };
+        self.uninstall_working = true;
+        self.uninstall_delay.start();
+        self.error.clear();
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            let result = service::uninstall(&root, &preview);
+            let _ = sender.send(WorkResult::UninstallFinished(result));
+        });
+    }
+
     fn select_version(&mut self, action: Action) {
         let Some(i) = self.row_index(action) else {
             return;
@@ -1585,6 +1745,10 @@ impl App {
                 self.change_global(true);
                 return;
             }
+            Uninstall => {
+                self.confirm_uninstall();
+                return;
+            }
             Rules => {
                 self.save_rules();
                 return;
@@ -1722,6 +1886,7 @@ impl App {
             PathLink(id) => return self.links.value(id).into(),
             GlobalHelp(_) => global_hint(),
             UndoGlobal => choose("Clear global default", "撤销全局设置"),
+            Uninstall => choose("Uninstall version", "卸载版本"),
             Rules => choose("Edit tools.toml", "编辑 tools.toml"),
             Shims if self.showing_inline(id) => choose("Synced", "已同步"),
             Shims => choose("Sync launchers", "同步命令启动器"),
@@ -2176,6 +2341,55 @@ mod tests {
         assert!(!app.can_open_path(PathId::Target));
         app.selected = "21.0.9".into();
         assert!(app.can_open_path(PathId::Target));
+    }
+
+    #[test]
+    fn gui_uninstall_confirms_then_refreshes_the_inventory() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("target/gui-uninstall-{}", std::process::id()));
+        let _cleanup = Cleanup(root.clone());
+        let home = root.join("java/21.0.2");
+        let exe = home.join("bin/java.exe");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, b"fixture").unwrap();
+        let install = LocalInstallation {
+            home: home.clone(),
+            exe,
+            home_env: vec!["JAVA_HOME".into()],
+            executable_exists: true,
+        };
+        let snapshot = LocalSnapshot {
+            custom: Default::default(),
+            inventory: Ok(BTreeMap::from([(
+                "java".into(),
+                BTreeMap::from([("21.0.2".into(), install.clone())]),
+            )])),
+            globals: Ok(BTreeMap::new()),
+        };
+        let mut app = App::new(Ok(root.clone()), Err("fixture".into()), false);
+        app.update_local(snapshot);
+        app.page = Page::Detail;
+        app.selected = "21.0.2".into();
+        app.selected_installation = Some(install);
+        app.open(Modal::Info);
+        app.apply(Action::Uninstall);
+        assert!(app.modal == Some(Modal::Uninstall));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.uninstall_loading && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+            app.receive_work();
+        }
+        assert!(app.uninstall_preview.is_some());
+        assert!(!app.uninstall_preview.as_ref().unwrap().global_default);
+        app.apply(Action::Ok);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while (app.uninstall_working || app.local_loading) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+            app.receive_work();
+        }
+        assert!(app.modal.is_none());
+        assert!(!home.exists());
+        assert!(app.status.contains("Uninstalled"), "{}", app.status);
     }
 
     #[test]
