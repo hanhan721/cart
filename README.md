@@ -6,7 +6,7 @@
 
 [快速开始](#快速开始) · [使用手册](docs/guide.md) · [CLI 命令](docs/guide.md#命令行参考) · [GUI 操作](docs/guide.md#桌面操作) · [资源占用与性能](#资源占用与性能) · [Apache 2.0](LICENSE)
 
-![Cart 本机工具页，四张卡片分别显示 Java、Node.js、Go 和 Python 的已安装版本数及全局默认值](docs/screenshots/tools.png)
+![Cart 桌面应用演示：在本机工具页查看 Java、Node.js、Go 和 Python 的已安装版本，并在项目页为 cart-test 切换 Node.js 版本](docs/screenshots/gui.gif)
 
 ## 快速开始
 
@@ -24,6 +24,8 @@ cart exec -- java -version
 ```
 
 两种方式都会把选中的**精确版本**写入当前目录的 `cart.toml`。将它提交到仓库后，团队成员在该文件所在目录运行 `cart install` 即可补齐缺少的内置工具。
+
+![Cart 命令行演示：在 PowerShell 中运行 cart list 查看当前项目与全局版本，安装 Java 11，并用 cart use java@25 将当前项目的 Java 版本设为 25](docs/screenshots/cli.gif)
 
 ## 按项目管理工具版本
 
