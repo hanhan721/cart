@@ -125,17 +125,50 @@ pub(crate) fn builtin_rules() -> BTreeMap<String, Rule> {
             "python".into(),
             Rule::new("python.exe", &["--version"], &[]),
         ),
+        (
+            "maven".into(),
+            Rule::new("bin/mvn.cmd", &["--version"], &["MAVEN_HOME"]),
+        ),
+        (
+            "gradle".into(),
+            Rule::new("bin/gradle.bat", &["--version"], &["GRADLE_HOME"]),
+        ),
+        ("pnpm".into(), Rule::new("pnpm.exe", &["--version"], &[])),
+        ("bun".into(), Rule::new("bun.exe", &["--version"], &[])),
     ])
+}
+
+pub(crate) const PROMOTED_TOOLS: [&str; 4] = ["maven", "gradle", "pnpm", "bun"];
+pub(crate) const BUILTIN_ADOPTIONS: &str = "cart-builtin";
+
+fn accepts_legacy_builtin(doc: &toml_edit::DocumentMut, name: &str) -> bool {
+    PROMOTED_TOOLS.contains(&name)
+        && !doc
+            .get(BUILTIN_ADOPTIONS)
+            .and_then(toml_edit::Item::as_table_like)
+            .and_then(|tools| tools.get(name))
+            .is_some_and(|item| item.as_bool() == Some(true))
+}
+
+pub(crate) fn legacy_builtin_ids(doc: &toml_edit::DocumentMut) -> BTreeSet<String> {
+    doc.get("tools")
+        .and_then(toml_edit::Item::as_table_like)
+        .into_iter()
+        .flat_map(|table| table.iter())
+        .map(|(name, _)| name.to_ascii_lowercase())
+        .filter(|name| accepts_legacy_builtin(doc, name))
+        .collect()
 }
 
 pub const ICONS: &[&str] = &[
     "rust", "php", "ruby", "kotlin", "scala", "dart", "zig", "lua", "bun", "deno", "maven",
-    "gradle", "cmake", "llvm", "gcc", "ffmpeg",
+    "gradle", "pnpm", "cmake", "llvm", "gcc", "ffmpeg",
 ];
 
 pub struct RuleSet {
     pub effective: BTreeMap<String, Rule>,
     pub errors: Vec<(String, String)>,
+    pub(crate) legacy_builtins: BTreeSet<String>,
 }
 
 pub(crate) fn rules(root: &Path) -> Result<BTreeMap<String, Rule>> {
@@ -164,6 +197,7 @@ pub(crate) fn inspect(path: &Path, text: &str) -> RuleSet {
     let mut result = RuleSet {
         effective: builtin_rules(),
         errors: vec![],
+        legacy_builtins: BTreeSet::new(),
     };
     let doc = match parse_project(path, text) {
         Ok(doc) => doc,
@@ -181,6 +215,7 @@ pub(crate) fn inspect(path: &Path, text: &str) -> RuleSet {
         result.errors.push((String::new(), rule_error("", "tools")));
         return result;
     };
+    result.legacy_builtins = legacy_builtin_ids(&doc);
     let mut counts = BTreeMap::new();
     for (key, _) in table.iter() {
         *counts.entry(key.to_ascii_lowercase()).or_insert(0) += 1;
@@ -192,7 +227,7 @@ pub(crate) fn inspect(path: &Path, text: &str) -> RuleSet {
             || name == "tools.toml"
             || device(key)
             || counts[&name] > 1
-            || result.effective.contains_key(&name)
+            || (result.effective.contains_key(&name) && !result.legacy_builtins.contains(&name))
         {
             result.errors.push((
                 key.into(),

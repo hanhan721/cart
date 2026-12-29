@@ -147,6 +147,9 @@ pub enum Event {
     ConfirmReplace {
         path: String,
     },
+    ConfirmBuiltinMigration {
+        message: String,
+    },
     ItemFinished {
         item: Item,
         outcome: Outcome,
@@ -201,6 +204,9 @@ impl Event {
                 json!({"event": "progress", "done": done, "total": total})
             }
             Self::ConfirmReplace { path } => json!({"event": "confirm_replace", "path": path}),
+            Self::ConfirmBuiltinMigration { message } => {
+                json!({"event": "confirm_builtin_migration", "message": message})
+            }
             Self::ItemFinished { item, outcome } => json!({
                 "event": "item_finished", "item": [item.tool, item.version],
                 "outcome": match outcome { Outcome::Installed => "installed", Outcome::Existing => "existing" }
@@ -243,6 +249,9 @@ impl Event {
             },
             "confirm_replace" => Self::ConfirmReplace {
                 path: serde_json::from_value(message["path"].take())?,
+            },
+            "confirm_builtin_migration" => Self::ConfirmBuiltinMigration {
+                message: serde_json::from_value(message["message"].take())?,
             },
             "item_finished" => Self::ItemFinished {
                 item: item(message)?,
@@ -495,10 +504,18 @@ impl TaskControl {
     }
 
     pub(super) fn confirm_replace(&self, path: &Path) -> Result<bool> {
-        self.checkpoint()?;
-        self.emit(Event::ConfirmReplace {
+        self.confirm(Event::ConfirmReplace {
             path: path.display().to_string(),
-        })?;
+        })
+    }
+
+    pub(super) fn confirm_builtin_migration(&self, message: String) -> Result<bool> {
+        self.confirm(Event::ConfirmBuiltinMigration { message })
+    }
+
+    fn confirm(&self, event: Event) -> Result<bool> {
+        self.checkpoint()?;
+        self.emit(event)?;
         match self
             .commands
             .lock()

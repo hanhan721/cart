@@ -62,7 +62,7 @@ fn exec(args: &[OsString]) -> Result<i32> {
 }
 
 fn shim(tool: &str, executable: &Path, args: &[OsString]) -> Result<i32> {
-    if !tools::builtin_rules().contains_key(tool)
+    if !shims::is_setup_shim(tool)
         && !tools::rules(&install_root()?)?
             .get(tool)
             .is_some_and(|rule| {

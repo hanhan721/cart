@@ -205,6 +205,53 @@ fn write_zip(path: &Path, entries: &[(&str, &[u8])]) -> String {
     format!("{:x}", Sha256::digest(fs::read(path).unwrap()))
 }
 
+#[test]
+fn builtin_import_replaces_legacy_maven_only_after_confirmation_and_install() {
+    let fixture = Fixture::new();
+    let cart = fixture.shims.join("cart.exe");
+    fs::copy(CART, &cart).unwrap();
+    let rules = fixture.tools.join("tools.toml");
+    let original = "[tools.Maven]\nexe = 'legacy/mvn.cmd'\n[tools.helper]\nexe = 'helper.exe'\n";
+    fs::write(&rules, original).unwrap();
+    let home = fixture.tools.join("maven/3.9.9");
+    fs::create_dir_all(home.join("legacy")).unwrap();
+    fs::write(home.join("legacy/mvn.cmd"), "previous version").unwrap();
+    let project = fixture.project.join("cart.toml");
+    let requirements = "[tools]\nmaven = { version = '3.9.9' }\n";
+    fs::write(&project, requirements).unwrap();
+    let archive = fixture.project.join("maven.zip");
+    let digest = write_zip(&archive, &[("apache-maven/bin/mvn.cmd", b"official layout")]);
+    let start = |digest: &str| {
+        let mut request = zip_request(&archive, "3.9.9", false, Some(digest));
+        request["target"] = "maven@3.9.9".into();
+        Worker::start_command(&mut fixture.command(&cart), json!([request]))
+    };
+    let mut cancelled = start(&digest);
+    let prompt = cancelled.read_until("confirm_builtin_migration");
+    assert!(prompt.last().unwrap()["message"].as_str().unwrap().contains("maven@3.9.9"));
+    assert_eq!(fs::read_to_string(&rules).unwrap(), original);
+    cancelled.send(json!({"command": "replace", "approved": false}));
+    cancelled.finish("cancelled");
+
+    let mut invalid = start(&"0".repeat(64));
+    invalid.read_until("confirm_builtin_migration");
+    invalid.send(json!({"command": "replace", "approved": true}));
+    invalid.finish("failed");
+    assert_eq!(fs::read_to_string(&rules).unwrap(), original);
+    assert!(home.join("legacy/mvn.cmd").is_file());
+
+    let mut accepted = start(&digest);
+    accepted.read_until("confirm_builtin_migration");
+    accepted.send(json!({"command": "replace", "approved": true}));
+    accepted.finish("succeeded");
+    let updated = fs::read_to_string(rules).unwrap();
+    assert!(!updated.contains("[tools.Maven]"));
+    assert!(updated.contains("[tools.helper]"));
+    assert!(home.join("bin/mvn.cmd").is_file());
+    assert!(!home.join("legacy/mvn.cmd").exists());
+    assert_eq!(fs::read_to_string(project).unwrap(), requirements);
+}
+
 fn write_release_cache(path: &Path, asset: &Value) {
     let mut cached = ZipWriter::new(Cursor::new(Vec::new()));
     cached

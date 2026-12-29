@@ -16,6 +16,10 @@ const BUILT_INS: [(&str, &str); 4] = [
     ("python.exe", "python"),
     ("node.exe", "node"),
 ];
+
+pub(crate) fn is_setup_shim(tool: &str) -> bool {
+    BUILT_INS.iter().any(|(_, id)| *id == tool)
+}
 const MANIFEST: &str = "setup/cart-shims.json";
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 const SHA256_ALGORITHM: usize = 0x41;
@@ -83,12 +87,15 @@ pub(crate) fn check_target(name: &str) -> Result<()> {
 }
 
 pub fn refresh() -> Result<()> {
+    refresh_root(&install_root()?)
+}
+
+pub(crate) fn refresh_root(root: &Path) -> Result<()> {
     let executable = env::current_exe()?;
     let application = executable.parent().expect("executable has a parent");
-    let root = install_root()?;
-    tools::check_root(&root)?;
-    let _rules = project_lock::acquire_rules(&root)?;
-    let report = tools::load_rules(&root)?;
+    tools::check_root(root)?;
+    let _rules = project_lock::acquire_rules(root)?;
+    let report = tools::load_rules(root)?;
     let desired = desired_shims(report.effective, &executable)?;
     refresh_shims(&executable, application, desired, report.errors.is_empty())?;
     if !report.errors.is_empty() {

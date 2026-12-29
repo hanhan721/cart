@@ -45,6 +45,12 @@ pub fn saved_rule(file: &RulesFile, id: &str) -> Option<Rule> {
     tools::inspect(&file.path, file.text()).effective.remove(id)
 }
 
+pub fn legacy_builtin_tools(root: &Path) -> Result<Vec<String>, String> {
+    tools::load_rules(root)
+        .map(|rules| rules.legacy_builtins.into_iter().collect())
+        .map_err(|error| display_error(&*error))
+}
+
 // This produces an editable draft. Nothing is removed until the TOML editor saves it.
 pub fn omit_invalid(file: &RulesFile) -> Result<String, String> {
     let errors = tools::inspect(&file.path, file.text()).errors;
@@ -148,6 +154,33 @@ pub fn edit(
 pub(super) fn validate_change(file: &RulesFile, text: &str) -> crate::Result<bool> {
     let old = tools::inspect(&file.path, file.text());
     let new = tools::rules_text(&file.path, text)?;
+    let edited = crate::parse_project(&file.path, text)?;
+    let legacy = tools::legacy_builtin_ids(&edited);
+    if let Some(name) = legacy.difference(&old.legacy_builtins).next() {
+        return Err(format_message!(
+            "{name} is managed as a built-in tool. Choose another identifier.",
+            "{name} 是内置工具，请使用其他标识。"
+        )
+        .into());
+    }
+    if let Some(name) = old.legacy_builtins.difference(&legacy).next() {
+        return Err(format_message!(
+            "Install a built-in {name} release to replace its legacy configuration.",
+            "请安装内置的 {name} 版本来替换旧配置。"
+        )
+        .into());
+    }
+    if file.exists()
+        && let Ok(previous) = crate::parse_project(&file.path, file.text())
+        && previous.get(tools::BUILTIN_ADOPTIONS).map(ToString::to_string)
+            != edited.get(tools::BUILTIN_ADOPTIONS).map(ToString::to_string)
+    {
+        return Err(choose(
+            "Cart manages the built-in tool adoption records.",
+            "内置工具接管记录由 Cart 管理。",
+        )
+        .into());
+    }
     for (name, _) in crate::user_env::list_selections()? {
         if old.effective.contains_key(&name) && !new.contains_key(&name) {
             return Err(format_message!(

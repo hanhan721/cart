@@ -112,7 +112,7 @@ fn directory() -> Result<PathBuf> {
         .to_owned())
 }
 
-pub(super) fn ordinary(path: &Path, directory: bool) -> io::Result<bool> {
+pub(crate) fn ordinary(path: &Path, directory: bool) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(metadata)
             if metadata.file_attributes() & REPARSE_POINT == 0

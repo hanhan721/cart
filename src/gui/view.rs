@@ -2855,10 +2855,16 @@ impl Ui<'_, '_> {
                 let task = self.a.task.as_ref().expect("active install task");
                 let title = if task.close_offer {
                     choose("Quit Cart", "退出 Cart").into()
-                } else if task.replace_path.is_some() {
-                    choose("Replace existing installation?", "确认覆盖已有安装").into()
                 } else {
-                    task.title.clone()
+                    match &task.confirmation {
+                        Some(InstallConfirmation::Files(_)) => {
+                            choose("Replace existing installation?", "确认覆盖已有安装").into()
+                        }
+                        Some(InstallConfirmation::Builtin(_)) => {
+                            choose("Use the built-in tool?", "确认改用内置工具").into()
+                        }
+                        None => task.title.clone(),
+                    }
                 };
                 (title, &task.target, 330., true)
             }
@@ -3188,7 +3194,12 @@ impl Ui<'_, '_> {
                     );
                     ok = choose("Cancel and quit", "取消任务并退出");
                     cancel = choose("Continue", "继续任务");
-                } else if let Some(path) = task.replace_path.clone() {
+                } else if let Some(InstallConfirmation::Builtin(message)) = &task.confirmation {
+                    let message = message.clone();
+                    self.scroll_text(r(x, y, cw, content_bottom - y), &message);
+                    ok = choose("Replace and install", "覆盖配置并安装");
+                } else if let Some(InstallConfirmation::Files(path)) = &task.confirmation {
+                    let path = path.clone();
                     let area = r(
                         x,
                         y + 32.,

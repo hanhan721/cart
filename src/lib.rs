@@ -18,6 +18,8 @@ mod project_lock;
 mod tools;
 
 #[cfg(windows)]
+mod builtin_migration;
+#[cfg(windows)]
 mod daemon;
 #[cfg(windows)]
 mod downloads;
@@ -319,7 +321,9 @@ fn use_tool(request: &str, global: bool, allow_env: bool) -> Result<(String, Inv
     let (tool, request) = tools::request(request)?;
     let root = install_root()?;
     #[cfg(windows)]
-    let managed = downloads::supports(&tool);
+    let managed = downloads::supports(&tool)
+        && (!tools::PROMOTED_TOOLS.contains(&tool.as_str())
+            || !tools::load_rules(&root)?.legacy_builtins.contains(&tool));
     #[cfg(windows)]
     let mut installed = if root.try_exists()? {
         discover(&root)?

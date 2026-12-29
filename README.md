@@ -1,6 +1,6 @@
 # Cart
 
-**Windows x64 上的开发工具版本管理器。** 用桌面应用或命令行安装和切换 Java、Node.js、Go、Python，也能把本机的 Maven 等工具纳入项目配置。
+**Windows x64 上的开发工具版本管理器。** 用桌面应用或命令行安装和切换 Java、Node.js、Go、Python、Maven、Gradle、pnpm 和 Bun，也可以把其他本机工具纳入项目配置。
 
 一个项目用 JDK 17，另一个用 JDK 21？给每个项目选一次版本。启用 PowerShell 自动切换后，进入项目目录时，`java` 和 `JAVA_HOME` 一起切换，离开时恢复原来的环境。
 
@@ -39,9 +39,10 @@ Cart 为每个工具单独查找版本。下图中的 `shop\api` 指定了 Java�
 | 在多个终端间反复切换项目 | PowerShell 先查当前会话的配置缓存。启用[后台加速](docs/guide.md#cart-init-pwsh)后，同一 Windows 登录会话的终端和桌面应用可共享工具清单与项目缓存。 |
 | 让新开的终端和 IDE 使用同一套默认工具 | `cart use -g java@21` 更新当前用户的 `Path`、`JAVA_HOME` 和 `JDK_HOME`。桌面端可[预览变更和撤销](docs/guide.md#设置和撤销全局默认版本)。 |
 | 用另一版工具临时跑一次 | `cart exec java@25 -- java -version` 用已安装的 Java 25 运行一次，项目配置保持原样。 |
-| 在内网或离线机器上安装 | 可[导入本地 ZIP](docs/guide.md#cart-import)，或给 Maven 等[自定义工具](docs/guide.md#添加自定义工具)导入解压目录。在线下载支持续传和 SHA-256 校验。 |
+| 在内网或离线机器上安装 | 可[导入本地 ZIP](docs/guide.md#cart-import)，也可以为[自定义工具](docs/guide.md#添加自定义工具)导入解压目录。在线安装支持续传和发行包校验。 |
 | 删除不再使用的工具版本 | `cart uninstall java@17.0.12`，或点击版本行进入详情后点 **卸载版本**。全局默认和项目引用会先检查并提示。 |
 | 排查「选了一个版本，跑的却是另一个」 | `cart list --details` 查看选择来源和路径，`cart doctor` 核对项目工具实际报告的版本。 |
+| 从桌面端打开项目 | 在项目页打开终端，或用常用 IDE 和 AI 桌面应用打开当前项目。[查看支持的应用](docs/guide.md#快捷启动项目) |
 
 ## 资源占用与性能
 

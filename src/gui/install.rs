@@ -6,13 +6,18 @@ use cart::{choose, format_message};
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
+pub enum InstallConfirmation {
+    Files(String),
+    Builtin(String),
+}
+
 pub struct TaskView {
     worker: InstallTask,
     pub title: String,
     pub target: String,
     pub stage: Stage,
     pub bytes: Option<(u64, Option<u64>)>,
-    pub replace_path: Option<String>,
+    pub confirmation: Option<InstallConfirmation>,
     pub close_offer: bool,
     pub cancelling: bool,
     pub exit_after: bool,
@@ -53,7 +58,7 @@ impl TaskView {
     fn request_cancel(&mut self) {
         if !self.cancelling {
             self.cancelling = true;
-            self.replace_path = None;
+            self.confirmation = None;
             self.worker.cancel();
         }
     }
@@ -110,7 +115,7 @@ impl App {
             target: String::new(),
             stage: Stage::Preparing,
             bytes: None,
-            replace_path: None,
+            confirmation: None,
             close_offer: false,
             cancelling: false,
             exit_after: false,
@@ -142,7 +147,7 @@ impl App {
             task.close_offer = false;
             task.exit_after = true;
             task.request_cancel();
-        } else if task.replace_path.take().is_some() {
+        } else if task.confirmation.take().is_some() {
             task.worker.confirm_replace(true);
         }
         self.overlay_scroll = 0;
@@ -153,7 +158,7 @@ impl App {
         let Some(task) = &mut self.task else { return };
         if task.close_offer {
             task.close_offer = false;
-        } else if task.replace_path.take().is_some() {
+        } else if task.confirmation.take().is_some() {
             task.cancelling = true;
             task.worker.confirm_replace(false);
         } else if !task.committing() {
@@ -236,11 +241,16 @@ impl App {
                 }
                 Event::Progress { done, total } => task.bytes = Some((done, total)),
                 Event::ConfirmReplace { path } if !task.cancelling => {
-                    task.replace_path = Some(path);
+                    task.confirmation = Some(InstallConfirmation::Files(path));
                     self.overlay_scroll = 0;
                     self.focus = Some(Action::Cancel);
                 }
-                Event::ConfirmReplace { .. } => {}
+                Event::ConfirmBuiltinMigration { message } if !task.cancelling => {
+                    task.confirmation = Some(InstallConfirmation::Builtin(message));
+                    self.overlay_scroll = 0;
+                    self.focus = Some(Action::Cancel);
+                }
+                Event::ConfirmReplace { .. } | Event::ConfirmBuiltinMigration { .. } => {}
                 Event::ItemFinished { item, outcome } => match outcome {
                     Outcome::Installed => task.installed.push(item),
                     Outcome::Existing => task.existing += 1,

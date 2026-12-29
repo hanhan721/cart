@@ -20,6 +20,7 @@ mod install;
 mod project;
 #[path = "settings.rs"]
 mod settings;
+pub use install::InstallConfirmation;
 use install::TaskView;
 pub use project::{VersionSource, VersionStatus, startup_directory};
 use service::settings as settings_service;
@@ -1819,7 +1820,7 @@ impl App {
             PathId::Target => match self.modal {
                 Some(Modal::Install) => self.installation(self.tool, &self.selected).is_some(),
                 Some(Modal::InstallProgress) => {
-                    self.task.as_ref().is_some_and(|t| t.replace_path.is_some())
+                    self.task.as_ref().is_some_and(|t| t.confirmation.is_some())
                 }
                 _ => false,
             },
@@ -1877,7 +1878,7 @@ impl App {
             Ok if self
                 .task
                 .as_ref()
-                .is_some_and(|task| task.replace_path.is_some()) =>
+                .is_some_and(|task| task.confirmation.is_some()) =>
             {
                 choose("Replace", "覆盖安装")
             }

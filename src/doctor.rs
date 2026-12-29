@@ -163,7 +163,7 @@ fn reported_version(output: &str) -> Option<&str> {
         }
         if matches!(
             first.to_ascii_lowercase().as_str(),
-            "openjdk" | "java" | "go" | "python"
+            "openjdk" | "java" | "go" | "python" | "gradle"
         ) {
             let second = words.next().unwrap_or_default();
             let candidate = if second == "version" {

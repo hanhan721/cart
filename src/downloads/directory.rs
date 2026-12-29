@@ -51,7 +51,10 @@ fn check_rule(root: &Path, tool: &str, version: &str, exe: &Path) -> Result<()> 
         )
         .into());
     }
-    if super::supports(tool) || !tools::rules(root)?.get(tool).is_some_and(|r| r.exe == exe) {
+    let rules = tools::load_rules(root)?;
+    if (super::supports(tool) && !rules.legacy_builtins.contains(tool))
+        || !rules.effective.get(tool).is_some_and(|rule| rule.exe == exe)
+    {
         return Err(choose(
             "Custom tool rules changed. Refresh and try again.",
             "自定义工具规则已变化，请刷新后重试。",

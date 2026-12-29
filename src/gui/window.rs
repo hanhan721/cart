@@ -583,7 +583,7 @@ impl Window {
             && self.a.modal == Some(Modal::InstallProgress)
             && !self.a.install_delay.elapsed()
             && self.a.task.as_ref().is_some_and(|task| {
-                !task.close_offer && task.replace_path.is_none() && !task.cancelling
+                !task.close_offer && task.confirmation.is_none() && !task.cancelling
             })
         {
             self.a.hits.clear();

@@ -122,6 +122,47 @@ pub fn preview(tool: &str, installation: &Installation) -> Result<EnvironmentPre
     Ok(plan(&environment, &selections, tool, installation)?.0)
 }
 
+pub(crate) fn commit_builtin_migration(
+    tool: &str,
+    installation: &Installation,
+    expected: &EnvironmentPreview,
+    commit_config: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let environment = Key::create("Environment", REG_OPTION_NON_VOLATILE)?;
+    let selections = Key::create(GLOBAL_TOOLS, REG_OPTION_NON_VOLATILE)?;
+    let (current, changes) = plan(&environment, &selections, tool, installation)?;
+    if &current != expected {
+        return Err(choose(
+            "The user environment changed. Confirm again.",
+            "用户环境已变化，请重新确认。",
+        )
+        .into());
+    }
+    let rollback = changes
+        .iter()
+        .rev()
+        .map(|change| Change {
+            key: change.key,
+            name: change.name.clone(),
+            before: change.after.clone(),
+            after: change.before.clone(),
+        })
+        .collect();
+    commit_changes(changes)?;
+    if let Err(error) = commit_config() {
+        if let Err(restore) = commit_changes(rollback) {
+            return Err(crate::format_message!(
+                "{error}. Could not restore the user environment: {restore}",
+                "{error}。未能恢复用户环境：{restore}"
+            )
+            .into());
+        }
+        return Err(error);
+    }
+    broadcast();
+    Ok(())
+}
+
 pub(crate) fn lock_updates() -> Result<crate::project_lock::NamedLock> {
     let (sid, _) = crate::daemon::identity()?;
     crate::project_lock::acquire_named(
@@ -237,6 +278,13 @@ pub fn list_selections() -> Result<Vec<(String, String)>> {
         return Ok(Vec::new());
     };
     list_key_selections(&selections)
+}
+
+pub(crate) fn selection_bin(tool: &str) -> Result<Option<String>> {
+    let Some(selections) = Key::open(GLOBAL_TOOLS)? else {
+        return Ok(None);
+    };
+    Ok(selections.get(tool)?.map(|value| value.text))
 }
 
 fn list_key_selections(selections: &Key) -> Result<Vec<(String, String)>> {

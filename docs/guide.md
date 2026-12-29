@@ -14,7 +14,8 @@ Cart 在 Windows x64 上管理开发工具。命令行程序是 `cart.exe`，桌
 | 撤销项目选择 | [`cart unuse java`](#cart-unuse) | [项目 → 取消当前目录设置](#为项目选择版本) |
 | 导入本地 ZIP | [`cart import java@21.0.2 'E:\packages\jdk.zip'`](#cart-import) | [工具 → Java → 导入 ZIP](#安装或导入内置工具) |
 | 卸载本机版本 | [`cart uninstall java@17.0.12`](#cart-uninstall) | [工具 → 已安装 → 卸载版本](#卸载本机工具版本) |
-| 管理 Maven 等工具 | [编辑 `tools.toml`](#自定义工具规则) | [自定义 → 添加工具](#添加自定义工具) |
+| 安装 Maven 或 Gradle | [`cart install maven@3.9`](#cart-install) | [工具 → 安装版本](#安装或导入内置工具) |
+| 管理额外的工具 | [编辑 `tools.toml`](#自定义工具规则) | [自定义 → 添加工具](#添加自定义工具) |
 | 核对实际版本 | [`cart doctor`](#cart-doctor) | [设置 → 项目诊断](#自动切换与项目诊断) |
 | 只为一条命令换版本 | [`cart exec java@25 -- java -version`](#cart-exec) | 在终端执行 |
 
@@ -85,7 +86,10 @@ maven = { version = "3.9.9" }
 | `node` | Node.js 官方发行版 | `node\22.14.0\node.exe` | 无 |
 | `go` | Go 官方工具链 | `go\1.24.2\bin\go.exe` | 无 |
 | `python` | Python.org 的标准 CPython | `python\3.13.2\python.exe` | 无 |
-| `maven` | 自定义工具，手动导入 | `maven\3.9.9\bin\mvn.cmd` | 按规则设置，如 `MAVEN_HOME` |
+| `maven` | Apache Maven | `maven\3.9.9\bin\mvn.cmd` | `MAVEN_HOME` |
+| `gradle` | Gradle 官方二进制发行包 | `gradle\8.14.3\bin\gradle.bat` | `GRADLE_HOME` |
+| `pnpm` | pnpm 官方 Windows x64 发行包 | `pnpm\10.15.0\pnpm.exe` | 无 |
+| `bun` | Bun 官方 Windows x64 发行包 | `bun\1.3.0\bun.exe` | 无 |
 
 版本号由 1 到 4 段十进制数字组成，以点分隔，各段不带多余前导零。目录名直接使用版本号，例如将旧目录 `java\openjdk-21.0.2` 改为 `java\21.0.2`。手动调整后执行 `cart refresh`。`cart list` 根据目录发现版本，实际程序版本可用 `cart doctor` 核对。
 
@@ -111,9 +115,10 @@ maven = { version = "3.9.9" }
 cart
 cart -h
 cart --help
+cart --version
 ```
 
-三种形式都显示命令格式和常用示例，无需先配置工具目录。`cart.exe` 是可执行文件。激活 PowerShell 集成后，`cart` 还会负责更新当前会话的环境。
+前三条命令显示用法和示例。`cart --version`、`cart -V` 和 `cart version` 输出 Cart 自身版本，均可在配置工具目录之前运行。激活 PowerShell 集成后，`cart` 还会负责更新当前会话的环境。
 
 ### cart list
 
@@ -121,7 +126,7 @@ cart --help
 cart list [-g] [<工具>] [--details]
 cart list [<工具>] --plain
 cart list java[@主版本] --remote
-cart list <go|node|python>[@系列] --remote
+cart list <go|node|python|maven|gradle|pnpm|bun>[@系列] --remote
 ```
 
 ```powershell
@@ -144,7 +149,7 @@ cart list python --remote
 | `--plain` | 仅输出本机版本，每行 `工具@版本<TAB>安装目录`，适合脚本。可按工具过滤，与 `-g`、`--details` 互斥。 |
 | `--remote` | 放在工具参数之后，尝试刷新官方列表。每行按制表符分隔版本、发布方和发布标识。在线查询失败时可能带提示使用缓存。 |
 
-远程列表只支持四种内置工具。`cart list java --remote` 会查询多个 JDK 系列，只看特定系列可用 `java@21`。Java 的远程过滤仅接受主版本，其他工具可以指定数字版本前缀。远程查询单独使用，无需先安装工具。
+远程列表支持内置工具。`cart list java --remote` 会查询多个 JDK 系列，只看特定系列可用 `java@21`。Java 的远程过滤接受主版本，其他工具可以指定数字版本前缀。远程查询可在安装工具前使用。
 
 ### cart install
 
@@ -168,12 +173,20 @@ cart install go@1.20 --exact
 cart install node@22.14.0
 cart install python@3.13.2
 cart install java@21.0.2 --reinstall
+cart install maven@3.9
+cart install gradle@8
+cart install pnpm@10
+cart install bun@1
 ```
 
 - 指定系列时先查询官方列表。如果联网失败但有缓存，交互终端会显示缓存时间和具体版本，确认后继续。非交互调用遇到此情况会停止。
 - `--exact` 按输入的版本号查询，适合 `1.20` 这类本身就是完整版本的请求。精确查询优先使用已有的发布信息。
 - 同版本目录已存在时默认跳过。`--reinstall` 允许替换，覆盖已有目录前仍需交互确认。可同时使用 `--exact` 和 `--reinstall`，两项都放在工具参数之后。
-- 官方安装会展示 ZIP 下载地址和 SHA-256，下载后校验、解压并检查程序自报版本，通过后再放入目标目录。
+- 官方安装会展示下载地址和校验信息。下载后校验发行包，检查安装布局和适用的程序版本，再放入目标目录。Maven 使用 SHA-512。Maven 和 Gradle 的运行需要与所选版本兼容的 Java，可安装后用 `cart doctor` 检查。
+
+#### 从自定义工具切换到内置工具
+
+升级后，已有的 Maven、Gradle、pnpm 或 Bun 自定义规则继续生效。首次主动安装相应的内置版本时，Cart 会预览覆盖操作并要求确认。安装成功后，旧规则从 `tools.toml` 移除，该标识由 Cart 统一管理。兼容的历史版本可继续使用。取消或安装失败时可以继续使用原配置。
 
 #### 续传和重试
 
@@ -394,7 +407,7 @@ cart-gui.exe --project .
 
 ### 安装或导入内置工具
 
-1. 在「工具」页点右上角的 **安装版本**，选择 Java、Node.js、Go 或 Python。也可以打开卡片，切到 **版本库**。
+1. 在「工具」页点右上角的 **安装版本**，选择要安装的内置工具。也可以打开卡片，切到 **版本库**。工具首页优先展示已安装项，向下滚动查看更多卡片。
 2. 首次使用或想查看最新版本时点 **刷新版本库**。平时打开列表和搜索只读本机缓存，不会自动联网刷新。CLI 的 `cart list <工具> --remote` 也能更新这份缓存。
 3. 在搜索框输入 `21` 查看以 `21` 开头的版本。要找某个具体版本，输入完整版本号并打开 **精确匹配**。
 4. 将鼠标移到版本行，点 **安装**。核对版本和安装路径，展开 **查看安装包及校验值** 可查看包信息。若摘要显示待获取，Cart 会在确认后查询。点 **确认安装**，完成后切到 **已安装** 查看。
@@ -438,14 +451,22 @@ cart-gui.exe --project .
 - **一键安装** 按顺序处理当前目录缺少的内置工具。若中途停止，已完成的版本会保留。继承的版本缺失时，点 **前往上级**，在声明它的目录处理。
 - 自定义工具需要手动导入。按行内提示先 **添加工具** 或直接 **导入版本**，版本号应与项目要求一致。导入不会改写项目配置。
 
+### 快捷启动项目
+
+在项目页点 **终端**，以当前项目目录启动终端。Cart 优先使用 Windows Terminal 中的 PowerShell 7.2+，也可以使用独立的 PowerShell 7.2+。在命令行运行 `cart open terminal` 可以打开当前位置的终端。
+
+通过 **打开项目** 可以选择文件资源管理器、IntelliJ IDEA、VS Code、PyCharm、GoLand、Codex App、OpenCode Desktop、Claude Code 或 Antigravity。Cart 支持识别常见安装方式，路径也可以在本机设置中手动指定。桌面应用可用的打开方式取决于其安装版本和协议。应用只支持启动时，请在应用内选择项目目录。
+
+可以添加自己的桌面应用，指定本机程序路径及启动参数。参数中的 `{project}` 表示项目路径，`{name}` 表示目录名。Cart 将项目路径和可用的工具环境传给直接启动的进程。复用已有进程或共享后台的应用会按自身规则决定内部环境。
+
 ### 添加自定义工具
 
-以 Maven 3.9.9 为例，先解压发行包。假设入口为 `D:\packages\apache-maven-3.9.9\bin\mvn.cmd`。
+以内部维护的 Maven 发行包为例，先解压，再为它使用独立标识 `maven-company`。假设入口为 `D:\packages\apache-maven-3.9.9\bin\mvn.cmd`。
 
-1. 在「自定义」页点 **添加工具**，填写工具标识 `maven`、显示名称 `Maven` 和入口文件 `bin/mvn.cmd`。入口使用相对于版本根目录的路径。
+1. 在「自定义」页点 **添加工具**，填写工具标识 `maven-company`、显示名称 `Maven` 和入口文件 `bin/mvn.cmd`。入口使用相对于版本根目录的路径。
 2. 打开 **高级设置**，保留检查参数 `--version`，点 **添加环境变量**，输入 `MAVEN_HOME`，再点 **保存工具**。脚本入口通过 `Path`、PowerShell 集成或 `cart exec` 运行。只有 `.exe` 入口能勾选 **创建命令启动器**。
-3. 打开 Maven 卡片，点 **导入版本**。选择直接包含 `bin` 的 `D:\packages\apache-maven-3.9.9`，核对版本号 `3.9.9`、入口和复制目标，点 **导入版本**。Cart 将目录复制到 `CART_INSTALL_ROOT\maven\3.9.9`，保留源目录。添加规则和导入目录均不会运行 Maven。
-4. 在「项目」页为 Java 和 Maven 各选一个版本。回到该项目的终端，运行 `cart exec -- mvn.cmd -version`，检查 Maven 版本和它实际使用的 Java。
+3. 打开 Maven 卡片，点 **导入版本**。选择直接包含 `bin` 的 `D:\packages\apache-maven-3.9.9`，核对版本号 `3.9.9`、入口和复制目标，点 **导入版本**。Cart 将目录复制到 `CART_INSTALL_ROOT\maven-company\3.9.9`，保留源目录。添加规则和导入目录均不会运行 Maven。
+4. 在「项目」页为 Java 和自定义的 Maven 各选一个版本。回到该项目的终端，运行 `cart exec -- mvn.cmd -version`，检查 Maven 版本和它实际使用的 Java。
 
 ![添加自定义工具时填写 Maven 的标识、显示名称和相对入口 bin/mvn.cmd](screenshots/maven.png)
 
@@ -458,7 +479,7 @@ cart-gui.exe --project .
 也可以直接编辑 `CART_INSTALL_ROOT\tools.toml`，或在「自定义」页右上角点 **⋯** → **高级配置 · tools.toml** → **验证并保存**。下例为 Maven 配置脚本入口，为 PHP 创建 `php.exe` 启动器。
 
 ```toml
-[tools.maven]
+[tools.maven-company]
 display_name = "Maven"
 icon = "maven"
 exe = "bin/mvn.cmd"
@@ -489,6 +510,11 @@ shim = true
 - 在「设置」中分别调整 **PowerShell 自动切换** 和 **后台加速**，然后重新打开 PowerShell。后台按需启动，在同一 Windows 登录会话内共享缓存。关闭后台后桌面仍可直接读取本机工具。
 - 如果开关不可用，点击 **查看详情**，检查程序位置、PowerShell 版本、脚本策略和配置归属。桌面程序只能管理可确认属于当前安装的配置块。安装脚本被改动时，可重新运行安装程序修复。
 - 在「项目」选择要检查的目录，再到「设置」点 **项目诊断**。诊断会运行 [`cart doctor`](#cart-doctor)，检查该目录及上级目录选定的工具。
+- 启用 PowerShell 集成后，输入 `cart` 并按 Tab 可补全命令、参数和工具。版本候选来自本机安装和版本库缓存，补全时不联网。
+
+### 检查 Cart 更新
+
+Cart 会从 GitHub Releases 检查最新正式版本。交互式命令行和桌面端都可以提示新版并给出发布页链接。也可以在设置中点击 **检查更新**，或运行 `cart update --check`。桌面设置可关闭自动检查。
 
 ## 常见问题
 

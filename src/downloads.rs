@@ -779,7 +779,12 @@ fn install_project_at(
         reporter.stdout(progress);
         let releases = Releases::new(&client, Some(&root), official).with_reporter(reporter);
         let selected = install_selection(&releases, version, Lookup::Exact)?;
-        install_selected(&root, &releases, selected.asset, false)?;
+        if matches!(
+            install_selected(&root, &releases, selected.asset, false)?.1,
+            InstallOutcome::Cancelled
+        ) {
+            break;
+        }
     }
     Ok(())
 }
@@ -896,7 +901,11 @@ pub fn offer_install(root: &Path, tool: &str, version: &str) -> Result<String> {
     if !confirm(&prompt)? {
         return Err(choose("Installation cancelled.", "已取消安装。").into());
     }
-    install_selected(root, &releases, selected.asset, false).map(|(version, _)| version)
+    let (version, outcome) = install_selected(root, &releases, selected.asset, false)?;
+    if matches!(outcome, InstallOutcome::Cancelled) {
+        return Err(choose("Installation cancelled.", "已取消安装。").into());
+    }
+    Ok(version)
 }
 
 fn cached_version(tool: &str, asset: &Asset, minutes: u64) -> String {
@@ -924,8 +933,20 @@ fn install_selected(
 ) -> Result<(String, InstallOutcome)> {
     let tool = releases.tool;
     let reporter = releases.reporter;
-    let destination =
-        match Destination::prepare(root, tool.name(), &asset.version, reinstall, reporter)? {
+    let migration = crate::builtin_migration::inspect(root, tool.name(), &asset.version)?;
+    if let Some(migration) = &migration
+        && !confirm_builtin_migration(root, migration, reporter)?
+    {
+        return Ok((asset.version, InstallOutcome::Cancelled));
+    }
+    let destination = match Destination::prepare(
+        root,
+        tool.name(),
+        &asset.version,
+        reinstall,
+        migration.as_ref().map(|migration| migration.replaces_version),
+        reporter,
+    )? {
             Preparation::Ready(destination) => destination,
             Preparation::Existing => return Ok((asset.version, InstallOutcome::Existing)),
             Preparation::Cancelled => return Ok((asset.version, InstallOutcome::Cancelled)),
@@ -971,7 +992,7 @@ fn install_selected(
         result => result,
     }?;
     destination
-        .finish(fetched.file, asset.sha256(), true, reporter)
+        .finish(fetched.file, asset.sha256(), true, migration.as_ref(), reporter)
         .inspect_err(|_| {
             reporter.stderr(format!(
                 "{} {}",
@@ -984,6 +1005,9 @@ fn install_selected(
                 retry_command(tool, &asset.version, reinstall)
             ));
         })?;
+    if migration.is_some() {
+        finish_builtin_migration(root, reporter);
+    }
     if let Err(error) = fs::remove_file(&fetched.path) {
         reporter.warning(format!(
             "{} ({error})",
@@ -991,6 +1015,36 @@ fn install_selected(
         ));
     }
     Ok((asset.version, InstallOutcome::Installed))
+}
+
+fn confirm_builtin_migration(
+    root: &Path,
+    migration: &crate::builtin_migration::Migration,
+    reporter: Reporter,
+) -> Result<bool> {
+    let message = migration.message(root);
+    if let Some(task) = reporter.task {
+        return task.confirm_builtin_migration(message);
+    }
+    if !interactive() {
+        return Err(format!("{message}\n{}", choose(
+            "Replacing the custom configuration requires confirmation in an interactive terminal.",
+            "覆盖自定义配置需要在交互式终端确认。"
+        )).into());
+    }
+    confirm(&format!("{message}\n{}", choose(
+        "Replace the configuration and install?",
+        "是否覆盖配置并安装？"
+    )))
+}
+
+fn finish_builtin_migration(root: &Path, reporter: Reporter) {
+    if let Err(error) = crate::shims::refresh_root(root) {
+        reporter.warning(crate::format_message!(
+            "Built-in tool installed. Run `cart refresh` to synchronize launchers: {error}",
+            "已安装内置工具。请运行 `cart refresh` 同步启动器：{error}"
+        ));
+    }
 }
 
 pub fn import(args: &[OsString]) -> Result<()> {
@@ -1058,7 +1112,20 @@ fn import_at(
     reinstall: bool,
     reporter: Reporter,
 ) -> Result<InstallOutcome> {
-    let destination = match Destination::prepare(root, tool, version, reinstall, reporter)? {
+    let migration = crate::builtin_migration::inspect(root, tool, version)?;
+    if let Some(migration) = &migration
+        && !confirm_builtin_migration(root, migration, reporter)?
+    {
+        return Ok(InstallOutcome::Cancelled);
+    }
+    let destination = match Destination::prepare(
+        root,
+        tool,
+        version,
+        reinstall,
+        migration.as_ref().map(|migration| migration.replaces_version),
+        reporter,
+    )? {
         Preparation::Ready(destination) => destination,
         Preparation::Existing => return Ok(InstallOutcome::Existing),
         Preparation::Cancelled => return Ok(InstallOutcome::Cancelled),
@@ -1072,7 +1139,10 @@ fn import_at(
         )
         .into());
     }
-    destination.finish(file, &digest, false, reporter)?;
+    destination.finish(file, &digest, false, migration.as_ref(), reporter)?;
+    if migration.is_some() {
+        finish_builtin_migration(root, reporter);
+    }
     reporter.stderr(format!(
         "{} cart doctor {tool}@{version}",
         choose("To inspect the imported tool, run", "导入后可运行")

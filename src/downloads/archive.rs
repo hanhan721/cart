@@ -29,6 +29,7 @@ impl<'a> Destination<'a> {
         tool: &'a str,
         version: &str,
         reinstall: bool,
+        confirmed_replacement: Option<bool>,
         reporter: Reporter,
     ) -> Result<Preparation<'a>> {
         reporter.phase(Stage::Preparing)?;
@@ -41,7 +42,15 @@ impl<'a> Destination<'a> {
         let backup = backup_path(&tool_dir, version);
         recover(&path, &backup)?;
         let existing = installation_exists(&path)?;
-        if existing && !reinstall {
+        if confirmed_replacement.is_some_and(|expected| expected != existing) {
+            return Err(choose(
+                "The installation directory changed. Review the replacement again.",
+                "安装目录已变化，请重新确认覆盖。",
+            )
+            .into());
+        }
+        let replace_approved = confirmed_replacement == Some(true);
+        if existing && !reinstall && !replace_approved {
             if !reporter.quiet_stdout {
                 let instruction = choose(
                     "already exists. Use --reinstall to replace it.",
@@ -51,7 +60,7 @@ impl<'a> Destination<'a> {
             }
             return Ok(Preparation::Existing);
         }
-        if existing {
+        if existing && !replace_approved {
             let approved = if let Some(task) = reporter.task {
                 task.confirm_replace(&path)?
             } else {
@@ -91,10 +100,11 @@ impl<'a> Destination<'a> {
         archive: File,
         sha256: &str,
         probe: bool,
+        migration: Option<&crate::builtin_migration::Migration>,
         reporter: Reporter,
     ) -> Result<()> {
         reporter.phase(Stage::Extract)?;
-        let rules = tools::rules(self.root)?;
+        let rules = tools::builtin_rules();
         let rule = &rules[self.tool];
         remove_directory(&self.stage)?;
         fs::create_dir(&self.stage)?;
@@ -117,7 +127,18 @@ impl<'a> Destination<'a> {
             record.sync_all()?;
             drop(record);
             reporter.phase(Stage::Commit)?;
-            publish(&home, &self.path, &self.backup, self.existing)
+            let commit = || publish(&home, &self.path, &self.backup, self.existing);
+            if let Some(migration) = migration {
+                migration.commit(self.root, commit, || {
+                    rename_directory(&self.path, &home)?;
+                    if self.existing {
+                        rename_directory(&self.backup, &self.path)?;
+                    }
+                    Ok(())
+                })
+            } else {
+                commit()
+            }
         })();
         if let Err(error) = result {
             if reporter.task.is_some() {
