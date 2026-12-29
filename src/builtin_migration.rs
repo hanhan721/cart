@@ -41,7 +41,7 @@ pub(crate) fn inspect(root: &Path, tool: &str, version: &str) -> Result<Option<M
     if !tools::PROMOTED_TOOLS.contains(&tool) {
         return Ok(None);
     }
-    let Some((_, _, doc)) = read(root)? else {
+    let Some((file, original, doc)) = read(root)? else {
         return Ok(None);
     };
     let entries = entries(&doc, tool);
@@ -76,15 +76,18 @@ pub(crate) fn inspect(root: &Path, tool: &str, version: &str) -> Result<Option<M
     let bin = user_env::selection_bin(tool)?;
     let global = bin.as_ref().and_then(|bin| {
         user_env::selection_homes(tool, bin).find(|(home, _)| {
-            home.parent()
-                .and_then(Path::parent)
-                .and_then(Path::to_str)
-                .zip(root.to_str())
-                .is_some_and(|(old, current)| user_env::same_path(old, current))
+            home.parent().and_then(Path::parent).is_some_and(|old| {
+                old.to_str()
+                    .zip(root.to_str())
+                    .is_some_and(|(old, current)| user_env::same_path(old, current))
+                    || old.canonicalize().is_ok_and(|old| {
+                        root.canonicalize().is_ok_and(|current| old == current)
+                    })
+            })
         })
     });
     let global = global
-        .map(|(home, selected)| -> Result<_> {
+        .map(|(home, selected)| -> Result<Option<_>> {
             let new = builtin.installation(home.to_owned());
             if selected != version && !new.exe.is_file() {
                 return Err(format_message!(
@@ -93,10 +96,18 @@ pub(crate) fn inspect(root: &Path, tool: &str, version: &str) -> Result<Option<M
                 )
                 .into());
             }
+            let rules = tools::inspect(&file, &original);
+            if !rules.errors.iter().any(|(name, _)| name.eq_ignore_ascii_case(tool))
+                && let Some(old) = rules.effective.get(tool)
+                && old.exe == builtin.exe && old.home_env == builtin.home_env
+            {
+                return Ok(None);
+            }
             let preview = user_env::preview(tool, &new)?;
-            Ok((new, preview))
+            Ok(Some((new, preview)))
         })
-        .transpose()?;
+        .transpose()?
+        .flatten();
     Ok(Some(Migration {
         tool: tool.to_owned(),
         version: version.to_owned(),

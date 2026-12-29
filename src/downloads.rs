@@ -783,7 +783,7 @@ fn install_project_at(
             install_selected(&root, &releases, selected.asset, false)?.1,
             InstallOutcome::Cancelled
         ) {
-            break;
+            return Err(choose("Installation cancelled.", "已取消安装。").into());
         }
     }
     Ok(())

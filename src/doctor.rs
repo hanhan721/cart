@@ -30,6 +30,11 @@ pub fn run(target: Option<&str>) -> Result<()> {
     }
     let root = install_root()?;
     let installed = discover(&root)?;
+    let project_java = selection
+        .iter()
+        .find(|(tool, _, file)| tool == "java" && file.is_some())
+        .and_then(|(_, version, _)| version.as_deref())
+        .and_then(|version| tools::exact(&installed, "java", version).ok());
     let mut failed = false;
     for (tool, version, file) in selection {
         let result = (|| -> Result<bool> {
@@ -39,7 +44,12 @@ pub fn run(target: Option<&str>) -> Result<()> {
                 version.as_deref().expect("explicit version")
             };
             let install = tools::exact(&installed, &tool, version)?;
-            let result = report(&tool, version, install);
+            let java = if matches!(tool.as_str(), "maven" | "gradle") {
+                project_java
+            } else {
+                None
+            };
+            let result = report(&tool, version, install, java);
             #[cfg(windows)]
             crate::downloads::report_archive(&root, &tool, version, &install.home);
             result
@@ -59,9 +69,14 @@ pub fn run(target: Option<&str>) -> Result<()> {
     }
 }
 
-fn report(tool: &str, version: &str, install: &Installation) -> Result<bool> {
+fn report(
+    tool: &str,
+    version: &str,
+    install: &Installation,
+    java: Option<&Installation>,
+) -> Result<bool> {
     println!("{tool}@{version}\t{}", install.exe.display());
-    let actual = detect_version(tool, version, install, false)?;
+    let actual = detect_version(tool, version, install, false, java)?;
     let matches = versions_match(tool, version, &actual);
     if chinese() {
         println!(
@@ -88,7 +103,7 @@ pub(crate) fn verify(
     install: &Installation,
     hide_window: bool,
 ) -> Result<()> {
-    let actual = detect_version(tool, version, install, hide_window)?;
+    let actual = detect_version(tool, version, install, hide_window, None)?;
     if versions_match(tool, version, &actual) {
         return Ok(());
     }
@@ -119,10 +134,11 @@ fn detect_version(
     expected: &str,
     install: &Installation,
     hide_window: bool,
+    java: Option<&Installation>,
 ) -> Result<String> {
     let legacy_args =
         tool == "java" && expected.starts_with("8.") && install.version_args == ["--version"];
-    let (stdout, stderr) = probe(tool, install, legacy_args, hide_window)?;
+    let (stdout, stderr) = probe(tool, install, legacy_args, hide_window, java)?;
     let read_version = |output: &str| {
         (tool == "java")
             .then(|| legacy_java_version(output))
@@ -196,6 +212,7 @@ fn probe(
     install: &Installation,
     legacy_args: bool,
     _hide_window: bool,
+    java: Option<&Installation>,
 ) -> Result<(String, String)> {
     install.check_exe()?;
     let mut command = Command::new(&install.exe);
@@ -214,6 +231,12 @@ fn probe(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(java) = java {
+        java.check_exe()?;
+        for name in &java.home_env {
+            command.env(name, &java.home);
+        }
+    }
     for name in &install.home_env {
         command.env(name, &install.home);
     }

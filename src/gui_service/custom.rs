@@ -55,12 +55,6 @@ pub fn saved_rule(file: &RulesFile, id: &str) -> Option<Rule> {
     tools::inspect(&file.path, file.text()).effective.remove(id)
 }
 
-pub fn legacy_builtin_tools(root: &Path) -> Result<Vec<String>, String> {
-    tools::load_rules(root)
-        .map(|rules| rules.legacy_builtins.into_iter().collect())
-        .map_err(|error| display_error(&*error))
-}
-
 // This produces an editable draft. Nothing is removed until the TOML editor saves it.
 pub fn omit_invalid(file: &RulesFile) -> Result<String, String> {
     let errors = tools::inspect(&file.path, file.text()).errors;
