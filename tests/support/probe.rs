@@ -3,6 +3,27 @@ use std::fs;
 use std::io::{self, Read};
 
 fn main() {
+    if let Some(output) = env::var_os("CART_TEST_TERMINAL_CAPTURE") {
+        let args: Vec<_> = env::args().skip(1).collect();
+        if args.iter().any(|arg| arg == "-NonInteractive") {
+            println!("7.2.0\nFullLanguage\nRemoteSigned\nC:\\profile.ps1");
+        } else {
+            let cwd = env::current_dir().unwrap();
+            let capture = format!(
+                "{}\n{}\n{}\n{}\n{}",
+                cwd.display(),
+                env::var("JAVA_HOME").unwrap(),
+                env::var("JDK_HOME").unwrap(),
+                env::var("PATH").unwrap(),
+                args.join("\n")
+            );
+            let output = std::path::PathBuf::from(output);
+            let temporary = output.with_extension("tmp");
+            fs::write(&temporary, capture).unwrap();
+            fs::rename(temporary, output).unwrap();
+        }
+        return;
+    }
     if let (Some(argument), Ok(version)) = (
         env::args().nth(1),
         fs::read_to_string(env::current_exe().unwrap().with_extension("version")),

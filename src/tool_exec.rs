@@ -48,9 +48,18 @@ fn exec(args: &[OsString]) -> Result<i32> {
         installation.check_exe()?;
         return run_child(program, program_args, &[installation], None);
     }
-    let project = project_selection(&env::current_dir()?, None)?;
+    with_project_installations(&env::current_dir()?, |active| {
+        run_child(program, program_args, active, None)
+    })
+}
+
+pub(crate) fn with_project_installations<T>(
+    directory: &Path,
+    use_installations: impl FnOnce(&[&Installation]) -> Result<T>,
+) -> Result<T> {
+    let project = project_selection(directory, None)?;
     if project.is_empty() {
-        return run_child(program, program_args, &[], None);
+        return use_installations(&[]);
     }
     let installed = discover(&install_root()?)?;
     let mut active = Vec::new();
@@ -58,7 +67,7 @@ fn exec(args: &[OsString]) -> Result<i32> {
         let version = project_version(tool, version.as_deref(), file)?;
         active.push(configured_installation(&installed, tool, version, file)?);
     }
-    run_child(program, program_args, &active, None)
+    use_installations(&active)
 }
 
 fn shim(tool: &str, executable: &Path, args: &[OsString]) -> Result<i32> {

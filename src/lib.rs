@@ -26,6 +26,8 @@ mod downloads;
 #[cfg(windows)]
 pub mod gui_service;
 #[cfg(windows)]
+pub mod project_terminal;
+#[cfg(windows)]
 mod setup_shell;
 #[cfg(windows)]
 mod shims;
@@ -36,7 +38,7 @@ mod uninstall;
 #[cfg(windows)]
 mod user_env;
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 use tools::{Inventory, discover, inventory_data};
 
 fn install_root() -> Result<PathBuf> {
@@ -639,6 +641,7 @@ fn help() -> &'static str {
   cart init pwsh [--daemon]
   cart refresh
   cart exec [<tool>@<version>] -- <program> [args...]
+  cart open terminal
 
 Examples
   cart list                               # Show selections and installed versions
@@ -666,6 +669,7 @@ Examples
   cart init pwsh [--daemon]
   cart refresh
   cart exec [工具@版本] -- <程序> [参数...]
+  cart open terminal
 
 示例
   cart list                               # 查看当前位置的选择和已安装版本
@@ -749,6 +753,8 @@ fn run(args: &[String]) -> Result<()> {
         }
         ["doctor"] => doctor::run(None),
         ["doctor", target] => doctor::run(Some(target)),
+        #[cfg(windows)]
+        ["open", "terminal"] => project_terminal::open(&env::current_dir()?),
         ["init", "pwsh"] => init(false),
         ["init", "pwsh", "--daemon"] => init(true),
         #[cfg(windows)]

@@ -70,6 +70,7 @@ fn help_lists_commands_and_examples_in_both_languages() {
             .map(|line| line.strip_prefix("  cart ").unwrap())
             .collect();
         assert!(forms.contains(&"install"));
+        assert!(forms.contains(&"open terminal"));
         assert!(
             forms
                 .iter()

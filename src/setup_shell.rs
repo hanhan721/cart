@@ -72,7 +72,7 @@ pub(crate) fn profile_command(executable: &Path, startup_notice: bool) -> io::Re
     Ok(code)
 }
 
-fn candidates() -> Vec<PathBuf> {
+pub(crate) fn candidates() -> Vec<PathBuf> {
     let mut paths: Vec<_> = env::var_os("Path")
         .iter()
         .flat_map(env::split_paths)
