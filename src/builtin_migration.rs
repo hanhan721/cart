@@ -130,7 +130,7 @@ pub(crate) fn inspect(root: &Path, tool: &str, version: &str) -> Result<Option<M
 
 impl Migration {
     pub(crate) fn message(&self, root: &Path) -> String {
-        let cart = env!("CARGO_PKG_VERSION");
+        let cart = crate::CART_VERSION;
         let tool = &self.tool;
         let version = &self.version;
         let target = root.join(tool).join(version);

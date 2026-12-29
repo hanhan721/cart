@@ -163,6 +163,16 @@ impl<'a> Destination<'a> {
                     }
                     Ok(())
                 })
+            } else if tools::PROMOTED_TOOLS.contains(&self.tool) {
+                let _rules = crate::project_lock::acquire_rules(self.root)?;
+                if crate::builtin_migration::still_legacy(self.root, self.tool)? {
+                    return Err(choose(
+                        "A custom rule was added. Confirm its replacement before installing.",
+                        "已新增自定义规则，请在确认覆盖后重新安装。",
+                    )
+                    .into());
+                }
+                commit()
             } else {
                 commit()
             }
