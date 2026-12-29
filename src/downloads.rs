@@ -866,14 +866,13 @@ fn print_download(tool: Official, asset: &Asset, reinstall: bool, reporter: Repo
         choose("To resume, run", "续传命令"),
         retry_command(tool, &asset.version, reinstall)
     ));
-    if matches!(asset.format(tool.name()), PackageFormat::Zip) {
-        let reinstall = if reinstall { " --reinstall" } else { "" };
-        reporter.stderr(format!(
-            "{} cart import {target} \"C:\\path\\package.zip\" {} {digest}{reinstall}",
-            choose("For a manually downloaded ZIP, run", "手动下载后导入"),
-            kind.flag()
-        ));
-    }
+    let filename = asset.filename();
+    let reinstall = if reinstall { " --reinstall" } else { "" };
+    reporter.stderr(format!(
+        "{} cart import {target} \"C:\\path\\{filename}\" {} {digest}{reinstall}",
+        choose("For a manually downloaded package, run", "手动下载安装包后导入"),
+        kind.flag()
+    ));
 }
 
 fn retry_command(tool: Official, version: &str, reinstall: bool) -> String {
@@ -1095,10 +1094,10 @@ fn install_selected(
         migration.as_ref().map(|migration| migration.replaces_version),
         reporter,
     )? {
-            Preparation::Ready(destination) => destination,
-            Preparation::Existing => return Ok((asset.version, InstallOutcome::Existing)),
-            Preparation::Cancelled => return Ok((asset.version, InstallOutcome::Cancelled)),
-        };
+        Preparation::Ready(destination) => destination,
+        Preparation::Existing => return Ok((asset.version, InstallOutcome::Existing)),
+        Preparation::Cancelled => return Ok((asset.version, InstallOutcome::Cancelled)),
+    };
     let download_dir = root.join(".cart-downloads");
     if asset.checksum().is_none() {
         reporter.phase(gui_task::Stage::Checksum)?;
@@ -1321,7 +1320,14 @@ fn import_at(
         let (_, digest, file) = download::hash_file(file, kind, reporter)?;
         (digest, file)
     };
-    destination.finish(file, format, (kind, &digest), false, migration.as_ref(), reporter)?;
+    destination.finish(
+        file,
+        format,
+        (kind, &digest),
+        false,
+        migration.as_ref(),
+        reporter,
+    )?;
     if migration.is_some() {
         finish_builtin_migration(root, reporter);
     }

@@ -165,6 +165,23 @@ fn imports_a_standalone_pnpm_executable_under_the_builtin_entry_name() {
 }
 
 #[test]
+fn scripting_cannot_confirm_adoption_of_an_existing_custom_rule() {
+    let fixture = Fixture::new();
+    let rules = fixture.tools.join("tools.toml");
+    let legacy = "[tools.maven]\nexe = 'different/mvn.cmd'\n";
+    fs::write(&rules, legacy).unwrap();
+    support::assert_error(
+        fixture.command(CART)
+            .args(["import", "maven@3.9.9"])
+            .arg(fixture.project.join("no-package.zip"))
+            .output().unwrap(),
+        &["replace the existing custom rule", "confirmation in an interactive terminal"],
+    );
+    assert_eq!(fs::read_to_string(&rules).unwrap(), legacy);
+    assert!(!fixture.tools.join("maven/3.9.9").exists());
+}
+
+#[test]
 fn noninteractive_missing_use_preserves_project_selection() {
     let fixture = Fixture::new();
     configure(&fixture.project, "21.0.2");

@@ -146,7 +146,20 @@ pub(crate) fn commit_builtin_migration(
 ) -> Result<()> {
     let environment = Key::create("Environment", REG_OPTION_NON_VOLATILE)?;
     let selections = Key::create(GLOBAL_TOOLS, REG_OPTION_NON_VOLATILE)?;
-    let (current, changes) = plan(&environment, &selections, tool, installation)?;
+    commit_migration_with(&environment, &selections, tool, installation, expected, commit_config)?;
+    broadcast();
+    Ok(())
+}
+
+fn commit_migration_with(
+    environment: &Key,
+    selections: &Key,
+    tool: &str,
+    installation: &Installation,
+    expected: &EnvironmentPreview,
+    commit_config: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let (current, changes) = plan(environment, selections, tool, installation)?;
     if &current != expected {
         return Err(choose(
             "The user environment changed. Confirm again.",
@@ -175,7 +188,6 @@ pub(crate) fn commit_builtin_migration(
         }
         return Err(error);
     }
-    broadcast();
     Ok(())
 }
 
@@ -1274,6 +1286,35 @@ mod tests {
             home_env: names.iter().map(|name| (*name).into()).collect(),
             version_args: Vec::new(),
         }
+    }
+
+    #[test]
+    fn builtin_migration_restores_global_path_and_owned_variables_if_config_write_fails() {
+        let environment = TestKey::new("migration-env");
+        let selections = TestKey::new("migration-selections");
+        let environment = &environment.1;
+        let selections = &selections.1;
+        let root = r"D:\Cart\maven\3.9.9";
+        let previous = installation(root, "custom/mvn.cmd", &["M2_HOME", "MAVEN_HOME"]);
+        let builtin = installation(root, "bin/mvn.cmd", &["MAVEN_HOME"]);
+        let original = RegistryValue::new(r"%SystemDrive%\maven", REG_EXPAND_SZ).unwrap();
+        environment.write("M2_HOME", Some(&original)).unwrap();
+        apply(environment, selections, "maven", &previous).unwrap();
+        let old_bin = selections.get("maven").unwrap();
+        let old_path = environment.get("Path").unwrap();
+        let old_home = environment.get("M2_HOME").unwrap();
+        let preview = plan(environment, selections, "maven", &builtin).unwrap().0;
+        let change = |write: fn() -> Result<()>| {
+            commit_migration_with(environment, selections, "maven", &builtin, &preview, write)
+        };
+        assert!(change(|| Err("write failed".into())).is_err());
+        assert_eq!(selections.get("maven").unwrap(), old_bin);
+        assert_eq!(environment.get("Path").unwrap(), old_path);
+        assert_eq!(environment.get("M2_HOME").unwrap(), old_home);
+        change(|| Ok(())).unwrap();
+        let expected_bin = builtin.exe.parent().unwrap().to_string_lossy();
+        assert_eq!(selections.get("maven").unwrap().unwrap().text, expected_bin);
+        assert_eq!(environment.get("M2_HOME").unwrap(), Some(original));
     }
 
     #[test]

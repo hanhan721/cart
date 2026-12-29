@@ -145,6 +145,14 @@ fn github_pages(tool: Official, request: impl Fn(u32) -> Result<Response>) -> Re
 }
 
 fn github_asset(tool: Official, release: &Value) -> Option<Asset> {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    let avx2 = std::is_x86_feature_detected!("avx2");
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    let avx2 = false;
+    github_asset_for_cpu(tool, release, avx2)
+}
+
+fn github_asset_for_cpu(tool: Official, release: &Value, avx2: bool) -> Option<Asset> {
     let (repo, prefix) = github_source(tool);
     let tag = release["tag_name"].as_str()?;
     let version = tag.strip_prefix(prefix)?;
@@ -165,7 +173,8 @@ fn github_asset(tool: Official, release: &Value) -> Option<Asset> {
         })
     };
     let names: &[&str] = match tool {
-        Official::Bun => &["bun-windows-x64.zip"],
+        Official::Bun if avx2 => &["bun-windows-x64.zip", "bun-windows-x64-baseline.zip"],
+        Official::Bun => &["bun-windows-x64-baseline.zip", "bun-windows-x64.zip"],
         Official::Pnpm => &["pnpm-win32-x64.zip", "pnpm-win-x64.exe"],
         _ => unreachable!("GitHub release source"),
     };
@@ -443,5 +452,17 @@ mod tests {
         release["assets"][1]["browser_download_url"] =
             json!("https://example.invalid/SHASUMS256.txt");
         assert!(github_asset(Official::Bun, &release).is_none());
+    }
+
+    #[test]
+    fn bun_prefers_the_baseline_package_on_older_windows_processors() {
+        let sha256 = format!("sha256:{}", "a".repeat(64));
+        let release = github_release(Official::Bun, "1.1.0", &[
+            ("bun-windows-x64.zip", Some(&sha256)),
+            ("bun-windows-x64-baseline.zip", Some(&sha256)),
+        ]);
+        let selected = |avx2| github_asset_for_cpu(Official::Bun, &release, avx2).unwrap();
+        assert_eq!(selected(false).filename(), "bun-windows-x64-baseline.zip");
+        assert_eq!(selected(true).filename(), "bun-windows-x64.zip");
     }
 }
