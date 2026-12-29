@@ -1,5 +1,5 @@
 use super::{
-    Asset, Catalog, Client, Official, cache, cached_node_checksum, normalize_cached, ordered,
+    Asset, Catalog, Client, Official, cache, cached_checksum, normalize_cached, ordered,
     release_cache, sources,
 };
 use crate::{Result, choose, display_error, format_message, tools};
@@ -8,7 +8,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// The precise Windows x64 archive selected in the catalog. Keep this value
+/// The precise Windows x64 package selected in the catalog. Keep this value
 /// through confirmation so a new catalog cannot substitute another build.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OfficialPackage {
@@ -42,18 +42,28 @@ impl OfficialPackage {
     }
 
     pub fn sha256(&self) -> Option<&str> {
-        self.asset.sha256.as_deref()
+        self.checksum()
+            .filter(|(kind, _)| *kind == "SHA-256")
+            .map(|(_, digest)| digest)
+    }
+
+    pub fn checksum(&self) -> Option<(&'static str, &str)> {
+        self.asset
+            .checksum()
+            .map(|(kind, digest)| (kind.name(), digest))
     }
 
     pub fn size(&self) -> Option<u64> {
         self.asset.size
     }
 
-    /// Read only the selected Node release's checksum cache. The catalog,
-    /// search results and confirmation rendering never need this lookup.
+    /// Read only the selected release's checksum cache.
     pub fn load_cached_checksum(&mut self, root: &Path) {
-        if self.tool == "node" && self.asset.sha256.is_none() {
-            self.asset.sha256 = cached_node_checksum(&release_cache(root), &self.asset);
+        if self.asset.checksum().is_none()
+            && let Some(tool) = Official::of(self.tool)
+            && let Some(digest) = cached_checksum(&release_cache(root), tool, &self.asset)
+        {
+            self.asset.set_checksum(tool.checksum_kind(), digest);
         }
     }
 
@@ -61,16 +71,15 @@ impl OfficialPackage {
         if self.asset == *confirmed {
             return true;
         }
-        if self.tool != "node"
-            || self.asset.sha256.is_some()
-            || confirmed.sha256.is_none()
+        if self.asset.checksum().is_some()
+            || confirmed.checksum().is_none()
             || !self.asset.same_package(confirmed)
         {
             return false;
         }
         let mut package = self.clone();
         package.load_cached_checksum(root);
-        package.asset.sha256 == confirmed.sha256
+        package.asset.checksum() == confirmed.checksum()
     }
 }
 

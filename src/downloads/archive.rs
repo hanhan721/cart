@@ -1,5 +1,5 @@
 use super::gui_task::Stage;
-use super::{ARCHIVE_RECORD, Reporter, confirm, interactive};
+use super::{ChecksumKind, PackageFormat, Reporter, confirm, interactive};
 use crate::{Result, choose, doctor, tools};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -116,21 +116,30 @@ impl<'a> Destination<'a> {
     pub(super) fn finish(
         &self,
         archive: File,
-        sha256: &str,
+        format: PackageFormat,
+        (kind, digest): (ChecksumKind, &str),
         probe: bool,
         migration: Option<&crate::builtin_migration::Migration>,
         reporter: Reporter,
     ) -> Result<()> {
         reporter.phase(Stage::Extract)?;
         let rules = tools::builtin_rules();
-        let rule = &rules[self.tool];
+        let rule = rules.get(self.tool).ok_or_else(|| {
+            crate::format_message!(
+                "Missing built-in installation rule for {}",
+                "缺少 {} 的内置安装规则",
+                self.tool
+            )
+        })?;
         remove_directory(&self.stage)?;
         fs::create_dir(&self.stage)?;
         let result = (|| -> Result<()> {
-            reporter.stage(choose("Extracting ZIP…", "正在解压 ZIP…"));
-            extract(archive, &self.stage, reporter)?;
+            unpack(archive, &self.stage, format, reporter)?;
             let home = find_home(&self.stage, &rule.exe)?;
-            if probe {
+            validate_layout(&home, self.tool, &self.version)?;
+            // These launchers need an external JVM. The verified distribution and
+            // its versioned runtime JAR can be checked without starting Java.
+            if probe && !matches!(self.tool, "maven" | "gradle") {
                 reporter.phase(Stage::Probe)?;
                 reporter.stage(choose("Checking tool version…", "正在检查工具版本…"));
                 doctor::verify(
@@ -140,8 +149,8 @@ impl<'a> Destination<'a> {
                     reporter.task.is_some(),
                 )?;
             }
-            let mut record = File::create_new(home.join(ARCHIVE_RECORD))?;
-            writeln!(record, "{sha256}")?;
+            let mut record = File::create_new(home.join(kind.record()))?;
+            writeln!(record, "{digest}")?;
             record.sync_all()?;
             drop(record);
             reporter.phase(Stage::Commit)?;
@@ -202,6 +211,24 @@ impl<'a> Destination<'a> {
         reporter.stdout(message);
         Ok(())
     }
+}
+
+fn validate_layout(home: &Path, tool: &str, version: &str) -> Result<()> {
+    let jar = match tool {
+        "maven" => "maven-core",
+        "gradle" => "gradle-launcher",
+        _ => return Ok(()),
+    };
+    let jar = home.join("lib").join(format!("{jar}-{version}.jar"));
+    if !jar.is_file() {
+        return Err(crate::format_message!(
+            "Distribution is missing {}",
+            "发行包缺少 {}",
+            jar.display()
+        )
+        .into());
+    }
+    Ok(())
 }
 
 pub(super) fn lock_installation(cache: &Path, tool: &str, version: &str) -> Result<File> {
@@ -328,6 +355,26 @@ fn remove_directory(path: &Path) -> io::Result<()> {
     }
 }
 
+pub(super) fn unpack(
+    mut package: File,
+    stage: &Path,
+    format: PackageFormat,
+    reporter: Reporter,
+) -> Result<()> {
+    match format {
+        PackageFormat::Zip => {
+            reporter.stage(choose("Extracting ZIP…", "正在解压 ZIP…"));
+            extract(package, stage, reporter)?;
+        }
+        PackageFormat::PnpmExe => {
+            reporter.stage(choose("Staging pnpm.exe…", "正在暂存 pnpm.exe…"));
+            let mut exe = File::create_new(stage.join("pnpm.exe"))?;
+            reporter.copy(&mut package, &mut exe)?;
+        }
+    }
+    Ok(())
+}
+
 fn extract(archive: File, stage: &Path, reporter: Reporter) -> Result<()> {
     let mut archive = zip::ZipArchive::new(archive)?;
     for index in 0..archive.len() {
@@ -392,8 +439,8 @@ fn find_home(stage: &Path, exe: &Path) -> Result<std::path::PathBuf> {
     }
     if candidates.len() != 1 {
         return Err(choose(
-            "Expected one tool directory in the ZIP",
-            "ZIP 中应有且只有一个工具目录",
+            "Expected one tool directory in the package",
+            "安装包中应有且只有一个工具目录",
         )
         .into());
     }

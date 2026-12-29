@@ -24,6 +24,7 @@ mod sources;
 
 const OFFICIAL_LIMIT: u64 = 32 * 1024 * 1024;
 const ARCHIVE_RECORD: &str = ".cart-archive-sha256";
+const SHA512_RECORD: &str = ".cart-archive-sha512";
 
 #[derive(Clone, Copy)]
 struct Reporter<'a> {
@@ -121,6 +122,10 @@ pub(crate) enum Official {
     Go,
     Node,
     Python,
+    Maven,
+    Gradle,
+    Pnpm,
+    Bun,
 }
 
 impl Official {
@@ -130,6 +135,10 @@ impl Official {
             "go" => Some(Self::Go),
             "node" => Some(Self::Node),
             "python" => Some(Self::Python),
+            "maven" => Some(Self::Maven),
+            "gradle" => Some(Self::Gradle),
+            "pnpm" => Some(Self::Pnpm),
+            "bun" => Some(Self::Bun),
             _ => None,
         }
     }
@@ -140,6 +149,10 @@ impl Official {
             Self::Go => "go",
             Self::Node => "node",
             Self::Python => "python",
+            Self::Maven => "maven",
+            Self::Gradle => "gradle",
+            Self::Pnpm => "pnpm",
+            Self::Bun => "bun",
         }
     }
 
@@ -149,6 +162,10 @@ impl Official {
             Self::Go => "Go",
             Self::Node => "Node.js",
             Self::Python => "CPython",
+            Self::Maven => "Apache Maven",
+            Self::Gradle => "Gradle",
+            Self::Pnpm => "pnpm",
+            Self::Bun => "Bun",
         }
     }
 
@@ -156,6 +173,69 @@ impl Official {
         match self {
             Self::Java => format!("java-{}", major.expect("Java major")),
             _ => self.name().to_owned(),
+        }
+    }
+
+    fn has_exact_source(self) -> bool {
+        matches!(self, Self::Maven | Self::Pnpm | Self::Bun)
+    }
+
+    fn checksum_kind(self) -> ChecksumKind {
+        match self {
+            Self::Maven => ChecksumKind::Sha512,
+            _ => ChecksumKind::Sha256,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChecksumKind {
+    Sha256,
+    Sha512,
+}
+
+impl ChecksumKind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Sha256 => "SHA-256",
+            Self::Sha512 => "SHA-512",
+        }
+    }
+
+    fn record(self) -> &'static str {
+        match self {
+            Self::Sha256 => ARCHIVE_RECORD,
+            Self::Sha512 => SHA512_RECORD,
+        }
+    }
+
+    fn flag(self) -> &'static str {
+        match self {
+            Self::Sha256 => "--sha256",
+            Self::Sha512 => "--sha512",
+        }
+    }
+
+    fn valid(self, value: &str) -> bool {
+        let len = match self {
+            Self::Sha256 => 64,
+            Self::Sha512 => 128,
+        };
+        value.len() == len && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PackageFormat {
+    Zip,
+    PnpmExe,
+}
+
+impl PackageFormat {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Zip => "zip",
+            Self::PnpmExe => "exe",
         }
     }
 }
@@ -168,6 +248,7 @@ struct Asset {
     url: Url,
     filename: Option<String>,
     sha256: Option<String>,
+    sha512: Option<String>,
     size: Option<u64>,
 }
 
@@ -179,15 +260,18 @@ impl Asset {
         if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
             return None;
         }
-        let sha256 = match &value["sha256"] {
-            Value::Null => None,
-            value => Some(
-                value
-                    .as_str()
-                    .filter(|value| valid_sha256(value))?
-                    .to_owned(),
-            ),
+        let read_checksum = |field: &str, kind: ChecksumKind| match &value[field] {
+            Value::Null => Some(None),
+            value => value
+                .as_str()
+                .filter(|value| kind.valid(value))
+                .map(|value| Some(value.to_ascii_lowercase())),
         };
+        let sha256 = read_checksum("sha256", ChecksumKind::Sha256)?;
+        let sha512 = read_checksum("sha512", ChecksumKind::Sha512)?;
+        if sha256.is_some() && sha512.is_some() {
+            return None;
+        }
         Some(Self {
             version: version.to_owned(),
             build: value["build"].as_u64()?,
@@ -195,6 +279,7 @@ impl Asset {
             url,
             filename: value["filename"].as_str().map(str::to_owned),
             sha256,
+            sha512,
             size: value["size"].as_u64().filter(|size| *size > 0),
         })
     }
@@ -202,14 +287,35 @@ impl Asset {
     fn to_cache(&self) -> Value {
         json!({
             "version": self.version, "build": self.build, "release": self.release,
-            "url": self.url.as_str(), "filename": self.filename, "sha256": self.sha256, "size": self.size,
+            "url": self.url.as_str(), "filename": self.filename, "sha256": self.sha256,
+            "sha512": self.sha512, "size": self.size,
         })
     }
 
-    fn sha256(&self) -> &str {
-        self.sha256
+    fn checksum(&self) -> Option<(ChecksumKind, &str)> {
+        self.sha512
             .as_deref()
-            .expect("official checksum resolved before download")
+            .map(|value| (ChecksumKind::Sha512, value))
+            .or_else(|| {
+                self.sha256
+                    .as_deref()
+                    .map(|value| (ChecksumKind::Sha256, value))
+            })
+    }
+
+    fn set_checksum(&mut self, kind: ChecksumKind, digest: String) {
+        match kind {
+            ChecksumKind::Sha256 => self.sha256 = Some(digest),
+            ChecksumKind::Sha512 => self.sha512 = Some(digest),
+        }
+    }
+
+    fn format(&self, tool: &str) -> PackageFormat {
+        if tool == "pnpm" && self.filename() == "pnpm-win-x64.exe" {
+            PackageFormat::PnpmExe
+        } else {
+            PackageFormat::Zip
+        }
     }
 
     fn filename(&self) -> &str {
@@ -229,13 +335,13 @@ impl Asset {
 }
 
 fn valid_sha256(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    ChecksumKind::Sha256.valid(value)
 }
 
 fn usage() -> &'static str {
     choose(
-        "Usage: cart list <java|go|node|python>[@series] --remote (cart list java[@major] --remote) | cart install <tool>@<version> [--exact] [--reinstall]",
-        "用法：cart list <java|go|node|python>[@系列] --remote（Java 仅接受主版本） | cart install 工具@版本 [--exact] [--reinstall]",
+        "Usage: cart list <java|go|node|python|maven|gradle|pnpm|bun>[@series] --remote (cart list java[@major] --remote) | cart install <tool>@<version> [--exact] [--reinstall]",
+        "用法：cart list <java|go|node|python|maven|gradle|pnpm|bun>[@系列] --remote（Java 仅接受主版本） | cart install 工具@版本 [--exact] [--reinstall]",
     )
 }
 
@@ -294,14 +400,17 @@ fn release_cache(root: &Path) -> PathBuf {
     root.join(".cart-downloads").join("releases")
 }
 
-fn cached_node_checksum(dir: &Path, selected: &Asset) -> Option<String> {
-    cache::read(dir, &format!("node-{}", selected.version))
+fn cached_checksum(dir: &Path, tool: Official, selected: &Asset) -> Option<String> {
+    cache::read(dir, &format!("{}-{}", tool.name(), selected.version))
         .ok()
         .flatten()?
         .assets
         .into_iter()
         .filter(|cached| selected.same_package(cached))
-        .find_map(|cached| cached.sha256.map(|sha256| sha256.to_ascii_lowercase()))
+        .find_map(|cached| {
+            let (kind, digest) = cached.checksum()?;
+            (kind == tool.checksum_kind()).then(|| digest.to_owned())
+        })
 }
 
 fn normalize_cached(tool: Official, catalog: &mut Catalog) {
@@ -417,13 +526,39 @@ impl<'a> Releases<'a> {
 
     fn select(&self, requested: &str, lookup: Lookup) -> Result<Option<Selection>> {
         let parts = tools::version_parts(requested).expect("validated version");
-        if self.tool == Official::Node
-            && lookup == Lookup::Exact
-            && let Some((asset, age)) = self.cached_node_asset(requested)
+        if lookup == Lookup::Exact
+            && let Some((asset, age)) = self.cached_exact_asset(requested)
         {
             return Ok(Some(Selection {
                 asset,
                 origin: Origin::Cached(age),
+            }));
+        }
+        if self.tool.has_exact_source() && matches!(lookup, Lookup::Exact | Lookup::Refresh) {
+            if lookup == Lookup::Exact
+                && let Some(catalog) = self.load(self.tool.name())
+            {
+                let age = catalog.age_minutes();
+                if let Some(asset) = exact_assets(catalog.assets, requested)
+                    .into_iter()
+                    .max_by(compare_builds)
+                {
+                    return Ok(Some(Selection {
+                        asset,
+                        origin: Origin::Cached(age),
+                    }));
+                }
+            }
+            let Some(asset) = sources::exact(self.client, self.tool, requested)? else {
+                return Ok(None);
+            };
+            self.save(
+                &format!("{}-{requested}", self.tool.name()),
+                &Catalog::new(vec![asset.clone()]),
+            );
+            return Ok(Some(Selection {
+                asset,
+                origin: Origin::Remote,
             }));
         }
         let (catalog, origin) = self.catalog(&parts, requested, lookup)?;
@@ -436,49 +571,59 @@ impl<'a> Releases<'a> {
         Ok(asset.map(|asset| Selection { asset, origin }))
     }
 
-    fn cached_node_asset(&self, version: &str) -> Option<(Asset, u64)> {
-        let catalog = self.load(&format!("node-{version}"))?;
+    fn cached_exact_asset(&self, version: &str) -> Option<(Asset, u64)> {
+        if !matches!(self.tool, Official::Node | Official::Gradle) && !self.tool.has_exact_source()
+        {
+            return None;
+        }
+        let catalog = self.load(&format!("{}-{version}", self.tool.name()))?;
         let age = catalog.age_minutes();
         catalog
             .assets
             .into_iter()
-            .find(|asset| asset.version == version && asset.sha256.is_some())
+            .find(|asset| asset.version == version)
             .map(|asset| (asset, age))
     }
 
     fn resolve_checksum(&self, asset: &mut Asset, refresh: bool) -> Result<()> {
-        if asset.sha256.is_some() {
+        let kind = self.tool.checksum_kind();
+        if let Some((actual, _)) = asset.checksum() {
+            return if actual == kind {
+                Ok(())
+            } else {
+                Err(choose("Unexpected official checksum algorithm", "官方校验算法不符").into())
+            };
+        }
+        if !refresh
+            && let Some(digest) = self
+                .cache
+                .as_deref()
+                .and_then(|dir| cached_checksum(dir, self.tool, asset))
+        {
+            asset.set_checksum(kind, digest);
             return Ok(());
         }
-        if self.tool != Official::Node {
-            return Err(choose("The official ZIP has no SHA-256", "官方 ZIP 缺少 SHA-256").into());
-        }
-        if !refresh {
-            asset.sha256 = if self.reporter.task.is_some() {
-                self.cache
-                    .as_deref()
-                    .and_then(|dir| cached_node_checksum(dir, asset))
-            } else {
-                self.cached_node_asset(&asset.version)
-                    .and_then(|(cached, _)| cached.sha256)
-            };
-            if asset.sha256.is_some() {
-                return Ok(());
-            }
-        }
-        asset.sha256 = Some(sources::node_checksum(self.client, asset)?);
+        asset.set_checksum(kind, sources::checksum(self.client, self.tool, asset)?);
         self.save(
-            &format!("node-{}", asset.version),
+            &format!("{}-{}", self.tool.name(), asset.version),
             &Catalog::new(vec![asset.clone()]),
         );
         Ok(())
     }
 
     fn archive_matches(&self, version: &str, digest: &str) -> Result<Option<bool>> {
-        if self.tool == Official::Node {
+        if self.tool.has_exact_source() || matches!(self.tool, Official::Node | Official::Gradle) {
+            let kind = self.tool.checksum_kind();
+            let matches = |asset: &Asset| asset.checksum() == Some((kind, digest));
             if self
-                .cached_node_asset(version)
-                .is_some_and(|(asset, _)| asset.sha256() == digest)
+                .cached_exact_asset(version)
+                .is_some_and(|(asset, _)| matches(&asset))
+                || self.load(self.tool.name()).is_some_and(|catalog| {
+                    catalog
+                        .assets
+                        .iter()
+                        .any(|asset| asset.version == version && matches(asset))
+                })
             {
                 return Ok(Some(true));
             }
@@ -486,7 +631,7 @@ impl<'a> Releases<'a> {
                 return Ok(None);
             };
             self.resolve_checksum(&mut selected.asset, true)?;
-            return Ok(Some(selected.asset.sha256() == digest));
+            return Ok(Some(matches(&selected.asset)));
         }
 
         let parts = tools::version_parts(version).expect("validated installed version");
@@ -682,7 +827,7 @@ fn no_package(tool: Official, version: &str) -> Box<dyn std::error::Error> {
     };
     format!(
         "{} {target} (Windows x64)",
-        choose("No official ZIP found for", "找不到官方 ZIP")
+        choose("No official package found for", "找不到官方安装包")
     )
     .into()
 }
@@ -699,6 +844,7 @@ fn offline_hint(target: &str, reporter: Reporter) {
 
 fn print_download(tool: Official, asset: &Asset, reinstall: bool, reporter: Reporter) {
     let target = format!("{}@{}", tool.name(), asset.version);
+    let (kind, digest) = asset.checksum().expect("resolved checksum");
     reporter.stderr(format!(
         "{} {} ({})",
         tool.publisher(),
@@ -711,21 +857,23 @@ fn print_download(tool: Official, asset: &Asset, reinstall: bool, reporter: Repo
         asset.url
     ));
     reporter.stderr(format!(
-        "{} {}",
-        choose("Official SHA-256", "官方 SHA-256"),
-        asset.sha256()
+        "{} {} {digest}",
+        choose("Official", "官方"),
+        kind.name()
     ));
     reporter.stderr(format!(
         "{} {}",
         choose("To resume, run", "续传命令"),
         retry_command(tool, &asset.version, reinstall)
     ));
-    let reinstall = if reinstall { " --reinstall" } else { "" };
-    reporter.stderr(format!(
-        "{} cart import {target} \"C:\\path\\package.zip\" --sha256 {}{reinstall}",
-        choose("For a manually downloaded ZIP, run", "手动下载后导入"),
-        asset.sha256()
-    ));
+    if matches!(asset.format(tool.name()), PackageFormat::Zip) {
+        let reinstall = if reinstall { " --reinstall" } else { "" };
+        reporter.stderr(format!(
+            "{} cart import {target} \"C:\\path\\package.zip\" {} {digest}{reinstall}",
+            choose("For a manually downloaded ZIP, run", "手动下载后导入"),
+            kind.flag()
+        ));
+    }
 }
 
 fn retry_command(tool: Official, version: &str, reinstall: bool) -> String {
@@ -952,14 +1100,14 @@ fn install_selected(
             Preparation::Cancelled => return Ok((asset.version, InstallOutcome::Cancelled)),
         };
     let download_dir = root.join(".cart-downloads");
-    if asset.sha256.is_none() {
+    if asset.checksum().is_none() {
         reporter.phase(gui_task::Stage::Checksum)?;
-        reporter
-            .after_wait(releases.resolve_checksum(&mut asset, false))
-            .inspect_err(|_| {
-                offline_hint(&format!("{}@{}", tool.name(), asset.version), reporter);
-            })?;
     }
+    reporter
+        .after_wait(releases.resolve_checksum(&mut asset, false))
+        .inspect_err(|_| {
+            offline_hint(&format!("{}@{}", tool.name(), asset.version), reporter);
+        })?;
     print_download(tool, &asset, reinstall, reporter);
     let fetched = match reporter.after_wait(download::fetch_with(
         releases.client,
@@ -991,12 +1139,20 @@ fn install_selected(
         .into()),
         result => result,
     }?;
+    let checksum = asset.checksum().expect("resolved checksum");
     destination
-        .finish(fetched.file, asset.sha256(), true, migration.as_ref(), reporter)
+        .finish(
+            fetched.file,
+            asset.format(tool.name()),
+            checksum,
+            true,
+            migration.as_ref(),
+            reporter,
+        )
         .inspect_err(|_| {
             reporter.stderr(format!(
                 "{} {}",
-                choose("Verified ZIP retained at", "已保留通过校验的 ZIP"),
+                choose("Verified package retained at", "已保留通过校验的安装包"),
                 fetched.path.display()
             ));
             reporter.stderr(format!(
@@ -1062,14 +1218,20 @@ pub fn import(args: &[OsString]) -> Result<()> {
                 reinstall = true;
                 remaining
             }
-            Some("--sha256") if expected.is_none() => {
+            Some(flag @ ("--sha256" | "--sha512")) if expected.is_none() => {
+                let kind = if flag == "--sha256" {
+                    ChecksumKind::Sha256
+                } else {
+                    ChecksumKind::Sha512
+                };
                 let (digest, tail) = remaining.split_first().ok_or_else(usage)?;
-                expected = Some(
+                expected = Some((
+                    kind,
                     digest
                         .to_str()
-                        .filter(|s| valid_sha256(s))
+                        .filter(|s| kind.valid(s))
                         .ok_or_else(usage)?,
-                );
+                ));
                 tail
             }
             _ => return Err(usage().into()),
@@ -1089,8 +1251,8 @@ pub fn import(args: &[OsString]) -> Result<()> {
 
 fn import_usage() -> &'static str {
     choose(
-        "Usage: cart import <tool>@<full.version> <ZIP path> [--sha256 <digest>] [--reinstall], for example java@21.0.2",
-        "用法：cart import 工具@完整数字版本 ZIP路径 [--sha256 摘要] [--reinstall]，例如 java@21.0.2",
+        "Usage: cart import <tool>@<full.version> <ZIP path> [--sha256 <digest> | --sha512 <digest>] [--reinstall], for example java@21.0.2",
+        "用法：cart import 工具@完整数字版本 ZIP路径 [--sha256 摘要 | --sha512 摘要] [--reinstall]，例如 java@21.0.2",
     )
 }
 
@@ -1108,7 +1270,7 @@ fn import_at(
     tool: &str,
     version: &str,
     archive: &Path,
-    expected: Option<&str>,
+    expected: Option<(ChecksumKind, &str)>,
     reinstall: bool,
     reporter: Reporter,
 ) -> Result<InstallOutcome> {
@@ -1131,15 +1293,24 @@ fn import_at(
         Preparation::Cancelled => return Ok(InstallOutcome::Cancelled),
     };
     reporter.phase(gui_task::Stage::Verify)?;
-    let (_, digest, file) = download::open_and_hash(archive, reporter)?;
-    if expected.is_some_and(|expected| !expected.eq_ignore_ascii_case(&digest)) {
-        return Err(choose(
-            "Imported ZIP does not match the supplied SHA-256",
-            "导入的 ZIP 与指定的 SHA-256 不匹配",
+    let kind = Official::of(tool).ok_or_else(import_usage)?.checksum_kind();
+    let expected_kind = expected.map_or(kind, |(kind, _)| kind);
+    let (_, digest, file) = download::open_and_hash(archive, expected_kind, reporter)?;
+    if expected.is_some_and(|(_, expected)| !expected.eq_ignore_ascii_case(&digest)) {
+        let name = expected_kind.name();
+        return Err(crate::format_message!(
+            "Imported ZIP does not match the supplied {name}",
+            "导入的 ZIP 与指定的 {name} 不匹配"
         )
         .into());
     }
-    destination.finish(file, &digest, false, migration.as_ref(), reporter)?;
+    let (digest, file) = if expected_kind == kind {
+        (digest, file)
+    } else {
+        let (_, digest, file) = download::hash_file(file, kind, reporter)?;
+        (digest, file)
+    };
+    destination.finish(file, PackageFormat::Zip, (kind, &digest), false, migration.as_ref(), reporter)?;
     if migration.is_some() {
         finish_builtin_migration(root, reporter);
     }
@@ -1158,61 +1329,66 @@ fn report_archive_with(root: &Path, tool: &str, version: &str, home: &Path, repo
     let Some(official) = Official::of(tool) else {
         return;
     };
-    let record = File::open(home.join(ARCHIVE_RECORD)).and_then(|file| {
+    let checksum = official.checksum_kind();
+    let kind = checksum.name();
+    let record = File::open(home.join(checksum.record())).and_then(|file| {
         let mut digest = String::new();
-        file.take(66).read_to_string(&mut digest)?;
+        file.take(130).read_to_string(&mut digest)?;
         Ok(digest)
     });
     let digest = match record {
-        Ok(digest) if valid_sha256(digest.trim_end_matches('\n')) => {
+        Ok(digest) if checksum.valid(digest.trim_end_matches('\n')) => {
             digest.trim_end_matches('\n').to_ascii_lowercase()
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            reporter.stderr(choose(
-                "Archive SHA-256 not verified: no original ZIP record",
-                "原包 SHA-256 未核验：没有原包记录",
+            reporter.stderr(crate::format_message!(
+                "Package {kind} not verified: no original package record",
+                "原包 {kind} 未核验：没有原包记录"
             ));
             return;
         }
         _ => {
-            reporter.warning(choose(
-                "Warning: archive SHA-256 not verified: invalid original ZIP record",
-                "警告：原包 SHA-256 未核验，原包记录无效",
+            reporter.warning(crate::format_message!(
+                "Warning: package {kind} not verified: invalid original package record",
+                "警告：原包 {kind} 未核验，原包记录无效"
             ));
             return;
         }
     };
     let client = Client::new();
-    match Releases::new(&client, Some(root), official).with_reporter(reporter).archive_matches(version, &digest) {
+    match Releases::new(&client, Some(root), official)
+        .with_reporter(reporter)
+        .archive_matches(version, &digest)
+    {
         Ok(Some(true)) => reporter.stdout(format!(
             "{} ({})",
-            choose(
-                "Original ZIP matches the official SHA-256",
-                "原包匹配官方 SHA-256"
+            crate::format_message!(
+                "Original package matches the official {kind}",
+                "原包匹配官方 {kind}"
             ),
             official.publisher()
         )),
         Ok(Some(false)) => reporter.warning(format!(
             "{} {} (Windows x64)",
-            choose(
-                "Warning: original ZIP SHA-256 did not match the official release from",
-                "警告：原包 SHA-256 未匹配该版本的官方发行包"
+            crate::format_message!(
+                "Warning: original package {kind} did not match the official release from",
+                "警告：原包 {kind} 未匹配该版本的官方发行包"
             ),
             official.publisher()
         )),
         Ok(None) => reporter.warning(format!(
             "{} {} (Windows x64)",
-            choose(
-                "Warning: archive SHA-256 not verified: no official ZIP checksum for this version from",
-                "警告：原包 SHA-256 未核验，未找到该版本的官方 ZIP 校验值"
+            crate::format_message!(
+                "Warning: package {kind} not verified: no official checksum for this version from",
+                "警告：原包 {kind} 未核验，未找到该版本的官方校验值"
             ),
             official.publisher()
         )),
         Err(error) => reporter.warning(format!(
             "{} {} ({error})",
-            choose(
-                "Warning: archive SHA-256 not verified: could not query",
-                "警告：原包 SHA-256 未核验，无法查询"
+            crate::format_message!(
+                "Warning: package {kind} not verified: could not query",
+                "警告：原包 {kind} 未核验，无法查询"
             ),
             official.publisher()
         )),

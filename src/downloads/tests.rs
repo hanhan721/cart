@@ -31,7 +31,7 @@ impl Drop for Temp {
     }
 }
 
-fn server(responses: Vec<String>) -> (String, JoinHandle<Vec<String>>) {
+pub(super) fn server(responses: Vec<String>) -> (String, JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     listener.set_nonblocking(true).unwrap();
@@ -72,7 +72,7 @@ fn server(responses: Vec<String>) -> (String, JoinHandle<Vec<String>>) {
     (url, handle)
 }
 
-fn response(status: &str, headers: &str, body: &str) -> String {
+pub(super) fn response(status: &str, headers: &str, body: &str) -> String {
     format!(
         "HTTP/1.1 {status}\r\nConnection: close\r\n{headers}Content-Length: {}\r\n\r\n{body}",
         body.len()
@@ -91,12 +91,17 @@ fn asset(url: &str, payload: &str) -> Asset {
         url: Url::parse(url).unwrap(),
         filename: None,
         sha256: Some(format!("{:x}", Sha256::digest(payload.as_bytes()))),
+        sha512: None,
         size: Some(payload.len() as u64),
     }
 }
 
 fn part(cache: &Path, asset: &Asset) -> PathBuf {
-    cache.join(format!("java-{}-{}.part", asset.version, asset.sha256()))
+    cache.join(format!(
+        "java-{}-{}.part",
+        asset.version,
+        asset.checksum().unwrap().1
+    ))
 }
 
 #[test]
@@ -286,6 +291,68 @@ fn invalid_hash_discards_the_saved_bytes() {
     requests.join().unwrap();
     assert_eq!(fs::read_dir(temp.0.join("partial")).unwrap().count(), 0);
     assert_eq!(fs::read_dir(temp.0.join("verified")).unwrap().count(), 0);
+}
+
+#[test]
+fn maven_uses_sha512_for_the_verified_download_and_exact_cache() {
+    let temp = Temp::new();
+    let payload = "archive fixture";
+    let sha512 = concat!(
+        "5479a9237d4c16e9ec9f3ba4de607fc5e658f68e4d16b20d1e20591b01a2da32c",
+        "2614ec2ce0ffa46dd5df079314d597c6443406eaa350362a02fcc82a4425873",
+    );
+    let (url, requests) = server(vec![response("200 OK", "", payload)]);
+    let mut selected = asset(&url, payload);
+    selected.version = "3.6.3".into();
+    selected.sha256 = None;
+    selected.sha512 = Some(sha512.into());
+    let client = test_client();
+    let fetched = download::fetch(&client, &temp.0, "maven", &selected).unwrap();
+    requests.join().unwrap();
+    assert_eq!(fetched.path.extension().unwrap(), "zip");
+    assert_eq!(fs::read_to_string(fetched.path).unwrap(), payload);
+
+    selected.url = Url::parse(
+        "https://archive.apache.org/dist/maven/maven-3/3.6.3/binaries/apache-maven-3.6.3-bin.zip",
+    )
+    .unwrap();
+    cache::write(
+        &release_cache(&temp.0),
+        "maven-3.6.3",
+        &Catalog::new(vec![selected.clone()]),
+    )
+    .unwrap();
+    let releases = Releases::new(&client, Some(&temp.0), Official::Maven);
+    let resolved = releases.select("3.6.3", Lookup::Exact).unwrap().unwrap();
+    assert!(matches!(resolved.origin, Origin::Cached(_)));
+    assert_eq!(resolved.asset, selected);
+    assert_eq!(
+        releases.archive_matches("3.6.3", sha512).unwrap(),
+        Some(true)
+    );
+}
+
+#[test]
+fn pnpm_standalone_download_uses_exe_cache_and_managed_filename() {
+    let temp = Temp::new();
+    let payload = "standalone exe fixture";
+    let (url, requests) = server(vec![response("200 OK", "", payload)]);
+    let mut selected = asset(&url, payload);
+    selected.version = "10.26.1".into();
+    selected.filename = Some("pnpm-win-x64.exe".into());
+    let fetched = download::fetch(&test_client(), &temp.0, "pnpm", &selected).unwrap();
+    requests.join().unwrap();
+    assert_eq!(fetched.path.extension().unwrap(), "exe");
+    let stage = temp.0.join("stage");
+    fs::create_dir(&stage).unwrap();
+    archive::unpack(
+        fetched.file,
+        &stage,
+        selected.format("pnpm"),
+        Reporter::cli(false),
+    )
+    .unwrap();
+    assert_eq!(fs::read_to_string(stage.join("pnpm.exe")).unwrap(), payload);
 }
 
 fn release(version: &str, build: u32) -> Value {
@@ -502,7 +569,7 @@ fn temurin_checksum_matches_an_older_build_of_the_same_version() {
     releases.save("java-21", &Catalog::new(vec![original.clone(), newer]));
     assert_eq!(
         releases
-            .archive_matches("21.0.2", original.sha256())
+            .archive_matches("21.0.2", original.checksum().unwrap().1)
             .unwrap(),
         Some(true)
     );
@@ -519,8 +586,11 @@ fn downloads_without_catalog_size_resume_using_the_http_range() {
     let mut asset = asset(&url, "abcdef");
     asset.size = None;
     fs::write(
-        temp.0
-            .join(format!("node-{}-{}.part", asset.version, asset.sha256())),
+        temp.0.join(format!(
+            "node-{}-{}.part",
+            asset.version,
+            asset.checksum().unwrap().1
+        )),
         "abc",
     )
     .unwrap();
@@ -602,7 +672,7 @@ fn selects_official_windows_archives_from_each_release_index() {
         go.url.as_str(),
         "https://go.dev/dl/go1.20.windows-amd64.zip"
     );
-    assert_eq!(go.sha256(), sha256);
+    assert_eq!(go.checksum(), Some((ChecksumKind::Sha256, sha256.as_str())));
 
     let node = sources::node_asset(&json!({"version":"v22.14.0","files":["win-x64-zip"]})).unwrap();
     assert_eq!(
@@ -651,7 +721,9 @@ fn two_component_release_resolves_from_a_legacy_cache_and_supports_exact_retry()
     assert_eq!(selected.asset.version, "1.20");
     assert_eq!(selected.asset.url, base.url);
     assert_eq!(
-        releases.archive_matches("1.20.0", base.sha256()).unwrap(),
+        releases
+            .archive_matches("1.20.0", base.checksum().unwrap().1)
+            .unwrap(),
         Some(true)
     );
 

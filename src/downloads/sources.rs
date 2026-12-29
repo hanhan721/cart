@@ -5,6 +5,9 @@ use serde_json::Value;
 use std::io::Read;
 use url::Url;
 
+mod distributions;
+pub(super) use distributions::{checksum, exact};
+
 const API: &str = "https://api.adoptium.net/v3";
 pub(super) const PAGE_SIZE: usize = 20;
 
@@ -24,6 +27,9 @@ pub(super) fn releases(client: &Client, tool: Official, major: Option<u32>) -> R
             Ok(entries(&index)?.iter().filter_map(node_asset).collect())
         }
         Official::Python => python_releases(client),
+        Official::Maven => distributions::maven_releases(client),
+        Official::Gradle => distributions::gradle_releases(client),
+        Official::Pnpm | Official::Bun => distributions::github_releases(client, tool),
     }
 }
 
@@ -95,6 +101,7 @@ pub(super) fn go_asset(release: &Value) -> Option<Asset> {
         url: Url::parse(&format!("https://go.dev/dl/{filename}")).ok()?,
         filename: Some(filename),
         sha256: Some(sha256.to_ascii_lowercase()),
+        sha512: None,
         size: file["size"].as_u64().filter(|n| *n > 0),
     })
 }
@@ -118,6 +125,7 @@ pub(super) fn node_asset(release: &Value) -> Option<Asset> {
         url: Url::parse(&format!("https://nodejs.org/dist/{name}/{filename}")).ok()?,
         filename: Some(filename),
         sha256: None,
+        sha512: None,
         size: None,
     })
 }
@@ -202,6 +210,7 @@ pub(super) fn python_asset(entry: &Value, page: &Url) -> Option<Asset> {
         url,
         filename: None,
         sha256: Some(sha256.to_ascii_lowercase()),
+        sha512: None,
         size: None,
     })
 }
@@ -238,6 +247,7 @@ pub(super) fn parse_asset(release: &Value, binary: &Value) -> Option<Asset> {
         url,
         filename: Some(filename.to_owned()),
         sha256: Some(sha256.to_ascii_lowercase()),
+        sha512: None,
         size: Some(size),
     })
 }

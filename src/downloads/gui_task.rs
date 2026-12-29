@@ -661,7 +661,9 @@ fn run_requests(root: &Path, task: &TaskControl, mut requests: Vec<Value>) -> Re
                     &tool,
                     version,
                     &path,
-                    sha256.as_deref(),
+                    sha256
+                        .as_deref()
+                        .map(|digest| (super::ChecksumKind::Sha256, digest)),
                     replace,
                     reporter,
                 )?;
@@ -691,8 +693,8 @@ fn check_confirmation(root: &Path, tool: Official, asset: &Asset) -> Result<()> 
 
 pub(crate) fn no_cached_project_package(tool: &str, version: &str) -> String {
     format_message!(
-        "No cached official ZIP for {tool}@{version}. Refresh this tool's releases and try again.",
-        "缓存中没有 {tool}@{version} 的精确官方 ZIP。请到该工具的官方版本页刷新后重试。"
+        "No cached official package for {tool}@{version}. Refresh this tool's releases and try again.",
+        "缓存中没有 {tool}@{version} 的精确官方安装包。请到该工具的官方版本页刷新后重试。"
     )
 }
 

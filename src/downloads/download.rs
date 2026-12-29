@@ -1,8 +1,8 @@
 use super::gui_task::{Event, Stage};
 use super::http::{Client, Response, StatusError};
-use super::{Asset, Reporter};
+use super::{Asset, ChecksumKind, Reporter};
 use crate::{Result, choose};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, IsTerminal, Read, Seek, Write};
 use std::os::windows::fs::OpenOptionsExt;
@@ -18,26 +18,49 @@ pub(super) struct Downloaded {
     pub file: File,
 }
 
-pub(super) fn open_and_hash(path: &Path, reporter: Reporter) -> Result<(u64, String, File)> {
+pub(super) fn open_and_hash(
+    path: &Path,
+    kind: ChecksumKind,
+    reporter: Reporter,
+) -> Result<(u64, String, File)> {
     hash_file(
         OpenOptions::new().read(true).share_mode(1).open(path)?,
+        kind,
         reporter,
     ) // FILE_SHARE_READ
 }
 
-fn hash_file(mut file: File, reporter: Reporter) -> Result<(u64, String, File)> {
-    let mut hash = Sha256::new();
-    let size = reporter.copy(&mut file, &mut hash)?;
+pub(super) fn hash_file(
+    mut file: File,
+    kind: ChecksumKind,
+    reporter: Reporter,
+) -> Result<(u64, String, File)> {
+    let (size, digest) = match kind {
+        ChecksumKind::Sha256 => hash(&mut file, Sha256::new(), reporter)?,
+        ChecksumKind::Sha512 => hash(&mut file, Sha512::new(), reporter)?,
+    };
     file.rewind()?;
-    Ok((size, format!("{:x}", hash.finalize()), file))
+    Ok((size, digest, file))
+}
+
+fn hash<D: Digest + Write>(
+    file: &mut File,
+    mut digest: D,
+    reporter: Reporter,
+) -> Result<(u64, String)>
+where
+    sha2::digest::Output<D>: std::fmt::LowerHex,
+{
+    let size = reporter.copy(file, &mut digest)?;
+    Ok((size, format!("{:x}", digest.finalize())))
 }
 
 #[derive(Debug)]
-struct StaleArchive(&'static str);
+struct StaleArchive(String);
 
 impl std::fmt::Display for StaleArchive {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.0)
+        formatter.write_str(&self.0)
     }
 }
 
@@ -68,17 +91,19 @@ pub(super) fn fetch_with(
     reporter: Reporter,
 ) -> Result<Downloaded> {
     reporter.checkpoint()?;
-    let key = format!("{tool}-{}-{}", asset.version, asset.sha256());
+    let checksum @ (kind, digest) = asset.checksum().expect("resolved checksum");
+    let key = format!("{tool}-{}-{digest}", asset.version);
     let verified_dir = cache.join("verified");
-    let archive = verified_dir.join(format!("{key}.zip"));
+    let extension = asset.format(tool).extension();
+    let archive = verified_dir.join(format!("{key}.{extension}"));
     if archive.try_exists()? {
         if partial_size(&archive)? <= MAX_SIZE {
             reporter.phase(Stage::Verify)?;
-            let (size, sha256, file) = open_and_hash(&archive, reporter)?;
-            if matches_archive(asset, size, &sha256) {
+            let (size, actual, file) = open_and_hash(&archive, kind, reporter)?;
+            if matches_archive(asset.size, size, digest, &actual) {
                 reporter.stderr(format!(
                     "{} {}",
-                    choose("Using verified local ZIP", "正在使用本地已校验的 ZIP"),
+                    choose("Using verified local package", "正在使用本地已校验的安装包"),
                     archive.display()
                 ));
                 return Ok(Downloaded {
@@ -105,7 +130,7 @@ pub(super) fn fetch_with(
         // Older Cart versions also kept completed downloads as .part.
         if asset.size.is_none()
             && partial_size(&part)? <= MAX_SIZE
-            && let Some(file) = verify_partial(&part, asset, reporter)?
+            && let Some(file) = verify_partial(&part, asset.size, checksum, reporter)?
         {
             return promote(&part, archive, file);
         }
@@ -131,14 +156,18 @@ pub(super) fn fetch_with(
         match reporter.after_wait(result) {
             Ok(()) => {
                 reporter.phase(Stage::Verify)?;
-                reporter.stage(choose("Verifying SHA-256…", "正在校验 SHA-256…"));
-                if let Some(file) = verify_partial(&part, asset, reporter)? {
+                let kind = kind.name();
+                reporter.stage(crate::format_message!(
+                    "Verifying {kind}…",
+                    "正在校验 {kind}…"
+                ));
+                if let Some(file) = verify_partial(&part, asset.size, checksum, reporter)? {
                     return promote(&part, archive, file);
                 }
                 discard(&part)?;
-                return Err(StaleArchive(choose(
-                    "SHA-256 mismatch. The invalid download was discarded.",
-                    "SHA-256 校验失败，已清理损坏的下载文件。",
+                return Err(StaleArchive(crate::format_message!(
+                    "{kind} mismatch. The invalid download was discarded.",
+                    "{kind} 校验失败，已清理损坏的下载文件。"
                 ))
                 .into());
             }
@@ -155,15 +184,20 @@ pub(super) fn fetch_with(
     unreachable!("the last attempt returns")
 }
 
-fn matches_archive(asset: &Asset, size: u64, sha256: &str) -> bool {
-    asset.size.is_none_or(|expected| size == expected) && sha256 == asset.sha256()
+fn matches_archive(expected_size: Option<u64>, size: u64, expected: &str, actual: &str) -> bool {
+    expected_size.is_none_or(|expected| size == expected) && actual == expected
 }
 
-fn verify_partial(part: &Path, asset: &Asset, reporter: Reporter) -> Result<Option<File>> {
+fn verify_partial(
+    part: &Path,
+    expected_size: Option<u64>,
+    (kind, expected): (ChecksumKind, &str),
+    reporter: Reporter,
+) -> Result<Option<File>> {
     // Keep the hashed handle open through the rename, allowing rename but denying writes.
     let file = OpenOptions::new().read(true).share_mode(1 | 4).open(part)?;
-    let (size, sha256, file) = hash_file(file, reporter)?;
-    Ok(matches_archive(asset, size, &sha256).then_some(file))
+    let (size, actual, file) = hash_file(file, kind, reporter)?;
+    Ok(matches_archive(expected_size, size, expected, &actual).then_some(file))
 }
 
 fn promote(part: &Path, archive: PathBuf, file: File) -> Result<Downloaded> {
@@ -270,10 +304,13 @@ fn transfer(
             discard(part)?;
             return Err(restart_error());
         }
-        return Err(StaleArchive(choose(
-            "Archive size differs from official metadata",
-            "压缩包大小与官方元数据不符",
-        ))
+        return Err(StaleArchive(
+            choose(
+                "Package size differs from official metadata",
+                "安装包大小与官方元数据不符",
+            )
+            .into(),
+        )
         .into());
     }
     if total.is_some_and(|total| total == 0 || total > MAX_SIZE) {
