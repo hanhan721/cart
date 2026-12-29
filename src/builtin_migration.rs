@@ -88,9 +88,9 @@ pub(crate) fn inspect(root: &Path, tool: &str, version: &str) -> Result<Option<M
                 old.to_str()
                     .zip(root.to_str())
                     .is_some_and(|(old, current)| user_env::same_path(old, current))
-                    || old.canonicalize().is_ok_and(|old| {
-                        root.canonicalize().is_ok_and(|current| old == current)
-                    })
+                    || old
+                        .canonicalize()
+                        .is_ok_and(|old| root.canonicalize().is_ok_and(|current| old == current))
             })
         })
     });

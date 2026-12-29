@@ -457,10 +457,14 @@ mod tests {
     #[test]
     fn bun_prefers_the_baseline_package_on_older_windows_processors() {
         let sha256 = format!("sha256:{}", "a".repeat(64));
-        let release = github_release(Official::Bun, "1.1.0", &[
-            ("bun-windows-x64.zip", Some(&sha256)),
-            ("bun-windows-x64-baseline.zip", Some(&sha256)),
-        ]);
+        let release = github_release(
+            Official::Bun,
+            "1.1.0",
+            &[
+                ("bun-windows-x64.zip", Some(&sha256)),
+                ("bun-windows-x64-baseline.zip", Some(&sha256)),
+            ],
+        );
         let selected = |avx2| github_asset_for_cpu(Official::Bun, &release, avx2).unwrap();
         assert_eq!(selected(false).filename(), "bun-windows-x64-baseline.zip");
         assert_eq!(selected(true).filename(), "bun-windows-x64.zip");

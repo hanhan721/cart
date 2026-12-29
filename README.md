@@ -25,6 +25,8 @@ cart exec -- java -version
 
 两种方式都会把选中的**精确版本**写入当前目录的 `cart.toml`。将它提交到仓库后，团队成员在该文件所在目录运行 `cart install` 即可补齐缺少的内置工具。
 
+用 `cart --version` 查看 Cart 版本。启用 PowerShell 集成后，可以按 Tab 补全命令和工具版本。
+
 ![Cart 命令行演示：在 PowerShell 中运行 cart list 查看当前项目与全局版本，安装 Java 11，并用 cart use java@25 将当前项目的 Java 版本设为 25](docs/screenshots/cli.gif)
 
 ## 按项目管理工具版本
