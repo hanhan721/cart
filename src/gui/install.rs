@@ -45,11 +45,11 @@ impl TaskView {
         }
         match self.stage {
             Stage::Preparing => choose("Preparing installation…", "正在准备安装…"),
-            Stage::Checksum => choose("Fetching official SHA-256…", "正在获取官方 SHA-256…"),
-            Stage::Download => choose("Downloading ZIP…", "正在下载 ZIP…"),
-            Stage::Verify => choose("Verifying SHA-256…", "正在校验 SHA-256…"),
+            Stage::Checksum => choose("Fetching official checksum…", "正在获取官方校验值…"),
+            Stage::Download => choose("Downloading package…", "正在下载安装包…"),
+            Stage::Verify => choose("Verifying package…", "正在校验安装包…"),
             Stage::Copy => choose("Copying version folder…", "正在复制版本目录…"),
-            Stage::Extract => choose("Extracting ZIP…", "正在解压 ZIP…"),
+            Stage::Extract => choose("Preparing package files…", "正在准备工具文件…"),
             Stage::Probe => choose("Checking tool version…", "正在检查工具版本…"),
             Stage::Commit => unreachable!(),
         }

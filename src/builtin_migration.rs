@@ -37,6 +37,14 @@ fn entries(doc: &DocumentMut, tool: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+pub(crate) fn backup_path(tool_dir: &Path, version: &str) -> PathBuf {
+    tool_dir.join(format!(".cart-before-builtin-{version}"))
+}
+
+pub(crate) fn still_legacy(root: &Path, tool: &str) -> Result<bool> {
+    Ok(read(root)?.is_some_and(|(_, _, doc)| tools::legacy_builtin_ids(&doc).contains(tool)))
+}
+
 pub(crate) fn inspect(root: &Path, tool: &str, version: &str) -> Result<Option<Migration>> {
     if !tools::PROMOTED_TOOLS.contains(&tool) {
         return Ok(None);
@@ -113,7 +121,8 @@ pub(crate) fn inspect(root: &Path, tool: &str, version: &str) -> Result<Option<M
         version: version.to_owned(),
         entries,
         incompatible,
-        replaces_version: root.join(tool).join(version).try_exists()?,
+        replaces_version: root.join(tool).join(version).try_exists()?
+            || backup_path(&root.join(tool), version).try_exists()?,
         global_bin: bin,
         global,
     }))

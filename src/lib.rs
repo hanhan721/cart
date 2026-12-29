@@ -637,7 +637,7 @@ fn help() -> &'static str {
   cart list [-g] [tool] [--details]
   cart list [tool] --plain
   cart list java[@major] --remote
-  cart list <go|node|python>[@series] --remote
+  cart list <go|node|python|maven|gradle|pnpm|bun>[@series] --remote
   cart install
   cart install <tool>@<version> [--exact] [--reinstall]
   cart import <tool>@<full.version> <ZIP> [--sha256 <digest>] [--reinstall]
@@ -669,7 +669,7 @@ Examples
   cart list [-g] [工具] [--details]
   cart list [工具] --plain
   cart list java[@主版本] --remote
-  cart list <go|node|python>[@系列] --remote
+  cart list <go|node|python|maven|gradle|pnpm|bun>[@系列] --remote
   cart install
   cart install 工具@版本 [--exact] [--reinstall]
   cart import 工具@完整版本 ZIP路径 [--sha256 摘要] [--reinstall]

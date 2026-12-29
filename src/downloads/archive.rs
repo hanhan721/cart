@@ -39,8 +39,22 @@ impl<'a> Destination<'a> {
         fs::create_dir_all(&tool_dir)?;
         let lock = lock_installation(&cache, tool, version)?;
         let path = tool_dir.join(version);
-        let backup = backup_path(&tool_dir, version);
-        recover(&path, &backup)?;
+        let regular_backup = backup_path(&tool_dir, version);
+        let migration_backup = crate::builtin_migration::backup_path(&tool_dir, version);
+        let stage = tool_dir.join(format!(".cart-stage-{version}"));
+        recover(&path, &regular_backup)?;
+        if migration_backup.try_exists()? {
+            if crate::builtin_migration::still_legacy(root, tool)? {
+                // The rule has not switched. Restore the old directory from an interrupted install.
+                if installation_exists(&path)? {
+                    remove_directory(&stage)?;
+                    rename_directory(&path, &stage)?;
+                }
+                rename_directory(&migration_backup, &path)?;
+            } else {
+                recover(&path, &migration_backup)?;
+            }
+        }
         let existing = installation_exists(&path)?;
         if confirmed_replacement.is_some_and(|expected| expected != existing) {
             return Err(choose(
@@ -88,10 +102,14 @@ impl<'a> Destination<'a> {
             tool,
             version: version.to_owned(),
             path,
-            backup,
+            backup: if confirmed_replacement.is_some() {
+                migration_backup
+            } else {
+                regular_backup
+            },
             existing,
             _lock: lock,
-            stage: tool_dir.join(format!(".cart-stage-{version}")),
+            stage,
         }))
     }
 

@@ -3293,6 +3293,8 @@ impl Ui<'_, '_> {
                         r(x, yy, cw, 24.),
                         if self.a.root.is_err() {
                             choose("Tools folder unavailable.", "工具安装目录不可用。")
+                        } else if self.a.legacy_builtin(i) {
+                            choose("Cart will ask before replacing your custom rule.", "安装前会请你确认覆盖自定义规则。")
                         } else if reinstall {
                             choose(
                                 "Cart will ask before replacing files.",
@@ -3300,8 +3302,8 @@ impl Ui<'_, '_> {
                             )
                         } else {
                             choose(
-                                "Cart will verify the archive before installing.",
-                                "确认后校验压缩包并安装。",
+                                "Cart will verify the package before installing.",
+                                "确认后校验安装包并安装。",
                             )
                         },
                         Text::NOTE,
