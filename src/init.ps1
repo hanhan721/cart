@@ -424,3 +424,5 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
     $invoke.LocationChangedAction = [Delegate]::Combine($invoke.LocationChangedAction, $hook)
     Update-CartEnvironment -StartDaemon
 }
+
+CART_INIT_COMPLETION

@@ -584,6 +584,7 @@ fn init(use_daemon: bool) -> Result<()> {
     print!(
         "{}",
         include_str!("init.ps1")
+            .replace("CART_INIT_COMPLETION", include_str!("completion.ps1"))
             .replace("CART_INIT_PAYLOAD", &payload)
             .replace("CART_INIT_HOST_ERROR", &host_error_bytes)
     );
@@ -770,6 +771,16 @@ fn run(args: &[String]) -> Result<()> {
         #[cfg(not(windows))]
         ["refresh"] => Err(choose("Activate cart in PowerShell before running cart refresh", "请先在 PowerShell 中激活 Cart，再运行 `cart refresh`。").into()),
         ["--inventory"] => print_json(inventory_data(&discover(&install_root()?)?)),
+        #[cfg(windows)]
+        ["--complete-catalog", tool] => {
+            let catalog = downloads::gui_catalog::cached_official_releases(&install_root()?, tool);
+            let versions: Vec<_> = catalog
+                .packages
+                .iter()
+                .map(|package| package.version())
+                .collect();
+            print_json(json!({"versions": versions}))
+        }
         ["--read-project", file] => print_json(json!({"tools": read_project(Path::new(file))?})),
         _ => Err(choose(
             "Invalid command or arguments. Run `cart --help` for usage.",
@@ -818,7 +829,7 @@ pub fn cli_main() -> ExitCode {
         Err(error) => {
             if matches!(
                 args.first().map(String::as_str),
-                Some("--inventory" | "--read-project")
+                Some("--inventory" | "--complete-catalog" | "--read-project")
             ) {
                 let _ = print_json(json!({"error": display_error(error.as_ref())}));
             } else {
