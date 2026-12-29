@@ -28,7 +28,7 @@ pub use settings_service::Language;
 #[path = "custom.rs"]
 mod custom;
 pub use custom::{Dialog, Field, Manage};
-pub const BUILTIN_COUNT: usize = 4;
+pub use tool_labels::BUILTIN_COUNT;
 pub const PAGE_SIZE: usize = 4;
 pub fn global_hint() -> &'static str {
     choose(
@@ -232,7 +232,8 @@ pub struct App {
     pub tool: usize,
     pub tools: Vec<tool_labels::Tool>,
     pub local: Vec<Vec<String>>,
-    pub home_page: usize,
+    home_page: usize,
+    custom_home_page: usize,
     pub custom: custom::State,
     pub root: Result<PathBuf, String>,
     inventory: LocalInventory,
@@ -334,6 +335,7 @@ impl App {
             local: vec![Vec::new(); tools.len()],
             tools,
             home_page: 0,
+            custom_home_page: 0,
             custom: Default::default(),
             root,
             inventory: BTreeMap::new(),
@@ -456,7 +458,10 @@ impl App {
     }
 
     fn load_catalog(&mut self, tool: usize, work: CatalogWork) {
-        let Some(tool) = self.tools.get(tool).and_then(|tool| tool.builtin) else {
+        let Some(entry) = self.tools.get(tool) else {
+            return;
+        };
+        let Some(tool) = entry.builtin else {
             return;
         };
         let (Some(state), Ok(root)) = (self.catalogs.get_mut(tool), &self.root) else {
@@ -468,7 +473,7 @@ impl App {
         state.work = Some(work);
         state.delay.start();
         let root = root.clone();
-        let name = self.tools[tool].id.clone();
+        let name = entry.id.clone();
         let sender = self.sender.clone();
         std::thread::spawn(move || {
             let message = match work {
@@ -741,7 +746,7 @@ impl App {
         let view = self.capture_versions();
         let current = self.tools[self.tool].id.clone();
         let stable_action = |action: Option<Action>| match action {
-            Some(Action::Tool(i) | Action::ProjectTool(i)) => {
+            Some(Action::Tool(i) | Action::Quick(i) | Action::ProjectTool(i)) => {
                 self.tools.get(i).map(|tool| tool.id.clone())
             }
             _ => None,
@@ -767,9 +772,16 @@ impl App {
                 names.extend(resolved.keys().cloned());
             }
         }
-        self.tools.truncate(BUILTIN_COUNT);
-        for tool in &self.tools {
+        self.tools = tool_labels::built_in_tools();
+        for tool in &mut self.tools {
             names.remove(&tool.id);
+            if self.custom.catalog.legacy_builtins.contains(&tool.id)
+                && let Some(rule) = self.custom.catalog.rules.get(&tool.id)
+            {
+                tool.name.clone_from(&rule.display_name);
+                tool.icon.clone_from(&rule.icon);
+                tool.shim = rule.shim;
+            }
         }
         self.tools.extend(
             names
@@ -798,9 +810,6 @@ impl App {
             .iter()
             .position(|tool| tool.id == current)
             .unwrap_or(0);
-        if self.page == Page::Custom {
-            self.home_page = self.home_page.min(self.last_home_page());
-        }
         let remap = |action, name: Option<String>| {
             let Some(name) = name else { return action };
             let project = matches!(action, Some(Action::ProjectTool(_)));
@@ -810,15 +819,39 @@ impl App {
                 } else {
                     Action::Refresh
                 },
-                if project {
-                    Action::ProjectTool
-                } else {
-                    Action::Tool
+                match action {
+                    Some(Action::ProjectTool(_)) => Action::ProjectTool,
+                    Some(Action::Quick(_)) => Action::Quick,
+                    _ => Action::Tool,
                 },
             ))
         };
         self.focus = remap(self.focus, focused);
         self.origin = remap(self.origin, origin);
+        if matches!(self.page, Page::Home | Page::Custom) {
+            self.set_home_page(self.home_page().min(self.last_home_page()));
+            let focus = if self.modal.is_some() {
+                self.origin
+            } else {
+                self.focus
+            };
+            if let Some(Action::Tool(i) | Action::Quick(i)) = focus {
+                if self.keyboard || self.modal.is_some() || self.page == Page::Custom {
+                    self.reveal_home_tool(i);
+                } else {
+                    let order = self.home_tools();
+                    let first = self.home_page() * PAGE_SIZE;
+                    if !order
+                        .iter()
+                        .skip(first)
+                        .take(PAGE_SIZE)
+                        .any(|&tool| tool == i)
+                    {
+                        self.focus = order.get(first).copied().map(Action::Tool);
+                    }
+                }
+            }
+        }
         if self.page == Page::Project
             && let Some(Action::ProjectTool(i)) = self.focus
         {
@@ -847,12 +880,76 @@ impl App {
         }
     }
 
-    pub fn last_home_page(&self) -> usize {
+    pub fn home_tools(&self) -> Vec<usize> {
         if self.page == Page::Custom {
-            self.tools.len().saturating_sub(BUILTIN_COUNT + 1) / PAGE_SIZE
-        } else {
-            0
+            return (BUILTIN_COUNT..self.tools.len()).collect();
         }
+        let mut order: Vec<_> = (0..BUILTIN_COUNT).collect();
+        order.sort_by_key(|&i| !self.has_installed_versions(i));
+        order
+    }
+
+    pub fn has_installed_versions(&self, tool: usize) -> bool {
+        self.local[tool].iter().any(|v| self.is_installed(tool, v))
+    }
+
+    pub fn home_page(&self) -> usize {
+        if self.page == Page::Custom {
+            self.custom_home_page
+        } else {
+            self.home_page
+        }
+    }
+
+    fn set_home_page(&mut self, page: usize) {
+        if self.page == Page::Custom {
+            self.custom_home_page = page;
+        } else {
+            self.home_page = page;
+        }
+    }
+
+    pub fn last_home_page(&self) -> usize {
+        let count = if self.page == Page::Custom {
+            self.tools.len().saturating_sub(BUILTIN_COUNT)
+        } else {
+            BUILTIN_COUNT
+        };
+        count.saturating_sub(1) / PAGE_SIZE
+    }
+
+    pub fn reveal_home_tool(&mut self, tool: usize) {
+        if let Some(slot) = self.home_tools().iter().position(|&i| i == tool) {
+            self.set_home_page(slot / PAGE_SIZE);
+        }
+    }
+
+    pub fn scroll_home_tools(&mut self, delta: isize) -> bool {
+        let current = self.home_page();
+        let page = current
+            .saturating_add_signed(delta)
+            .min(self.last_home_page());
+        if page == current {
+            return false;
+        }
+        self.set_home_page(page);
+        self.focus = self
+            .home_tools()
+            .get(page * PAGE_SIZE)
+            .copied()
+            .map(Action::Tool);
+        true
+    }
+
+    pub fn legacy_builtin(&self, i: usize) -> bool {
+        self.custom
+            .catalog
+            .legacy_builtins
+            .contains(&self.tools[i].id)
+    }
+
+    pub fn has_legacy_rule(&self, i: usize) -> bool {
+        self.legacy_builtin(i) && self.custom.catalog.rules.contains_key(&self.tools[i].id)
     }
 
     pub fn global(&self, tool: usize) -> Option<&GlobalSelection> {
@@ -1151,9 +1248,6 @@ impl App {
         if self.detail_from_project {
             self.rebuild_tools();
         }
-        if !self.tools[self.tool].official() {
-            self.home_page = self.tool.saturating_sub(BUILTIN_COUNT) / PAGE_SIZE;
-        }
         let official = official && self.tools[self.tool].official();
         self.official = official;
         self.rows_revision += 1;
@@ -1213,6 +1307,9 @@ impl App {
                     (Back, _) => Tool(self.tool),
                     _ => a,
                 });
+                if a == Back && matches!(page, Page::Home | Page::Custom) {
+                    self.reveal_home_tool(self.tool);
+                }
                 self.detail_from_project = false;
                 self.scroll = 0;
             }
@@ -1244,15 +1341,11 @@ impl App {
             ),
             Tool(_) => {}
             Pick => self.open(Modal::Pick),
-            PreviousTools | NextTools if self.page != Page::Custom => {}
-            PreviousTools | NextTools => {
+            PreviousTools | NextTools if matches!(self.page, Page::Home | Page::Custom) => {
                 let delta = if a == NextTools { 1 } else { -1 };
-                self.home_page = self
-                    .home_page
-                    .saturating_add_signed(delta)
-                    .min(self.last_home_page());
-                self.focus = Some(Tool(BUILTIN_COUNT + self.home_page * PAGE_SIZE));
+                self.scroll_home_tools(delta);
             }
+            PreviousTools | NextTools => {}
             Local | Official => {
                 if self.official == (a == Official)
                     || a == Official && !self.tools[self.tool].official()
@@ -1289,7 +1382,9 @@ impl App {
                     self.open(Modal::UndoGlobal);
                 }
             }
-            Import if !self.tools[self.tool].official() => self.manage(custom::Manage::Import),
+            Import if !self.tools[self.tool].official() || self.has_legacy_rule(self.tool) => {
+                self.manage(custom::Manage::Import)
+            }
             Import => {
                 self.zip.clear();
                 self.hash.clear();
@@ -1854,6 +1949,7 @@ impl App {
             Pick => choose("Install version", "安装版本"),
             Back if self.detail_from_project => choose("Back to project", "返回项目"),
             Back => choose("Back to local tools", "返回本机工具"),
+            Import if self.has_legacy_rule(self.tool) => choose("Import version", "导入版本"),
             Import => choose("Import ZIP", "导入 ZIP"),
             Local => choose("Installed", "已安装"),
             Official => choose("Releases", "版本库"),
@@ -1928,6 +2024,9 @@ impl App {
                     "{}，尚未安装，查看版本",
                     self.tools[i].name
                 );
+            }
+            Tool(i) if self.modal == Some(Modal::Pick) => {
+                self.tools.get(i).map_or("", |tool| tool.official_name())
             }
             Tool(i) | ProjectTool(i) => self.tools.get(i).map_or("", |tool| tool.name.as_str()),
             SetLanguage(language) if language == Language::current() => {
@@ -2236,6 +2335,82 @@ mod tests {
     }
 
     #[test]
+    fn tools_home_keeps_stable_ids_across_installed_first_pages() {
+        let mut app = App::new(Err("fixture".into()), Err("fixture".into()), false);
+        let mut snapshot = local(&["1"], None);
+        let inventory = snapshot.inventory.as_mut().unwrap();
+        let installed = inventory.remove("java").unwrap();
+        for name in ["node", "python", "gradle", "bun"] {
+            inventory.insert(name.into(), installed.clone());
+        }
+        let mut broken = installed;
+        broken.get_mut("1").unwrap().executable_exists = false;
+        inventory.insert("maven".into(), broken);
+        app.update_local(snapshot);
+
+        let order: Vec<_> = app
+            .home_tools()
+            .iter()
+            .map(|&i| app.tools[i].id.as_str())
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "node", "python", "gradle", "bun", "java", "go", "maven", "pnpm"
+            ]
+        );
+        assert_eq!(app.home_page(), 0);
+        assert_eq!(app.focus, Some(Action::Tool(1)));
+        assert!(app.scroll_home_tools(1));
+        assert_eq!(app.focus, Some(Action::Tool(0)));
+        app.apply(Action::Tool(6));
+        assert_eq!(app.tools[app.tool].id, "pnpm");
+        assert!(app.official && app.catalog().is_some());
+        app.apply(Action::Back);
+        assert_eq!(app.home_page(), 1);
+        assert_eq!(app.focus, Some(Action::Tool(6)));
+    }
+
+    #[test]
+    fn tools_home_keeps_a_legacy_rule_and_releases_on_one_tool() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("gui-legacy-tools-{}", std::process::id()));
+        let _cleanup = Cleanup(root.clone());
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join("tools.toml"),
+            "[tools.maven]\nexe = 'custom/maven-test.exe'\ndisplay_name = 'My Maven'\nshim = true\n",
+        )
+        .unwrap();
+        let mut snapshot = local(&["3.9.9"], None);
+        let inventory = snapshot.inventory.as_mut().unwrap();
+        let versions = inventory.remove("java").unwrap();
+        inventory.insert("maven".into(), versions);
+        snapshot.custom = service::custom::catalog(&root);
+        assert!(snapshot.custom.errors.is_empty());
+        let mut app = App::new(Err("fixture".into()), Err("fixture".into()), false);
+        app.update_local(snapshot);
+
+        let maven = app.home_tools()[0];
+        assert_eq!(app.tools.iter().filter(|t| t.id == "maven").count(), 1);
+        assert!(app.has_legacy_rule(maven));
+        assert_eq!(app.tools[maven].name, "My Maven");
+        assert_eq!(app.tools[maven].official_name(), "Maven");
+        assert!(app.tools[maven].shim);
+        app.apply(Action::Tool(maven));
+        assert!(!app.official);
+        assert_eq!(app.versions(), ["3.9.9"]);
+        app.apply(Action::Official);
+        assert!(app.official && app.catalog().is_some());
+
+        app.update_local(local(&[], None));
+        assert!(!app.legacy_builtin(maven));
+        assert_eq!(app.tools[maven].name, "Maven");
+        assert!(!app.tools[maven].shim);
+    }
+
+    #[test]
     fn gui_feedback_refresh_preserves_undo_and_reports_read_errors() {
         let mut app = App::new(Err("fixture".into()), Err("fixture".into()), false);
         app.note("已设为默认，请重开终端或 IDE");
@@ -2509,16 +2684,16 @@ mod tests {
             .unwrap()
             .insert("c++".into(), BTreeMap::new());
         app.update_local(fixture);
-        assert_eq!(app.last_home_page(), 0);
         app.apply(Action::Custom);
-        app.apply(Action::Tool(4));
+        assert_eq!(app.last_home_page(), 0);
+        app.apply(Action::Tool(BUILTIN_COUNT));
         app.apply(Action::Official);
         assert!(!app.official);
         assert_eq!(app.tools[app.tool].id, "c++");
         app.apply(Action::Back);
         assert_eq!(app.page, Page::Custom);
-        assert_eq!(app.focus, Some(Action::Tool(4)));
-        assert_eq!(app.home_page, 0);
+        assert_eq!(app.focus, Some(Action::Tool(BUILTIN_COUNT)));
+        assert_eq!(app.home_page(), 0);
     }
 
     #[test]

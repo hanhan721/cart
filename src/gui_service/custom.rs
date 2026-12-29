@@ -3,7 +3,7 @@ pub use crate::tools::{ICONS, Rule, invalid_home_env, relative_exe, tool_name};
 use crate::{choose, display_error, format_message, tools};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Write},
     path::Path,
@@ -15,6 +15,7 @@ pub struct Catalog {
     pub rules: BTreeMap<String, Rule>,
     pub errors: Vec<(String, String)>,
     pub pictures: BTreeMap<String, Picture>,
+    pub legacy_builtins: BTreeSet<String>,
 }
 
 pub fn catalog(root: &Path) -> Catalog {
@@ -23,8 +24,17 @@ pub fn catalog(root: &Path) -> Catalog {
         Err(e) => catalog.errors.push((String::new(), display_error(&*e))),
         Ok(set) => {
             catalog.errors = set.errors;
+            catalog.legacy_builtins = set.legacy_builtins;
             for (key, rule) in set.effective {
-                if crate::downloads::supports(&key) {
+                let show_rule = if catalog.legacy_builtins.contains(&key) {
+                    !catalog
+                        .errors
+                        .iter()
+                        .any(|(id, _)| id.eq_ignore_ascii_case(&key))
+                } else {
+                    !crate::downloads::supports(&key)
+                };
+                if !show_rule {
                     continue;
                 }
                 if let Some(id) = tools::local_icon(&rule.icon)

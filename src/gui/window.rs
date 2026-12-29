@@ -7,7 +7,7 @@ mod paint;
 mod tool_labels;
 mod view;
 use cart::choose;
-use model::{Action, App, BUILTIN_COUNT, Modal, PAGE_SIZE, Page};
+use model::{Action, App, BUILTIN_COUNT, Modal, Page};
 use paint::*;
 use std::{
     mem::zeroed,
@@ -1564,6 +1564,12 @@ impl Window {
                     self.a.scroll_project_tools(-steps as isize);
                     self.render();
                     self.refresh_hover();
+                } else if self.a.modal.is_none()
+                    && matches!(self.a.page, Page::Home | Page::Custom)
+                    && self.a.scroll_home_tools(-steps as isize)
+                {
+                    self.render();
+                    self.refresh_hover();
                 }
             }
             WM_KEYDOWN => {
@@ -1737,6 +1743,39 @@ impl Window {
                     self.restore_focus();
                     return true;
                 }
+                let picking_tool = self.a.modal == Some(Modal::Pick);
+                let on_tools =
+                    self.a.modal.is_none() && matches!(self.a.page, Page::Home | Page::Custom);
+                if !editor
+                    && (picking_tool || on_tools)
+                    && let Some(Action::Tool(i)) = self.a.focus
+                    && matches!(key, VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT | VK_HOME | VK_END)
+                {
+                    let order: Vec<_> = if picking_tool {
+                        (0..BUILTIN_COUNT).collect()
+                    } else {
+                        self.a.home_tools()
+                    };
+                    if let Some(slot) = order.iter().position(|&tool| tool == i) {
+                        let last = order.len() - 1;
+                        let next = match key {
+                            VK_UP => slot.saturating_sub(2),
+                            VK_DOWN => (slot + 2).min(last),
+                            VK_LEFT => slot.saturating_sub(1),
+                            VK_RIGHT => (slot + 1).min(last),
+                            VK_HOME => 0,
+                            _ => last,
+                        };
+                        let tool = order[next];
+                        if on_tools {
+                            self.a.reveal_home_tool(tool);
+                        }
+                        self.a.focus = Some(Action::Tool(tool));
+                        self.render();
+                        self.restore_focus();
+                        return true;
+                    }
+                }
                 if key == VK_TAB || matches!(key, VK_DOWN | VK_UP | VK_LEFT | VK_RIGHT) {
                     self.read_edit();
                     self.a.active_edit = None;
@@ -1759,43 +1798,30 @@ impl Window {
                             || key == VK_LEFT
                             || key == VK_UP;
                         let index = ids.iter().position(|a| Some(*a) == self.a.focus);
-                        let mut next =
-                            index.map_or(if backwards { ids.len() - 1 } else { 0 }, |i| {
-                                (i as isize + if backwards { -1 } else { 1 })
-                                    .rem_euclid(ids.len() as isize)
-                                    as usize
-                            });
-                        if let Some(Action::Tool(i)) = self.a.focus {
-                            if key != VK_TAB {
-                                let delta = match key {
-                                    VK_UP => -2,
-                                    VK_DOWN => 2,
-                                    VK_LEFT => -1,
-                                    _ => 1,
-                                };
-                                let custom = self.a.page == Page::Custom && self.a.modal.is_none();
-                                let count = if custom {
-                                    self.a.tools.len()
-                                } else {
-                                    BUILTIN_COUNT
-                                };
-                                let index = i
-                                    .saturating_add_signed(delta)
-                                    .min(count - 1)
-                                    .max(if custom { BUILTIN_COUNT } else { 0 });
-                                if custom && (index - BUILTIN_COUNT) / PAGE_SIZE != self.a.home_page
-                                {
-                                    self.a.home_page = (index - BUILTIN_COUNT) / PAGE_SIZE;
-                                    self.a.focus = Some(Action::Tool(index));
-                                    self.render();
-                                    self.restore_focus();
-                                    return true;
-                                }
-                                let id = Action::Tool(index);
-                                if let Some(n) = ids.iter().position(|v| *v == id) {
-                                    next = n;
-                                }
+                        let next = index.map_or(if backwards { ids.len() - 1 } else { 0 }, |i| {
+                            (i as isize + if backwards { -1 } else { 1 })
+                                .rem_euclid(ids.len() as isize) as usize
+                        });
+                        let card_control = |id| matches!(id, Action::Tool(_) | Action::Quick(_));
+                        if key == VK_TAB
+                            && on_tools
+                            && self.a.page == Page::Home
+                            && self.a.focus.is_some_and(card_control)
+                            && !card_control(ids[next])
+                            && self.a.scroll_home_tools(if backwards { -1 } else { 1 })
+                        {
+                            self.render();
+                            if backwards {
+                                self.a.focus = self
+                                    .a
+                                    .hits
+                                    .iter()
+                                    .rev()
+                                    .find_map(|&(id, _)| card_control(id).then_some(id));
+                                self.render();
                             }
+                            self.restore_focus();
+                            return true;
                         }
                         self.a.focus = Some(ids[next]);
                         if matches!(

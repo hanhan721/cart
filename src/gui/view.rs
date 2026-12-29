@@ -7,6 +7,14 @@ mod custom_view;
 #[path = "icons.rs"]
 mod icons;
 
+fn builtin_support_notice(tools: &str) -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    format_message!(
+        "Cart {version} now supports {tools}",
+        "Cart {version} 现已支持 {tools}"
+    )
+}
+
 fn local_cache_time(seconds: u64) -> Option<String> {
     use windows_sys::Win32::{
         Foundation::{FILETIME, SYSTEMTIME},
@@ -515,13 +523,19 @@ impl Ui<'_, '_> {
     fn home(&mut self, b: R) {
         let compact = b.h < 385.;
         let custom = self.a.page == Page::Custom;
-        let start = if custom { BUILTIN_COUNT } else { 0 };
-        let end = if custom {
-            self.a.tools.len()
+        let order = self.a.home_tools();
+        let last = self.a.last_home_page();
+        let page = self.a.home_page();
+        let pager = last > 0;
+        let migration = if custom {
+            String::new()
         } else {
-            BUILTIN_COUNT
+            (0..BUILTIN_COUNT)
+                .filter(|&i| self.a.legacy_builtin(i))
+                .map(|i| self.a.tools[i].official_name())
+                .collect::<Vec<_>>()
+                .join(choose(", ", "、"))
         };
-        let pager = self.a.last_home_page() > 0;
         let loading = self.a.local_loading && self.a.local_delay.elapsed();
         let head = if !custom && compact && !pager && self.a.inventory_error.is_none() && !loading {
             51.
@@ -539,18 +553,9 @@ impl Ui<'_, '_> {
             INK,
             0,
         );
-        let installed = self
-            .a
-            .local
+        let installed = order
             .iter()
-            .enumerate()
-            .take(end)
-            .skip(start)
-            .filter(|(i, versions)| {
-                versions
-                    .iter()
-                    .any(|version| self.a.is_installed(*i, version))
-            })
+            .filter(|&&i| self.a.has_installed_versions(i))
             .count();
         if head > 51. {
             let status = if loading {
@@ -561,17 +566,19 @@ impl Ui<'_, '_> {
                 String::new()
             } else if let Some(error) = &self.a.inventory_error {
                 error.clone()
+            } else if !migration.is_empty() {
+                builtin_support_notice(&migration)
             } else if installed == 0 {
                 choose("No tools installed", "本机尚未安装工具").into()
             } else {
-                let total = self
-                    .a
-                    .local
+                let total = order
                     .iter()
-                    .enumerate()
-                    .take(end)
-                    .skip(start)
-                    .map(|(i, vs)| vs.iter().filter(|v| self.a.is_installed(i, v)).count())
+                    .map(|&i| {
+                        self.a.local[i]
+                            .iter()
+                            .filter(|v| self.a.is_installed(i, v))
+                            .count()
+                    })
                     .sum::<usize>();
                 format_message!(
                     "Installed tools: {installed} · Versions: {total}",
@@ -651,7 +658,7 @@ impl Ui<'_, '_> {
                 r(x, b.y + 43., 28., 26.),
                 "",
                 "back",
-                if self.a.home_page > 0 {
+                if page > 0 {
                     Button::Secondary
                 } else {
                     Button::Disabled
@@ -659,7 +666,7 @@ impl Ui<'_, '_> {
             );
             self.d.label(
                 r(x + 31., b.y + 43., 65., 26.),
-                &format!("{} / {}", self.a.home_page + 1, self.a.last_home_page() + 1),
+                &format!("{} / {}", page + 1, last + 1),
                 Text::NOTE,
                 MUTED,
                 1,
@@ -669,7 +676,7 @@ impl Ui<'_, '_> {
                 r(x + 99., b.y + 43., 28., 26.),
                 "",
                 "next",
-                if self.a.home_page < self.a.last_home_page() {
+                if page < last {
                     Button::Secondary
                 } else {
                     Button::Disabled
@@ -679,7 +686,7 @@ impl Ui<'_, '_> {
         let gap = if compact { 9. } else { 17. };
         let cw = (b.w - gap) / 2.;
         let ch = ((b.h - head - gap - 4.) / 2.).min(218.);
-        if custom && start == end && !loading {
+        if custom && order.is_empty() && !loading {
             let panel = r(b.x, b.y + head, b.w, b.h - head);
             self.d.box_(panel, 18., PAPER, LINE);
             self.d.label(
@@ -705,13 +712,12 @@ impl Ui<'_, '_> {
                 Button::Accent,
             );
         }
-        let first = start
-            + if custom {
-                self.a.home_page * PAGE_SIZE
-            } else {
-                0
-            };
-        for (slot, i) in (first..end).take(PAGE_SIZE).enumerate() {
+        for (slot, i) in order
+            .into_iter()
+            .skip(page * PAGE_SIZE)
+            .take(PAGE_SIZE)
+            .enumerate()
+        {
             let id = Tool(i);
             let origin = r(
                 b.x + (slot % 2) as f32 * (cw + gap),
@@ -724,10 +730,13 @@ impl Ui<'_, '_> {
             let a = origin.shift(0., -2. * hover).inset(self.press(id) * 1.5);
             let rad = if compact { 13. } else { 19. };
             self.shadow(a, rad, 0.34 + hover * 0.65);
-            let tint = [0xfffce7d6, 0xffe5efd7, 0xffe0eff7, 0xfffff1cc]
-                .get(i)
-                .copied()
-                .unwrap_or(PRIMARY_SOFT);
+            let tint = [
+                0xfffce7d6, 0xffe5efd7, 0xffe0eff7, 0xfffff1cc, 0xfff9e1eb, 0xffd9edeb, 0xfffbefd5,
+                0xfff6e6db,
+            ]
+            .get(i)
+            .copied()
+            .unwrap_or(PRIMARY_SOFT);
             self.d.tinted_panel(
                 a,
                 rad,
@@ -876,6 +885,8 @@ impl Ui<'_, '_> {
     }
     fn detail(&mut self, b: R) {
         let i = self.a.tool;
+        let legacy = self.a.legacy_builtin(i);
+        let custom_rule = self.a.has_legacy_rule(i);
         let compact = b.h < 390.;
         let bar = if compact { 28. } else { 31. };
         self.button(
@@ -891,7 +902,7 @@ impl Ui<'_, '_> {
             "back",
             Button::Quiet,
         );
-        if self.a.tools[i].official() {
+        if self.a.tools[i].official() && !custom_rule {
             self.button(
                 Import,
                 r(b.x + b.w - 103., b.y, 103., bar),
@@ -920,7 +931,7 @@ impl Ui<'_, '_> {
                 UndoGlobal,
                 r(
                     b.x + b.w
-                        - if self.a.tools[i].official() {
+                        - if self.a.tools[i].official() && !custom_rule {
                             277.
                         } else {
                             310.
@@ -945,7 +956,11 @@ impl Ui<'_, '_> {
                 b.w - sz - 210.,
                 hh * 0.46,
             ),
-            &self.a.tools[i].name,
+            if self.a.official {
+                self.a.tools[i].official_name()
+            } else {
+                &self.a.tools[i].name
+            },
             if compact { Text::HEADLINE } else { Text::TOOL },
             INK,
             0,
@@ -970,6 +985,8 @@ impl Ui<'_, '_> {
                 choose("Updating global default…", "正在更新全局版本…")
             } else if show_status {
                 &self.a.status
+            } else if custom_rule && !self.a.official {
+                choose("Custom rule in use", "正在使用自定义规则")
             } else {
                 self.a.tools[i].source()
             },
@@ -1016,7 +1033,17 @@ impl Ui<'_, '_> {
             if gv_placeholder { TOOL_NOTE } else { INK },
             0,
         );
-        let tabs = hero.y + hh + 5.;
+        let mut tabs = hero.y + hh + 5.;
+        if legacy {
+            self.d.label(
+                r(b.x, tabs, b.w, 25.),
+                &builtin_support_notice(self.a.tools[i].official_name()),
+                Text::NOTE,
+                PRIMARY,
+                0,
+            );
+            tabs += 28.;
+        }
         let th = if compact { 32. } else { 39. };
         self.d.box_(
             r(
@@ -2786,7 +2813,11 @@ impl Ui<'_, '_> {
         self.d
             .box_(self.clip, 0., with_alpha(INK, (64. * t) as u8), 0);
         let i = self.a.tool;
-        let tool = self.a.tools[i].name.clone();
+        let tool = if m == Modal::Install {
+            self.a.tools[i].official_name().to_owned()
+        } else {
+            self.a.tools[i].name.clone()
+        };
         let v = self.a.selected.clone();
         let reinstall = self.a.installation(i, &v).is_some();
         let verb = if reinstall {
@@ -2842,12 +2873,21 @@ impl Ui<'_, '_> {
             Modal::Pick => (
                 choose("Choose a tool to install", "选择要安装的工具").into(),
                 "",
-                272.,
+                body_top + BUILTIN_COUNT.div_ceil(2) as f32 * 78. + 13.,
                 false,
             ),
             Modal::Install => (
                 format!("{verb} {tool} {v}"),
-                "Windows x64 · ZIP",
+                if self
+                    .a
+                    .selected_package
+                    .as_ref()
+                    .is_some_and(|p| p.filename().ends_with(".exe"))
+                {
+                    "Windows x64 · EXE"
+                } else {
+                    "Windows x64 · ZIP"
+                },
                 install_height + path_height,
                 true,
             ),
@@ -3077,7 +3117,7 @@ impl Ui<'_, '_> {
             }
             Modal::Pick => {
                 let width = (cw - 10.) / 2.;
-                for k in 0..4 {
+                for k in 0..BUILTIN_COUNT {
                     let id = Tool(k);
                     let row = r(
                         x + (k % 2) as f32 * (width + 10.),
@@ -3092,17 +3132,24 @@ impl Ui<'_, '_> {
                         mix(LINE, PRIMARY, self.hover(id)),
                         r(row.x - 51., row.y - 26., 160., 120.),
                     );
-                    self.d.art(k, r(row.x + 7., row.y + 12., 43., 43.), 0.);
+                    self.tool_art(k, r(row.x + 7., row.y + 12., 43., 43.), 0.);
                     self.d.label(
                         r(row.x + 55., row.y + 7., row.w - 78., 29.),
-                        &self.a.tools[k].name,
+                        self.a.tools[k].official_name(),
                         Text::SECTION,
                         INK,
                         0,
                     );
                     self.d.label(
                         r(row.x + 55., row.y + 35., row.w - 75., 21.),
-                        &format_message!("{} installed", "已安装 {} 个版本", self.a.local[k].len()),
+                        &format_message!(
+                            "{} installed",
+                            "已安装 {} 个版本",
+                            self.a.local[k]
+                                .iter()
+                                .filter(|v| self.a.is_installed(k, v))
+                                .count()
+                        ),
                         Text::NOTE,
                         TOOL_NOTE,
                         0,
@@ -3901,6 +3948,28 @@ mod tests {
                     .count(),
                 4
             );
+            ui.a.apply(NextTools);
+            ui.a.hits.clear();
+            ui.page();
+            let cards: Vec<_> =
+                ui.a.hits
+                    .iter()
+                    .filter_map(|(id, _)| match *id {
+                        Tool(i) => Some(ui.a.tools[i].id.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+            assert_eq!(cards, ["maven", "gradle", "pnpm", "bun"]);
+            ui.a.open(Modal::Pick);
+            ui.dialog(Modal::Pick, 1.);
+            let cards: Vec<_> =
+                ui.a.hits
+                    .iter()
+                    .filter_map(|(id, b)| matches!(id, Tool(_)).then_some(*b))
+                    .collect();
+            assert_eq!(cards.len(), 8);
+            assert!(cards.iter().all(|b| b.y >= 0. && b.y + b.h <= height));
+            ui.a.dismiss();
             ui.a.apply(Custom);
             ui.a.hits.clear();
             ui.page();

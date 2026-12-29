@@ -1,5 +1,52 @@
 use cart::choose;
 
+const BUILTINS: &[(&str, &str, (&str, &str), bool)] = &[
+    (
+        "java",
+        "Java",
+        ("Eclipse Temurin JDK", "Eclipse Temurin JDK"),
+        true,
+    ),
+    (
+        "node",
+        "Node.js",
+        ("Official Node.js releases", "Node.js 官方发行版"),
+        true,
+    ),
+    ("go", "Go", ("Official Go toolchain", "Go 官方工具链"), true),
+    (
+        "python",
+        "Python",
+        ("Python.org · CPython", "Python.org · CPython"),
+        true,
+    ),
+    (
+        "maven",
+        "Maven",
+        ("Apache Maven releases", "Apache Maven 官方发行版"),
+        false,
+    ),
+    (
+        "gradle",
+        "Gradle",
+        ("Official Gradle releases", "Gradle 官方发行版"),
+        false,
+    ),
+    (
+        "pnpm",
+        "pnpm",
+        ("Official pnpm releases", "pnpm 官方发行版"),
+        false,
+    ),
+    (
+        "bun",
+        "Bun",
+        ("Official Bun releases", "Bun 官方发行版"),
+        false,
+    ),
+];
+pub const BUILTIN_COUNT: usize = BUILTINS.len();
+
 pub struct Tool {
     pub id: String,
     pub name: String,
@@ -12,6 +59,9 @@ pub struct Tool {
 impl Tool {
     pub fn official(&self) -> bool {
         self.builtin.is_some()
+    }
+    pub fn official_name(&self) -> &str {
+        self.builtin.map_or(self.name.as_str(), |i| BUILTINS[i].1)
     }
     pub fn source(&self) -> &'static str {
         choose(self.source.0, self.source.1)
@@ -33,33 +83,16 @@ impl Tool {
 }
 
 pub fn built_in_tools() -> Vec<Tool> {
-    [
-        (
-            "java",
-            "Java",
-            ("Eclipse Temurin JDK", "Eclipse Temurin JDK"),
-        ),
-        (
-            "node",
-            "Node.js",
-            ("Official Node.js releases", "Node.js 官方发行版"),
-        ),
-        ("go", "Go", ("Official Go toolchain", "Go 官方工具链")),
-        (
-            "python",
-            "Python",
-            ("Python.org · CPython", "Python.org · CPython"),
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(index, (id, name, source))| Tool {
-        builtin: Some(index),
-        icon: String::new(),
-        shim: true,
-        id: id.into(),
-        name: name.into(),
-        source,
-    })
-    .collect()
+    BUILTINS
+        .iter()
+        .enumerate()
+        .map(|(index, &(id, name, source, shim))| Tool {
+            builtin: Some(index),
+            icon: String::new(),
+            shim,
+            id: id.into(),
+            name: name.into(),
+            source,
+        })
+        .collect()
 }

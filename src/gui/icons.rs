@@ -17,6 +17,7 @@ fn badge(id: &str) -> (String, u32) {
         "deno" => ("De", 0xff203745),
         "maven" => ("M", 0xffac325c),
         "gradle" => ("Gr", 0xff13565a),
+        "pnpm" => ("Pn", 0xff79510c),
         "cmake" => ("CM", 0xff275b9b),
         "llvm" => ("LL", 0xff4e6584),
         "gcc" => ("GC", 0xff365c54),
@@ -45,7 +46,14 @@ fn badge(id: &str) -> (String, u32) {
 impl Ui<'_, '_> {
     pub(super) fn tool_art(&self, i: usize, b: R, angle: f32) {
         let tool = &self.a.tools[i];
-        if let Some(index) = tool.builtin {
+        let art = match tool.id.as_str() {
+            "java" => Some(0),
+            "node" => Some(1),
+            "go" => Some(2),
+            "python" => Some(3),
+            _ => None,
+        };
+        if let Some(index) = art {
             self.d.art(index, b, angle);
             return;
         }

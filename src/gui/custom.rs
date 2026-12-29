@@ -1,6 +1,4 @@
-use super::{
-    Action, App, BUILTIN_COUNT, Modal, PAGE_SIZE, Page, service, settings, settings_service,
-};
+use super::{Action, App, Modal, Page, service, settings, settings_service};
 use cart::choose;
 use service::{custom as api, install::InstallRequest};
 use std::path::{Path, PathBuf};
@@ -208,6 +206,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use super::super::BUILTIN_COUNT;
     use super::*;
     use std::{
         fs,
@@ -523,9 +522,12 @@ impl App {
         }
         let state = &mut self.custom;
         let id = state.id.trim().to_owned();
+        let editing_legacy = state.editing && state.catalog.legacy_builtins.contains(&id);
         if api::tool_name(&id).is_none()
             || self.tools.iter().any(|t| {
-                t.id == id && (t.official() || !state.editing && self.inventory.contains_key(&id))
+                t.id == id
+                    && (t.official() && !editing_legacy
+                        || !state.editing && self.inventory.contains_key(&id))
             })
         {
             state.field_error = Some((
@@ -616,7 +618,7 @@ impl App {
         if let Some(i) = self.tools.iter().position(|t| t.id == id) {
             self.tool = i;
             if self.page == Page::Custom {
-                self.home_page = i.saturating_sub(BUILTIN_COUNT) / PAGE_SIZE;
+                self.reveal_home_tool(i);
                 self.focus = Some(Action::Tool(i));
             } else if self.page == Page::Project {
                 self.focus = Some(Action::ProjectTool(i));
