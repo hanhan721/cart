@@ -1,6 +1,7 @@
 //! One GUI task per temporary cart.exe. Standard streams carry JSON lines.
 use super::{
-    Asset, Client, InstallOutcome, Official, Releases, Reporter, gui_catalog::OfficialPackage,
+    Asset, Client, InstallMode, InstallOutcome, Official, Releases, Reporter,
+    gui_catalog::OfficialPackage,
 };
 use crate::{Project, Result, choose, display_error, format_message};
 use serde_json::{Value, json};
@@ -621,7 +622,12 @@ fn run_requests(root: &Path, task: &TaskControl, mut requests: Vec<Value>) -> Re
                 check_confirmation(root, tool, &asset)?;
                 let item = started(tool.name(), &asset.version)?;
                 let releases = Releases::new(&client, Some(root), tool).with_reporter(reporter);
-                let (_, outcome) = super::install_selected(root, &releases, asset, replace)?;
+                let (_, outcome) = super::install_selected(
+                    root,
+                    &releases,
+                    asset,
+                    InstallMode::Explicit { reinstall: replace },
+                )?;
                 (item, outcome)
             }
             Some("directory") => {
@@ -808,7 +814,7 @@ fn run_project(root: &Path, task: &TaskControl, request: &mut Value) -> Result<(
                     "Official package does not match the exact project version.",
                     "官方安装包与项目要求的精确版本不符。",
                 ))?;
-            let official = super::project_official(&tool, &asset.version)?;
+            let official = super::project_official(root, &tool, &asset.version)?;
             reporter
                 .after_wait(check_confirmation(root, official, &asset))
                 .map_err(with_file)?;
@@ -847,20 +853,20 @@ fn install_project_entry(
     let tool = item.tool.as_str();
     let version = crate::project_version(tool, expected, file)?;
     let inventory = crate::tools::discover(root)?;
-    if let Some(local) = inventory
+    if inventory
         .get(tool)
         .and_then(|versions| versions.get(version))
+        .is_some_and(|local| local.exe.is_file())
     {
-        local.check_exe()?;
         return Ok(InstallOutcome::Existing);
     }
-    let official = super::project_official(tool, version)?;
+    let official = super::project_official(root, tool, version)?;
     let asset = item
         .asset
         .ok_or_else(|| no_cached_project_package(tool, version))?;
     check_confirmation(root, official, &asset)?;
     let releases = Releases::new(client, Some(root), official).with_reporter(reporter);
-    let (_, outcome) = super::install_selected(root, &releases, asset, false)?;
+    let (_, outcome) = super::install_selected(root, &releases, asset, InstallMode::Project)?;
     if matches!(outcome, InstallOutcome::Existing) {
         let inventory = crate::tools::discover_tool(root, tool)?;
         crate::tools::exact(&inventory, tool, version)?.check_exe()?;

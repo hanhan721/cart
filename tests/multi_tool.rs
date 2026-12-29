@@ -182,6 +182,40 @@ fn scripting_cannot_confirm_adoption_of_an_existing_custom_rule() {
 }
 
 #[test]
+fn explicit_jvm_tool_doctor_uses_the_inherited_project_java() {
+    let fixture = Fixture::new();
+    let java = fixture.install("21.0.2");
+    configure(&fixture.project, "21.0.2");
+    let child = fixture.project.join("child");
+    fs::create_dir(&child).unwrap();
+    for (target, entry, version) in [
+        ("maven@3.9.9", "maven/3.9.9/bin/mvn.cmd", "Apache Maven 3.9.9"),
+        ("gradle@8.14.3", "gradle/8.14.3/bin/gradle.bat", "Gradle 8.14.3"),
+    ] {
+        let entry = fixture.tools.join(entry);
+        fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        fs::write(
+            &entry,
+            format!(
+                "@echo off\r\nif /i not \"%JAVA_HOME%\"==\"{}\" exit /b 1\r\necho {version}\r\n",
+                java.display()
+            ),
+        )
+        .unwrap();
+        let output = stdout(
+            fixture
+                .command(CART)
+                .current_dir(&child)
+                .args(["doctor", target])
+                .output()
+                .unwrap(),
+        );
+        let (_, version) = target.split_once('@').unwrap();
+        assert!(output.contains(&format!("executable version {version}")));
+    }
+}
+
+#[test]
 fn noninteractive_missing_use_preserves_project_selection() {
     let fixture = Fixture::new();
     configure(&fixture.project, "21.0.2");

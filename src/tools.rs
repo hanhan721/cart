@@ -540,11 +540,11 @@ pub(crate) fn select_match<'a>(
 }
 
 pub(crate) fn latest_installed<'a>(
-    versions: &'a BTreeMap<String, Installation>,
+    versions: impl IntoIterator<Item = (&'a String, &'a Installation)>,
     prefix: &[u32],
 ) -> Option<(&'a str, &'a Installation)> {
     versions
-        .iter()
+        .into_iter()
         .filter_map(|(name, install)| Some((version_parts(name)?, name, install)))
         .filter(|(parts, _, _)| parts.starts_with(prefix))
         .max_by(|(left, _, _), (right, _, _)| left.cmp(right))

@@ -216,6 +216,9 @@ fn builtin_import_replaces_legacy_maven_only_after_confirmation_and_install() {
     let home = fixture.tools.join("maven/3.9.9");
     fs::create_dir_all(home.join("legacy")).unwrap();
     fs::write(home.join("legacy/mvn.cmd"), "previous version").unwrap();
+    let newer = fixture.tools.join("maven/3.9.10/legacy");
+    fs::create_dir_all(&newer).unwrap();
+    fs::write(newer.join("mvn.cmd"), "previous version").unwrap();
     let project = fixture.project.join("cart.toml");
     let requirements = "[tools]\nmaven = { version = '3.9.9' }\n";
     fs::write(&project, requirements).unwrap();
@@ -260,6 +263,17 @@ fn builtin_import_replaces_legacy_maven_only_after_confirmation_and_install() {
     assert!(home.join("bin/mvn.cmd").is_file());
     assert!(!home.join("legacy/mvn.cmd").exists());
     assert_eq!(fs::read_to_string(project).unwrap(), requirements);
+
+    let selected = fixture
+        .command(&cart)
+        .args(["use", "maven@3.9"])
+        .output()
+        .unwrap();
+    assert!(selected.status.success(), "{selected:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&selected.stdout).trim(),
+        "Using maven@3.9.9"
+    );
 }
 
 fn write_release_cache(path: &Path, asset: &Value) {
@@ -276,6 +290,83 @@ fn write_release_cache(path: &Path, asset: &Value) {
         .unwrap();
     cache.write_all(&Sha256::digest(&payload)).unwrap();
     cache.write_all(&payload).unwrap();
+}
+
+#[test]
+fn project_install_repairs_a_broken_builtin_after_confirmation() {
+    let fixture = Fixture::new();
+    let project = fixture.project.join("cart.toml");
+    fs::write(&project, "[tools.maven]\nversion = '3.9.9'\n").unwrap();
+    let rules = fixture.tools.join("tools.toml");
+    let home = fixture.tools.join("maven/3.9.9");
+    let old_entry = home.join("legacy/mvn.cmd");
+    fs::create_dir_all(old_entry.parent().unwrap()).unwrap();
+    fs::write(&old_entry, "legacy files").unwrap();
+    fs::write(&rules, "[tools.maven]\nexe = 'other/mvn.cmd'\n").unwrap();
+
+    let archive = fixture.project.join("maven.zip");
+    write_zip(
+        &archive,
+        &[
+            ("bin/mvn.cmd", b"new entry"),
+            ("lib/maven-core-3.9.9.jar", b"runtime JAR"),
+        ],
+    );
+    let digest = format!("{:x}", Sha512::digest(fs::read(&archive).unwrap()));
+    let cache = fixture.tools.join(".cart-downloads");
+    let releases = cache.join("releases");
+    let verified = cache.join("verified");
+    fs::create_dir_all(&releases).unwrap();
+    fs::create_dir_all(&verified).unwrap();
+    fs::copy(
+        &archive,
+        verified.join(format!("maven-3.9.9-{digest}.zip")),
+    )
+    .unwrap();
+    let asset = json!({
+        "version": "3.9.9", "build": 0, "release": "3.9.9",
+        "url": "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip",
+        "filename": "apache-maven-3.9.9-bin.zip", "sha512": digest,
+    });
+    write_release_cache(&releases.join("maven.bin"), &asset);
+
+    let plan = || {
+        cart::gui_service::project::install_plan(&fixture.project, &fixture.tools, None).unwrap()
+    };
+    let cli = || fixture.command(CART).arg("install").output().unwrap();
+    assert!(plan().into_requests().is_empty());
+    support::assert_error(cli(), &["Import this custom tool version manually"]);
+
+    fs::write(&rules, "[cart-builtin]\nmaven = true\n").unwrap();
+    let package = plan().entries.pop().unwrap().package.unwrap();
+    assert_eq!(package.version(), "3.9.9");
+    let output = cli();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("Reinstall requires an interactive terminal")
+    );
+    assert!(old_entry.is_file());
+
+    let request = json!([{
+        "source": "project",
+        "file": project.as_os_str().encode_wide().collect::<Vec<_>>(),
+        "requirements": {"maven": "3.9.9"},
+        "only": null,
+        "entries": [{"tool": "maven", "asset": asset}],
+    }]);
+    let mut worker = Worker::start(&fixture, request.clone());
+    worker.read_until("confirm_replace");
+    worker.send(json!({"command": "replace", "approved": false}));
+    worker.finish("cancelled");
+    assert!(old_entry.is_file());
+    assert!(!home.join("bin/mvn.cmd").exists());
+
+    let mut worker = Worker::start(&fixture, request);
+    worker.read_until("confirm_replace");
+    worker.send(json!({"command": "replace", "approved": true}));
+    worker.finish("succeeded");
+    assert_eq!(fs::read(home.join("bin/mvn.cmd")).unwrap(), b"new entry");
+    assert!(cli().status.success());
 }
 
 #[test]

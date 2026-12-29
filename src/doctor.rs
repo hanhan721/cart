@@ -30,11 +30,23 @@ pub fn run(target: Option<&str>) -> Result<()> {
     }
     let root = install_root()?;
     let installed = discover(&root)?;
-    let project_java = selection
-        .iter()
-        .find(|(tool, _, file)| tool == "java" && file.is_some())
-        .and_then(|(_, version, _)| version.as_deref())
-        .and_then(|version| tools::exact(&installed, "java", version).ok());
+    let project_java = if let [(tool, _, None)] = selection.as_slice()
+        && matches!(tool.as_str(), "maven" | "gradle")
+    {
+        project_selection(&env::current_dir()?, Some("java"))?
+            .remove("java")
+            .map(|(version, file)| {
+                let version = project_version("java", version.as_deref(), &file)?;
+                tools::exact(&installed, "java", version)
+            })
+            .transpose()?
+    } else {
+        selection
+            .iter()
+            .find(|(tool, _, file)| tool == "java" && file.is_some())
+            .and_then(|(_, version, _)| version.as_deref())
+            .and_then(|version| tools::exact(&installed, "java", version).ok())
+    };
     let mut failed = false;
     for (tool, version, file) in selection {
         let result = (|| -> Result<bool> {

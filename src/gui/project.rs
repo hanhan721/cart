@@ -555,7 +555,9 @@ impl App {
             Some(version) => match self.installation(i, version) {
                 Some(row) if row.executable_exists => VersionStatus::Installed,
                 Some(_) => VersionStatus::Broken,
-                None if !self.tools[i].official() => VersionStatus::NoOfficial,
+                None if !self.tools[i].official() || self.has_legacy_rule(i) => {
+                    VersionStatus::NoOfficial
+                }
                 None => VersionStatus::Missing,
             },
         }

@@ -1424,7 +1424,7 @@ impl App {
                     self.open(Modal::UndoGlobal);
                 }
             }
-            Import if !self.tools[self.tool].official() || self.has_legacy_rule(self.tool) => {
+            Import if !self.tools[self.tool].official() => {
                 self.manage(custom::Manage::Import)
             }
             Import => {
@@ -1491,7 +1491,7 @@ impl App {
                 if i < self.tools.len() && self.project_can_install() {
                     self.tool = i;
                     self.reset_draft();
-                    if !self.tools[i].official() {
+                    if !self.tools[i].official() || self.has_legacy_rule(i) {
                         self.custom_project_fix(i);
                     } else if self.resolution(i).source == VersionSource::Parent {
                         self.apply(ProjectSource);
@@ -2038,8 +2038,7 @@ impl App {
             Pick => choose("Install version", "安装版本"),
             Back if self.detail_from_project => choose("Back to project", "返回项目"),
             Back => choose("Back to local tools", "返回本机工具"),
-            Import if self.has_legacy_rule(self.tool) => choose("Import version", "导入版本"),
-            Import => choose("Import ZIP", "导入 ZIP"),
+            Import => choose("Import package", "导入安装包"),
             Local => choose("Installed", "已安装"),
             Official => choose("Releases", "版本库"),
             Search => choose("Search version or series", "搜索版本号或系列"),

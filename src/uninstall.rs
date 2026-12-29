@@ -390,34 +390,42 @@ fn stage_removal(
 ) -> Result<()> {
     use crate::downloads::{backup_path, rename_directory};
 
-    let backup = backup_path(tool_dir, version);
-    let staged_backup = if directory_exists(&backup)? {
-        let staged = trash_path(cache, tool, version);
-        // Retire this backup before moving the installed version. Install would restore it otherwise.
-        rename_directory(&backup, &staged)?;
-        Some(staged)
-    } else {
-        None
-    };
+    let mut backups = vec![backup_path(tool_dir, version)];
+    if tools::PROMOTED_TOOLS.contains(&tool) {
+        backups.push(crate::builtin_migration::backup_path(tool_dir, version));
+    }
+    let mut staged_backups = Vec::new();
     let trash = trash_path(cache, tool, version);
-    if let Err(error) = rename_directory(home, &trash) {
+    let stage = || -> Result<()> {
+        // Retire the backups before moving the installed version.
+        for backup in backups {
+            if directory_exists(&backup)? {
+                let staged = trash_path(cache, tool, version);
+                rename_directory(&backup, &staged)?;
+                staged_backups.push((backup, staged));
+            }
+        }
+        rename_directory(home, &trash)?;
+        Ok(())
+    };
+    if let Err(error) = stage() {
         let mut message = format_message!(
             "Could not remove {}: {error}. Close programs using this version and try again.",
             "无法卸载 {}：{error}。请关闭正在使用此版本的程序后重试。",
             home.display()
         );
-        if let Some(staged) = staged_backup
-            && let Err(restore) = rename_directory(&staged, &backup)
-        {
-            message.push_str(&format_message!(
-                "\nCould not restore the installation backup from {}: {restore}",
-                "\n无法从 {} 恢复安装备份：{restore}",
-                staged.display()
-            ));
+        for (backup, staged) in staged_backups.into_iter().rev() {
+            if let Err(restore) = rename_directory(&staged, &backup) {
+                message.push_str(&format_message!(
+                    "\nCould not restore the installation backup from {}: {restore}",
+                    "\n无法从 {} 恢复安装备份：{restore}",
+                    staged.display()
+                ));
+            }
         }
         return Err(message.into());
     }
-    pending.extend(staged_backup);
+    pending.extend(staged_backups.into_iter().map(|(_, staged)| staged));
     pending.push(trash);
     Ok(())
 }

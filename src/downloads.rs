@@ -908,8 +908,8 @@ fn install_project_at(
         if let Some(local) = installed
             .get(&tool)
             .and_then(|versions| versions.get(version))
+            .filter(|local| local.exe.is_file())
         {
-            local.check_exe()?;
             reporter.stdout(format!(
                 "{} {tool}@{version}\t{}",
                 choose("Using local installation", "使用本地已安装版本"),
@@ -918,7 +918,7 @@ fn install_project_at(
             continue;
         }
 
-        let official = project_official(&tool, version)?;
+        let official = project_official(&root, &tool, version)?;
         let progress = format!(
             "{} {tool}@{version}",
             choose("Installing missing version", "正在安装缺失版本")
@@ -927,7 +927,7 @@ fn install_project_at(
         let releases = Releases::new(&client, Some(&root), official).with_reporter(reporter);
         let selected = install_selection(&releases, version, Lookup::Exact)?;
         if matches!(
-            install_selected(&root, &releases, selected.asset, false)?.1,
+            install_selected(&root, &releases, selected.asset, InstallMode::Project)?.1,
             InstallOutcome::Cancelled
         ) {
             return Err(choose("Installation cancelled.", "已取消安装。").into());
@@ -948,15 +948,18 @@ pub(crate) fn read_install_project(path: &Path) -> Result<crate::Project> {
     })
 }
 
-pub(crate) fn project_official(tool: &str, version: &str) -> Result<Official> {
-    Official::of(tool).ok_or_else(|| {
-        if crate::chinese() {
-            format!("{tool}@{version} 尚未安装。请先手动安装此自定义工具。")
-        } else {
-            format!("{tool}@{version} is missing. Install this custom tool manually first.")
-        }
-        .into()
-    })
+fn project_official(root: &Path, tool: &str, version: &str) -> Result<Official> {
+    if let Some(official) = Official::of(tool)
+        && (!tools::PROMOTED_TOOLS.contains(&tool)
+            || !crate::builtin_migration::still_legacy(root, tool)?)
+    {
+        return Ok(official);
+    }
+    Err(crate::format_message!(
+        "{tool}@{version} is unavailable. Import this custom tool version manually first.",
+        "{tool}@{version} 不可用。请先手动导入此自定义工具版本。"
+    )
+    .into())
 }
 
 pub fn install(raw: &str, options: &[&str]) -> Result<()> {
@@ -992,6 +995,12 @@ enum InstallOutcome {
     Cancelled,
 }
 
+#[derive(Clone, Copy)]
+enum InstallMode {
+    Explicit { reinstall: bool },
+    Project,
+}
+
 fn install_at(
     root: &Path,
     tool: Official,
@@ -1020,7 +1029,12 @@ fn install_at(
             return Err(choose("Installation cancelled.", "已取消安装。").into());
         }
     }
-    install_selected(root, &releases, selected.asset, reinstall)
+    install_selected(
+        root,
+        &releases,
+        selected.asset,
+        InstallMode::Explicit { reinstall },
+    )
 }
 
 pub fn offer_install(root: &Path, tool: &str, version: &str) -> Result<String> {
@@ -1048,7 +1062,12 @@ pub fn offer_install(root: &Path, tool: &str, version: &str) -> Result<String> {
     if !confirm(&prompt)? {
         return Err(choose("Installation cancelled.", "已取消安装。").into());
     }
-    let (version, outcome) = install_selected(root, &releases, selected.asset, false)?;
+    let (version, outcome) = install_selected(
+        root,
+        &releases,
+        selected.asset,
+        InstallMode::Explicit { reinstall: false },
+    )?;
     if matches!(outcome, InstallOutcome::Cancelled) {
         return Err(choose("Installation cancelled.", "已取消安装。").into());
     }
@@ -1076,11 +1095,19 @@ fn install_selected(
     root: &Path,
     releases: &Releases<'_>,
     mut asset: Asset,
-    reinstall: bool,
+    mode: InstallMode,
 ) -> Result<(String, InstallOutcome)> {
     let tool = releases.tool;
     let reporter = releases.reporter;
-    let migration = crate::builtin_migration::inspect(root, tool.name(), &asset.version)?;
+    let migration = match mode {
+        InstallMode::Explicit { .. } => {
+            crate::builtin_migration::inspect(root, tool.name(), &asset.version)?
+        }
+        InstallMode::Project => {
+            project_official(root, tool.name(), &asset.version)?;
+            None
+        }
+    };
     if let Some(migration) = &migration
         && !confirm_builtin_migration(root, migration, reporter)?
     {
@@ -1090,7 +1117,7 @@ fn install_selected(
         root,
         tool.name(),
         &asset.version,
-        reinstall,
+        mode,
         migration.as_ref().map(|migration| migration.replaces_version),
         reporter,
     )? {
@@ -1098,6 +1125,8 @@ fn install_selected(
         Preparation::Existing => return Ok((asset.version, InstallOutcome::Existing)),
         Preparation::Cancelled => return Ok((asset.version, InstallOutcome::Cancelled)),
     };
+    let reinstall =
+        destination.existing || matches!(mode, InstallMode::Explicit { reinstall: true });
     let download_dir = root.join(".cart-downloads");
     if asset.checksum().is_none() {
         reporter.phase(gui_task::Stage::Checksum)?;
@@ -1294,7 +1323,7 @@ fn import_at(
         root,
         tool,
         version,
-        reinstall,
+        InstallMode::Explicit { reinstall },
         migration.as_ref().map(|migration| migration.replaces_version),
         reporter,
     )? {

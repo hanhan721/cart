@@ -127,6 +127,48 @@ fn uninstall_retires_the_backup_before_a_fresh_import() {
 }
 
 #[test]
+fn uninstall_retires_the_builtin_migration_backup_before_import() {
+    let fixture = Fixture::new();
+    let home = fixture.tools.join("pnpm/10.0.0");
+    let backup = fixture.tools.join("pnpm/.cart-before-builtin-10.0.0");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&backup).unwrap();
+    fs::write(home.join("pnpm.exe"), b"installed package").unwrap();
+    fs::write(backup.join("old-pnpm.exe"), b"legacy package").unwrap();
+    fs::write(
+        fixture.tools.join("tools.toml"),
+        "[cart-builtin]\npnpm = true\n",
+    )
+    .unwrap();
+    stdout(
+        fixture
+            .command(CART)
+            .env("LOCALAPPDATA", fixture.project.join("app-data"))
+            .args(["uninstall", "pnpm@10.0.0", "--yes"])
+            .output()
+            .unwrap(),
+    );
+    assert!(!home.exists());
+    assert!(!backup.exists());
+
+    // Also handle a backup left by an uninstall performed with an older Cart.
+    fs::create_dir_all(&backup).unwrap();
+    fs::write(backup.join("old-pnpm.exe"), b"legacy package").unwrap();
+    let source = fixture.project.join("pnpm-win-x64.exe");
+    fs::write(&source, b"fresh package").unwrap();
+    stdout(
+        fixture
+            .command(CART)
+            .args(["import", "pnpm@10.0.0"])
+            .arg(source)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(fs::read(home.join("pnpm.exe")).unwrap(), b"fresh package");
+    assert!(!backup.exists());
+}
+
+#[test]
 fn uninstall_retries_the_requested_versions_pending_cleanup() {
     use std::os::windows::fs::OpenOptionsExt;
 

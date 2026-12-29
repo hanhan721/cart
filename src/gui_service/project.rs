@@ -1,7 +1,7 @@
 use super::{LocalInstallation, OfficialPackage, cached_official_releases, exact_installation};
 use crate::downloads::{
     gui_task::{InstallRequest, no_cached_project_package},
-    project_official, read_install_project,
+    read_install_project,
 };
 use crate::{
     Project, choose, daemon, display_error, format_message, project_selection_with, read_project,
@@ -224,16 +224,15 @@ pub struct InstallEntry {
     pub version: Option<String>,
     pub package: Option<OfficialPackage>,
     pub issue: Option<String>,
+    automatic: bool,
 }
 
 impl InstallPlan {
     pub fn automatic(&self) -> impl Iterator<Item = &InstallEntry> {
-        self.entries
-            .iter()
-            .filter(|e| crate::downloads::supports(&e.tool))
+        self.entries.iter().filter(|entry| entry.automatic)
     }
     pub fn into_requests(mut self) -> Vec<InstallRequest> {
-        self.entries.retain(|e| crate::downloads::supports(&e.tool));
+        self.entries.retain(|entry| entry.automatic);
         if self.entries.is_empty() {
             return Vec::new();
         }
@@ -269,28 +268,24 @@ pub fn install_plan(
             requirements.retain(|name, _| name == tool);
         }
         let inventory = tools::discover(root)?;
+        let legacy = tools::load_rules(root)?.legacy_builtins;
         let mut entries = Vec::new();
         for (tool, version) in &requirements {
+            let automatic = crate::downloads::supports(tool) && !legacy.contains(tool);
             let mut package = None;
             let issue = if let Some(version) = version {
-                if let Some(local) = inventory
-                    .get(tool)
-                    .and_then(|versions| versions.get(version))
-                {
-                    match local.check_exe() {
-                        Ok(()) => continue,
-                        Err(_) if !crate::downloads::supports(tool) => Some(
+                let local = inventory.get(tool).and_then(|versions| versions.get(version));
+                if local.is_some_and(|local| local.exe.is_file()) {
+                    continue;
+                }
+                if !automatic {
+                    Some(
+                        if local.is_some() {
                             choose(
                                 "Broken entry file. Import this version again manually.",
                                 "入口失效，请手动重新导入。",
                             )
-                            .into(),
-                        ),
-                        Err(error) => Some(display_error(&*error)),
-                    }
-                } else if !crate::downloads::supports(tool) {
-                    Some(
-                        if inventory.contains_key(tool) {
+                        } else if inventory.contains_key(tool) {
                             choose(
                                 "Custom tool. Import this version manually.",
                                 "自定义工具，请手动导入此版本。",
@@ -303,8 +298,6 @@ pub fn install_plan(
                         }
                         .into(),
                     )
-                } else if let Err(error) = project_official(tool, version) {
-                    Some(display_error(&*error))
                 } else {
                     package = cached_official_releases(root, tool)
                         .packages
@@ -325,6 +318,7 @@ pub fn install_plan(
                 version: version.clone(),
                 package,
                 issue,
+                automatic,
             });
         }
         Ok(InstallPlan {

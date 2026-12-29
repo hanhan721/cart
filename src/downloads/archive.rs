@@ -1,5 +1,5 @@
 use super::gui_task::Stage;
-use super::{ChecksumKind, PackageFormat, Reporter, confirm, interactive};
+use super::{ChecksumKind, InstallMode, PackageFormat, Reporter, confirm, interactive};
 use crate::{Result, choose, doctor, tools};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -13,7 +13,7 @@ pub(super) struct Destination<'a> {
     path: PathBuf,
     stage: PathBuf,
     backup: PathBuf,
-    existing: bool,
+    pub(super) existing: bool,
     _lock: File,
 }
 
@@ -28,7 +28,7 @@ impl<'a> Destination<'a> {
         root: &'a Path,
         tool: &'a str,
         version: &str,
-        reinstall: bool,
+        mode: InstallMode,
         confirmed_replacement: Option<bool>,
         reporter: Reporter,
     ) -> Result<Preparation<'a>> {
@@ -43,17 +43,13 @@ impl<'a> Destination<'a> {
         let migration_backup = crate::builtin_migration::backup_path(&tool_dir, version);
         let stage = tool_dir.join(format!(".cart-stage-{version}"));
         recover(&path, &regular_backup)?;
-        if migration_backup.try_exists()? {
-            if crate::builtin_migration::still_legacy(root, tool)? {
-                // The rule has not switched. Restore the old directory from an interrupted install.
-                if installation_exists(&path)? {
-                    remove_directory(&stage)?;
-                    rename_directory(&path, &stage)?;
-                }
-                rename_directory(&migration_backup, &path)?;
-            } else {
-                recover(&path, &migration_backup)?;
+        if migration_backup.try_exists()? && crate::builtin_migration::still_legacy(root, tool)? {
+            // The rule has not switched. Restore the old directory from an interrupted install.
+            if installation_exists(&path)? {
+                remove_directory(&stage)?;
+                rename_directory(&path, &stage)?;
             }
+            rename_directory(&migration_backup, &path)?;
         }
         let existing = installation_exists(&path)?;
         if confirmed_replacement.is_some_and(|expected| expected != existing) {
@@ -64,6 +60,18 @@ impl<'a> Destination<'a> {
             .into());
         }
         let replace_approved = confirmed_replacement == Some(true);
+        let reinstall = match mode {
+            InstallMode::Explicit { reinstall } => reinstall,
+            InstallMode::Project if existing => {
+                let exe = path.join(&tools::builtin_rules()[tool].exe);
+                match exe.metadata() {
+                    Ok(metadata) => !metadata.is_file(),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+                    Err(error) => return Err(crate::read_error(&exe, error).into()),
+                }
+            }
+            InstallMode::Project => false,
+        };
         if existing && !reinstall && !replace_approved {
             if !reporter.quiet_stdout {
                 let instruction = choose(
@@ -197,7 +205,15 @@ impl<'a> Destination<'a> {
             )
             .into());
         }
-        for path in [&self.stage, &self.backup] {
+        let migration_backup = crate::builtin_migration::backup_path(
+            self.path.parent().expect("installation has a tool directory"),
+            &self.version,
+        );
+        let cleanup = [&self.stage, &self.backup].into_iter().chain(
+            (tools::PROMOTED_TOOLS.contains(&self.tool) && self.backup != migration_backup)
+                .then_some(&migration_backup),
+        );
+        for path in cleanup {
             if let Err(error) = remove_directory(path) {
                 reporter.warning(format!(
                     "{} ({error})",

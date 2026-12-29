@@ -927,6 +927,7 @@ impl Ui<'_, '_> {
         let i = self.a.tool;
         let legacy = self.a.legacy_builtin(i);
         let custom_rule = self.a.has_legacy_rule(i);
+        let built_in = self.a.tools[i].official();
         let compact = b.h < 390.;
         let bar = if compact { 28. } else { 31. };
         self.button(
@@ -942,7 +943,7 @@ impl Ui<'_, '_> {
             "back",
             Button::Quiet,
         );
-        if self.a.tools[i].official() && !custom_rule {
+        if built_in {
             self.button(
                 Import,
                 r(b.x + b.w - 103., b.y, 103., bar),
@@ -950,18 +951,24 @@ impl Ui<'_, '_> {
                 "plus",
                 Button::Quiet,
             );
-        } else {
+        }
+        if !built_in || custom_rule {
+            let offset = if custom_rule { 111. } else { 0. };
             self.button(
                 Manage(Cmd::Edit),
-                r(b.x + b.w - 203., b.y, 91., bar),
+                r(b.x + b.w - 203. - offset, b.y, 91., bar),
                 choose("Edit tool", "编辑工具"),
                 "",
                 Button::Quiet,
             );
             self.button(
                 Manage(Cmd::Import),
-                r(b.x + b.w - 108., b.y, 108., bar),
-                choose("Import", "导入版本"),
+                r(b.x + b.w - 108. - offset, b.y, 108., bar),
+                if custom_rule {
+                    choose("Import folder", "导入目录")
+                } else {
+                    choose("Import", "导入版本")
+                },
                 "plus",
                 Button::Primary,
             );
@@ -971,7 +978,9 @@ impl Ui<'_, '_> {
                 UndoGlobal,
                 r(
                     b.x + b.w
-                        - if self.a.tools[i].official() && !custom_rule {
+                        - if custom_rule {
+                            421.
+                        } else if built_in {
                             277.
                         } else {
                             310.
@@ -1792,9 +1801,13 @@ impl Ui<'_, '_> {
                     .label(source_area, source.label(), Text::NOTE, MUTED, 0);
             }
             let end = r(x + 252., cy - 16., 104., 32.);
-            let local_fix = !self.a.tools[i].official()
+            let local_fix = (!self.a.tools[i].official() || self.a.has_legacy_rule(i))
                 && matches!(status, VersionStatus::NoOfficial | VersionStatus::Broken);
-            if (local_fix || status == VersionStatus::Missing) && self.a.project_can_install() {
+            let repair = status == VersionStatus::Broken
+                && matches!(source, VersionSource::Current | VersionSource::Parent);
+            if (local_fix || repair || status == VersionStatus::Missing)
+                && self.a.project_can_install()
+            {
                 self.button(
                     ProjectFix(i),
                     end,
@@ -1812,6 +1825,8 @@ impl Ui<'_, '_> {
                         }
                     } else if source == VersionSource::Parent {
                         choose("Go to parent", "前往上级")
+                    } else if repair {
+                        choose("Reinstall", "重新安装")
                     } else {
                         choose("Install", "安装")
                     },
@@ -4063,6 +4078,43 @@ mod tests {
         let check = bounds(CheckCartUpdates);
         assert!(toggle.x + toggle.w <= check.x);
         assert!(check.y + check.h < path.y);
+    }
+
+    #[test]
+    fn legacy_builtin_details_offer_package_and_folder_import() {
+        let assets = Assets::new();
+        let frame = Image::blank(600, 455);
+        let draw = Draw {
+            g: frame.graphics(),
+            assets: &assets,
+        };
+        let mut app = App::new(Err("fixture".into()), Err("fixture".into()), false);
+        let maven = app.tools.iter().position(|tool| tool.id == "maven").unwrap();
+        app.custom.catalog.legacy_builtins.insert("maven".into());
+        app.custom
+            .catalog
+            .rules
+            .insert("maven".into(), Default::default());
+        for official in [false, true] {
+            app.detail(maven, official);
+            app.hits.clear();
+            let mut ui = Ui {
+                a: &mut app,
+                d: &draw,
+                w: 600.,
+                h: 455.,
+                clip: r(0., 0., 600., 455.),
+            };
+            ui.page();
+            let bounds = |action| ui.a.hits.iter().find(|(id, _)| *id == action).unwrap().1;
+            let edit = bounds(Manage(Cmd::Edit));
+            let folder = bounds(Manage(Cmd::Import));
+            let package = bounds(Import);
+            assert!(edit.x + edit.w <= folder.x);
+            assert!(folder.x + folder.w <= package.x);
+        }
+        app.apply(Import);
+        assert!(app.modal == Some(Modal::Import));
     }
 
     #[test]

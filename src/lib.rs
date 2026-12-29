@@ -341,7 +341,11 @@ fn use_tool(request: &str, global: bool, allow_env: bool) -> Result<(String, Inv
         let versions = tools::versions(&installed, &tool)?;
         if downloads::is_series(request) {
             let prefix = tools::version_parts(request).expect("validated version");
-            tools::latest_installed(versions, &prefix)
+            tools::latest_installed(
+                versions.iter().filter(|(_, install)| install.exe.is_file()),
+                &prefix,
+            )
+            .or_else(|| tools::latest_installed(versions, &prefix))
         } else {
             versions.get_key_value(request).map(|(key, installation)| (key.as_str(), installation))
         }
@@ -351,6 +355,7 @@ fn use_tool(request: &str, global: bool, allow_env: bool) -> Result<(String, Inv
     #[cfg(windows)]
     let (version, installation) = match matched {
         Some(selected) => selected,
+        None if !managed => return Err(tools::missing_version(&tool, request).into()),
         None => {
             let version = downloads::offer_install(&root, &tool, request)?;
             installed = discover(&root)?;
