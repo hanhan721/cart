@@ -43,7 +43,13 @@ impl<'a> Destination<'a> {
         let migration_backup = crate::builtin_migration::backup_path(&tool_dir, version);
         let stage = tool_dir.join(format!(".cart-stage-{version}"));
         recover(&path, &regular_backup)?;
-        if migration_backup.try_exists()? && crate::builtin_migration::still_legacy(root, tool)? {
+        let has_migration_backup =
+            tools::PROMOTED_TOOLS.contains(&tool) && migration_backup.try_exists()?;
+        let rules_lock = has_migration_backup
+            .then(|| crate::project_lock::acquire_rules(root))
+            .transpose()?;
+        let interrupted = has_migration_backup && crate::builtin_migration::still_legacy(root, tool)?;
+        if interrupted {
             // The rule has not switched. Restore the old directory from an interrupted install.
             if installation_exists(&path)? {
                 remove_directory(&stage)?;
@@ -73,6 +79,21 @@ impl<'a> Destination<'a> {
             InstallMode::Project => false,
         };
         if existing && !reinstall && !replace_approved {
+            if has_migration_backup
+                && !interrupted
+                && path.join(&tools::builtin_rules()[tool].exe).is_file()
+            {
+                let cleanup = || -> io::Result<()> {
+                    let _directory = super::guard_path(&tool_dir)?;
+                    if crate::gui_service::settings::ordinary(&migration_backup, true)? {
+                        remove_directory(&migration_backup)?;
+                    }
+                    Ok(())
+                };
+                if let Err(error) = cleanup() {
+                    warn_cleanup(&migration_backup, error, reporter);
+                }
+            }
             if !reporter.quiet_stdout {
                 let instruction = choose(
                     "already exists. Use --reinstall to replace it.",
@@ -82,6 +103,7 @@ impl<'a> Destination<'a> {
             }
             return Ok(Preparation::Existing);
         }
+        drop(rules_lock);
         if existing && !replace_approved {
             let approved = if let Some(task) = reporter.task {
                 task.confirm_replace(&path)?
@@ -215,10 +237,7 @@ impl<'a> Destination<'a> {
         );
         for path in cleanup {
             if let Err(error) = remove_directory(path) {
-                reporter.warning(format!(
-                    "{} ({error})",
-                    choose("Installation cleanup failed", "安装后的临时文件清理失败")
-                ));
+                warn_cleanup(path, error, reporter);
             }
         }
         if let Err(error) = crate::daemon::refresh_inventory(self.root) {
@@ -237,6 +256,14 @@ impl<'a> Destination<'a> {
         reporter.stdout(message);
         Ok(())
     }
+}
+
+fn warn_cleanup(path: &Path, error: io::Error, reporter: Reporter) {
+    reporter.warning(crate::format_message!(
+        "Installation cleanup failed at {}: {error}",
+        "无法清理安装残留 {}：{error}",
+        path.display()
+    ));
 }
 
 fn validate_layout(home: &Path, tool: &str, version: &str) -> Result<()> {

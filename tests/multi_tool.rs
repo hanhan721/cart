@@ -165,6 +165,44 @@ fn imports_a_standalone_pnpm_executable_under_the_builtin_entry_name() {
 }
 
 #[test]
+fn importing_an_existing_builtin_cleans_its_migration_backup() {
+    let fixture = Fixture::new();
+    let home = fixture.tools.join("pnpm/10.0.0");
+    let backup = fixture.tools.join("pnpm/.cart-before-builtin-10.0.0");
+    let other_backup = fixture.tools.join("pnpm/.cart-before-builtin-10.0.1");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir(&backup).unwrap();
+    fs::create_dir(&other_backup).unwrap();
+    fs::write(backup.join("legacy.exe"), b"old files").unwrap();
+    fs::write(
+        fixture.tools.join("tools.toml"),
+        "[cart-builtin]\npnpm = true\n",
+    )
+    .unwrap();
+    let source = fixture.project.join("pnpm-win-x64.exe");
+    fs::write(&source, b"replacement package").unwrap();
+    let import = || {
+        stdout(
+            fixture
+                .command(CART)
+                .args(["import", "pnpm@10.0.0"])
+                .arg(&source)
+                .output()
+                .unwrap(),
+        )
+    };
+
+    assert!(import().contains("already exists"));
+    assert!(backup.is_dir());
+    let entry = home.join("pnpm.exe");
+    fs::write(&entry, b"installed package").unwrap();
+    assert!(import().contains("already exists"));
+    assert_eq!(fs::read(&entry).unwrap(), b"installed package");
+    assert!(!backup.exists());
+    assert!(other_backup.is_dir());
+}
+
+#[test]
 fn scripting_cannot_confirm_adoption_of_an_existing_custom_rule() {
     let fixture = Fixture::new();
     let rules = fixture.tools.join("tools.toml");

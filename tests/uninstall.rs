@@ -169,6 +169,37 @@ fn uninstall_retires_the_builtin_migration_backup_before_import() {
 }
 
 #[test]
+fn uninstall_cleans_an_orphaned_backup_after_adoption() {
+    let fixture = Fixture::new();
+    let rules = fixture.tools.join("tools.toml");
+    let home = fixture.tools.join("pnpm/10.0.0");
+    let backup = fixture.tools.join("pnpm/.cart-before-builtin-10.0.0");
+    let other_backup = fixture.tools.join("pnpm/.cart-before-builtin-10.0.1");
+    fs::create_dir_all(&backup).unwrap();
+    fs::create_dir(&other_backup).unwrap();
+    let old_entry = backup.join("old-pnpm.exe");
+    fs::write(&old_entry, b"legacy package").unwrap();
+
+    let uninstall = || {
+        fixture
+            .command(CART)
+            .args(["uninstall", "pnpm@10.0.0", "--yes"])
+            .output()
+            .unwrap()
+    };
+    fs::write(&rules, "[tools.pnpm]\nexe = 'old-pnpm.exe'\n").unwrap();
+    assert_error(uninstall(), &["pnpm@10.0.0 is not installed"]);
+    assert!(old_entry.is_file());
+
+    fs::write(&rules, "[cart-builtin]\npnpm = true\n").unwrap();
+    let output = stdout(uninstall());
+    assert!(output.contains("Retried uninstall cleanup for pnpm@10.0.0"));
+    assert!(!home.exists());
+    assert!(!backup.exists());
+    assert!(other_backup.is_dir());
+}
+
+#[test]
 fn uninstall_retries_the_requested_versions_pending_cleanup() {
     use std::os::windows::fs::OpenOptionsExt;
 

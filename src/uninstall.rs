@@ -86,7 +86,10 @@ pub fn preview(
     tools::check_root(root)?;
     let home = root.join(&tool).join(version);
     let cache = root.join(".cart-downloads");
-    if !directory_exists(&home)? && !pending_removals(&cache, &tool, version)?.is_empty() {
+    if !directory_exists(&home)?
+        && (!pending_removals(&cache, &tool, version)?.is_empty()
+            || retired_migration_backup(root, &tool, version)?.is_some())
+    {
         return Ok(UninstallPreview {
             tool,
             version: version.to_owned(),
@@ -340,6 +343,15 @@ fn remove_with(
             )
             .into());
         }
+        if tools::PROMOTED_TOOLS.contains(&tool.as_str()) {
+            let _rules = crate::project_lock::acquire_rules(root)?;
+            if let Some(backup) = retired_migration_backup(root, &tool, version)? {
+                let _tool_dir = crate::downloads::guard_path(&root.join(&tool))?;
+                let staged = trash_path(&cache, &tool, version);
+                crate::downloads::rename_directory(&backup, &staged)?;
+                pending.push(staged);
+            }
+        }
     } else {
         // Match the lock order used when setting a global default.
         let _environment = crate::user_env::lock_updates()?;
@@ -378,6 +390,17 @@ fn remove_with(
     }
     let warning = (!warnings.is_empty()).then(|| warnings.join("\n"));
     Ok(Removal { warning })
+}
+
+fn retired_migration_backup(root: &Path, tool: &str, version: &str) -> Result<Option<PathBuf>> {
+    if !tools::PROMOTED_TOOLS.contains(&tool) {
+        return Ok(None);
+    }
+    let backup = crate::builtin_migration::backup_path(&root.join(tool), version);
+    if directory_exists(&backup)? && !crate::builtin_migration::still_legacy(root, tool)? {
+        return Ok(Some(backup));
+    }
+    Ok(None)
 }
 
 fn stage_removal(
