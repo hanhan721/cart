@@ -830,7 +830,7 @@ impl Window {
         let at = |n: f32| (n * f).round() as i32;
         let created = self.editor.is_null();
         if created {
-            let multi = id == Action::Rules;
+            let multi = matches!(id, Action::Rules | Action::LaunchArguments);
             let style = if multi {
                 ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN
             } else {
@@ -885,7 +885,7 @@ impl Window {
         }
         // Borderless single-line EDIT starts at the top of its client rectangle.
         let mut height = at(b.h);
-        if id != Action::Rules {
+        if !matches!(id, Action::Rules | Action::LaunchArguments) {
             let dc = GetDC(self.editor);
             if !dc.is_null() {
                 let old = SelectObject(dc, self.font);
@@ -957,6 +957,8 @@ impl Window {
             Action::Search
                 | Action::Rules
                 | Action::Address
+                | Action::LaunchExe
+                | Action::LaunchArguments
                 | Action::Field(_)
                 | Action::Hash
                 | Action::Version
@@ -1006,16 +1008,13 @@ impl Window {
                     self.a.error = choose("Copy failed. Try again.", "复制失败，请重试").into();
                 }
             }
-            Action::Zip | Action::Manage(model::Manage::Upload) => {
+            Action::Zip | Action::Manage(model::Manage::Upload) | Action::LaunchBrowse => {
                 let mut filename = [0u16; 32768];
-                let filter = if id == Action::Zip {
-                    wide(choose("ZIP archive\0*.zip\0", "ZIP 压缩包\0*.zip\0"))
-                } else {
-                    wide(choose(
-                        "Tool icon\0*.png;*.ico\0",
-                        "工具图标\0*.png;*.ico\0",
-                    ))
-                };
+                let filter = wide(match id {
+                    Action::Zip => choose("ZIP archive\0*.zip\0", "ZIP 压缩包\0*.zip\0"),
+                    Action::LaunchBrowse => choose("Executable\0*.exe\0", "可执行文件\0*.exe\0"),
+                    _ => choose("Tool icon\0*.png;*.ico\0", "工具图标\0*.png;*.ico\0"),
+                });
                 let mut choose: OPENFILENAMEW = zeroed();
                 choose.lStructSize = size_of::<OPENFILENAMEW>() as u32;
                 choose.hwndOwner = self.h;
@@ -1031,10 +1030,15 @@ impl Window {
                     use std::os::windows::ffi::OsStringExt;
                     let path = std::ffi::OsString::from_wide(&filename[..end]).into();
                     self.a.error.clear();
-                    if id == Action::Zip {
-                        self.a.zip = path;
-                    } else {
-                        self.a.upload_icon(path);
+                    match id {
+                        Action::Zip => self.a.zip = path,
+                        Action::LaunchBrowse => {
+                            self.end_edit();
+                            self.a.shortcuts.executable = path.to_string_lossy().into_owned();
+                            self.a.active_edit = Some(Action::LaunchExe);
+                            self.a.focus = self.a.active_edit;
+                        }
+                        _ => self.a.upload_icon(path),
                     }
                 }
             }
@@ -1127,7 +1131,9 @@ impl Window {
                 | Action::Address
                 | Action::Version
                 | Action::Field(_)
-                | Action::Hash,
+                | Action::Hash
+                | Action::LaunchExe
+                | Action::LaunchArguments,
             ) => IDC_IBEAM,
             Some(Action::Rules) if self.a.modal == Some(Modal::Rules) => IDC_IBEAM,
             _ => IDC_ARROW,
@@ -1646,7 +1652,8 @@ impl Window {
                 }
                 if editor
                     && key != VK_TAB
-                    && (key != VK_RETURN || self.editing == Some(Action::Rules))
+                    && (key != VK_RETURN
+                        || matches!(self.editing, Some(Action::Rules | Action::LaunchArguments)))
                 {
                     return false;
                 }
@@ -1656,7 +1663,7 @@ impl Window {
                         self.activate(Action::Locate);
                         return true;
                     }
-                    if matches!(self.editing, Some(Action::Field(_)))
+                    if matches!(self.editing, Some(Action::Field(_) | Action::LaunchExe))
                         && self.a.hits.iter().any(|(id, _)| *id == Action::Ok)
                     {
                         self.activate(Action::Ok);
@@ -1841,6 +1848,8 @@ impl Window {
                                 | Action::Field(_)
                                 | Action::Version
                                 | Action::Hash
+                                | Action::LaunchExe
+                                | Action::LaunchArguments
                         ) || ids[next] == Action::Rules && self.a.modal == Some(Modal::Rules)
                         {
                             self.a.active_edit = self.a.focus;

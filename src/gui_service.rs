@@ -22,6 +22,7 @@ pub fn environment_preview(
 }
 pub mod custom;
 pub mod project;
+pub mod project_launch;
 pub mod settings;
 
 pub use crate::downloads::gui_catalog::{

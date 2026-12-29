@@ -6,6 +6,8 @@ use cart::{choose, format_message};
 mod custom_view;
 #[path = "icons.rs"]
 mod icons;
+#[path = "project_launch_view.rs"]
+mod project_launch_view;
 
 fn builtin_support_notice(tools: &str) -> String {
     let version = cart::CART_VERSION;
@@ -1556,7 +1558,7 @@ impl Ui<'_, '_> {
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default();
         let x = b.x + size + 10.;
-        let width = b.x + b.w - 166. - x;
+        let width = b.x + b.w - 359. - x;
         let font = if tight { Text::DIALOG } else { Text::HEADLINE };
         let title = r(
             x - 5.,
@@ -1566,6 +1568,7 @@ impl Ui<'_, '_> {
         );
         self.project_picker(Projects, title, &name, font, INK);
         self.path_link(PathId::Project, r(x, title.y + title.h, width, 19.), &path);
+        self.project_shortcut_buttons(b.x + b.w, mid);
         self.button(
             Refresh,
             r(b.x + b.w - 150., mid - 17., 34., 34.),
@@ -2929,7 +2932,7 @@ impl Ui<'_, '_> {
                         choose("File name", "文件名"),
                         Some(pkg.filename().to_owned()),
                     ),
-                    (PathId::Digest, "SHA-256", pkg.sha256().map(str::to_owned)),
+                    (PathId::Digest, pkg.checksum_label(), pkg.checksum().map(str::to_owned)),
                 ]
             })
         } else {
@@ -2971,7 +2974,7 @@ impl Ui<'_, '_> {
                     .a
                     .selected_package
                     .as_ref()
-                    .is_some_and(|p| p.filename().ends_with(".exe"))
+                    .is_some_and(|package| package.format_label() == "EXE")
                 {
                     "Windows x64 · EXE"
                 } else {
@@ -3099,6 +3102,22 @@ impl Ui<'_, '_> {
                 298.,
                 false,
             ),
+            Modal::Shortcuts => (
+                choose("Open project with", "使用应用打开项目").into(),
+                "",
+                432.,
+                false,
+            ),
+            Modal::ShortcutSettings => (
+                choose("Configure executable", "配置可执行文件").into(),
+                self.a.shortcuts.selected.label(),
+                if self.a.shortcuts.selected == cart::gui_service::project_launch::Target::Custom {
+                    396.
+                } else {
+                    302.
+                },
+                false,
+            ),
             Modal::Draft | Modal::Quick => (
                 choose("Use a local version", "改用本机版本").into(),
                 &tool,
@@ -3157,7 +3176,8 @@ impl Ui<'_, '_> {
             self.d.icon(
                 match m {
                     Modal::Pick => "download",
-                    Modal::Projects | Modal::Folder => "folder",
+                    Modal::Projects | Modal::Folder | Modal::Shortcuts => "folder",
+                    Modal::ShortcutSettings => "settings",
                     _ => "log",
                 },
                 mark.inset(12.),
@@ -3776,6 +3796,16 @@ impl Ui<'_, '_> {
                 self.scroll_text(r(x, y, cw, content_bottom - y), &text);
                 cancel = choose("Close", "关闭");
             }
+            Modal::Shortcuts => {
+                self.project_shortcuts(r(x, y, cw, content_bottom - y));
+                ok = choose("Open", "打开");
+                cancel = choose("Close", "关闭");
+            }
+            Modal::ShortcutSettings => {
+                self.project_shortcut_settings(r(x, y, cw, content_bottom - y));
+                ok = choose("Save", "保存");
+                cancel = choose("Back", "返回");
+            }
             Modal::Folder | Modal::Projects | Modal::Draft | Modal::Quick => {
                 unreachable!("rendered by popover")
             }
@@ -3850,8 +3880,12 @@ impl Ui<'_, '_> {
                                 | Modal::Import
                                 | Modal::Uninstall
                         );
-                let disabled =
-                    pending || matches!(m, Modal::Install | Modal::Import) && self.a.root.is_err();
+                let disabled = pending
+                    || matches!(m, Modal::Install | Modal::Import) && self.a.root.is_err()
+                    || matches!(m, Modal::Shortcuts | Modal::ShortcutSettings)
+                        && self.a.shortcuts.working
+                    || m == Modal::Shortcuts
+                        && self.a.shortcuts.mode(self.a.shortcuts.selected).is_none();
                 self.button(
                     Ok,
                     r(right - 128., by, 128., 36.),

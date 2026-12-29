@@ -27,6 +27,22 @@ const GLOBAL_TOOLS: &str = r"Software\cart-cli\GlobalTools";
 const SETUP: &str = r"Software\cart-cli\Setup";
 const SYSTEM_ENVIRONMENT: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
 
+pub(crate) fn app_path(executable: &str) -> Option<std::path::PathBuf> {
+    let key = format!(r"Software\Microsoft\Windows\CurrentVersion\App Paths\{executable}");
+    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
+        .into_iter()
+        .find_map(|root| {
+            let value = Key::open_at(root, &key).ok()??.get("").ok()??;
+            let path = std::path::PathBuf::from(value.text.trim_matches('"'));
+            (path.is_absolute()
+                && path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+                && path.is_file())
+            .then_some(path)
+        })
+}
+
 #[link(name = "advapi32")]
 unsafe extern "system" {
     fn RegCreateKeyExW(

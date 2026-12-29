@@ -18,6 +18,8 @@ mod folders;
 mod install;
 #[path = "project.rs"]
 mod project;
+#[path = "project_launch.rs"]
+mod project_launch;
 #[path = "settings.rs"]
 mod settings;
 #[path = "updates.rs"]
@@ -25,6 +27,7 @@ mod updates;
 pub use install::InstallConfirmation;
 use install::TaskView;
 pub use project::{VersionSource, VersionStatus, startup_directory};
+use service::project_launch::Target as LaunchTarget;
 use service::settings as settings_service;
 pub use settings_service::Language;
 #[path = "custom.rs"]
@@ -113,6 +116,16 @@ pub enum Action {
     Remove,
     Folder,
     Projects,
+    LaunchPicker,
+    LaunchTerminal,
+    LaunchTarget(LaunchTarget),
+    LaunchConfigure,
+    LaunchDetect,
+    LaunchEnvironment,
+    LaunchExe,
+    LaunchArguments,
+    LaunchBrowse,
+    LaunchReset,
     FolderRow(usize),
     FolderToggle(usize),
     ProjectUp,
@@ -150,6 +163,8 @@ pub enum Modal {
     SettingsReport,
     Folder,
     Projects,
+    Shortcuts,
+    ShortcutSettings,
     Draft,
     Remove,
     ProjectInstall,
@@ -216,6 +231,7 @@ enum WorkResult {
     Cached(usize, ReleaseCatalog),
     Refreshed(usize, RefreshReport),
     Project(project::Reply),
+    Shortcut(project_launch::Reply),
     Settings(settings::Reply),
     CartUpdate(updates::Reply),
     UninstallPreview {
@@ -274,6 +290,7 @@ pub struct App {
     selected_global_bin: Option<String>,
     previous_default: Option<(String, Option<String>)>,
     pub projects: project::Projects,
+    pub shortcuts: project_launch::Shortcuts,
     pub draft: String,
     pub address: String,
     pub tree_t: f32,
@@ -377,6 +394,7 @@ impl App {
             selected_global_bin: None,
             previous_default: None,
             projects: project::Projects::new(directory),
+            shortcuts: project_launch::Shortcuts::default(),
             draft: String::new(),
             address: String::new(),
             tree_t: 1.,
@@ -505,6 +523,8 @@ impl App {
             || self.settings_work
             || self.updates.checking
             || self.updates.saving
+            || self.shortcuts.working
+            || self.shortcuts.terminal_working
             || self.global_work
             || self.uninstall_loading
             || self.uninstall_working
@@ -596,6 +616,7 @@ impl App {
                 }
                 WorkResult::Cached(tool, data) => self.update_catalog(tool, data),
                 WorkResult::Project(reply) => self.receive_project(reply),
+                WorkResult::Shortcut(reply) => self.receive_shortcut(reply),
                 WorkResult::Settings(reply) => self.receive_settings(reply),
                 WorkResult::CartUpdate(reply) => self.receive_cart_update(reply),
                 WorkResult::UninstallPreview {
@@ -1409,6 +1430,7 @@ impl App {
             Overwrite => self.overwrite = !self.overwrite,
             Cancel if self.task.is_some() => self.cancel_install(),
             Cancel if self.cancel_custom() => {}
+            Cancel if self.modal == Some(Modal::ShortcutSettings) => self.back_to_shortcuts(),
             Cancel => self.dismiss(),
             Ok => self.confirm(),
             SetLanguage(language) => self.set_language(language),
@@ -1528,6 +1550,14 @@ impl App {
             }
             Remove => self.open(Modal::Remove),
             Projects => self.show_saved_projects(),
+            LaunchPicker => self.show_shortcuts(),
+            LaunchTerminal => self.open_project_terminal(),
+            LaunchTarget(target) => self.select_shortcut(target),
+            LaunchConfigure => self.edit_shortcut(),
+            LaunchDetect => self.redetect_shortcuts(),
+            LaunchEnvironment => self.toggle_shortcut_environment(),
+            LaunchExe | LaunchArguments if !self.shortcuts.working => self.active_edit = Some(a),
+            LaunchReset => self.save_shortcut(true),
             Folder => self.show_folders(),
             FolderView => {
                 self.projects.tree_view = !self.projects.tree_view;
@@ -1594,7 +1624,16 @@ impl App {
             ScrollDown => {
                 self.overlay_scroll = (self.overlay_scroll + 1).min(self.overlay_max_scroll)
             }
-            Min | Max | Close | Zip | PathLink(_) | GlobalHelp(_) | CopyProjectDiagnostic => {}
+            Min
+            | Max
+            | Close
+            | Zip
+            | PathLink(_)
+            | GlobalHelp(_)
+            | CopyProjectDiagnostic
+            | LaunchExe
+            | LaunchArguments
+            | LaunchBrowse => {}
         }
     }
     fn choose_default(&mut self, version: String, allow_undo: bool) {
@@ -1868,6 +1907,14 @@ impl App {
                 self.save_rules();
                 return;
             }
+            Shortcuts => {
+                self.open_shortcut();
+                return;
+            }
+            ShortcutSettings => {
+                self.save_shortcut(false);
+                return;
+            }
             Remove => {
                 self.change_project(true);
                 return;
@@ -1896,6 +1943,8 @@ impl App {
             }
             Action::Field(field) => self.custom_input(field, s),
             Action::Rules => self.rule_edit = s,
+            Action::LaunchExe => self.shortcuts.executable = s,
+            Action::LaunchArguments => self.shortcuts.arguments = s,
             Action::Address if self.address != s => {
                 self.cancel_navigation();
                 self.address = s;
@@ -1910,6 +1959,8 @@ impl App {
             Action::Search => &self.filter,
             Action::Field(field) => self.custom.value(field),
             Action::Rules => &self.rule_edit,
+            Action::LaunchExe => &self.shortcuts.executable,
+            Action::LaunchArguments => &self.shortcuts.arguments,
             Action::Address => &self.address,
             Action::Version => &self.import_version,
             Action::Hash => &self.hash,
@@ -1997,6 +2048,12 @@ impl App {
             {
                 choose("Replace", "覆盖安装")
             }
+            Ok if self.modal == Some(Modal::Shortcuts) => {
+                choose("Open selected app", "打开所选应用")
+            }
+            Ok if self.modal == Some(Modal::ShortcutSettings) => {
+                choose("Save shortcut", "保存快捷方式")
+            }
             Ok => choose("Confirm", "确认"),
             Expand => choose("Package and checksum", "安装包及校验值"),
             PathLink(id) => return self.links.value(id).into(),
@@ -2024,6 +2081,22 @@ impl App {
             Remove => choose("Remove folder override", "移除本目录设置"),
             Folder => choose("Choose folder", "选择目录"),
             Projects => choose("My projects", "我的项目"),
+            LaunchPicker => choose("Open project with an app", "使用应用打开项目"),
+            LaunchTerminal => choose("Open project terminal", "打开项目终端"),
+            LaunchTarget(target) => {
+                let state = self.shortcuts.mode(target).map_or_else(
+                    || choose("Unavailable", "不可用"),
+                    cart::gui_service::project_launch::Mode::status,
+                );
+                return format!("{} · {state}", target.label());
+            }
+            LaunchConfigure => choose("Configure executable", "配置可执行文件"),
+            LaunchDetect => choose("Detect apps again", "重新检测应用"),
+            LaunchEnvironment => choose("Use Cart project environment", "使用 Cart 项目环境"),
+            LaunchExe => choose("Executable path", "可执行文件路径"),
+            LaunchArguments => choose("Argument list", "参数列表"),
+            LaunchBrowse => choose("Browse for an executable", "选择可执行文件"),
+            LaunchReset => choose("Clear executable override", "清除手动配置"),
             InstallProject => choose("Install required version", "安装项目要求的版本"),
             InstallProjectAll => choose("Install missing versions", "补齐当前目录"),
             ProjectOfficial => choose("Install another version", "安装其他版本"),
