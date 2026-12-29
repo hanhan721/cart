@@ -7,6 +7,37 @@ use std::fs;
 use support::{CART, Fixture, assert_error};
 
 #[test]
+fn version_and_redirected_commands_do_not_create_update_state() {
+    let fixture = Fixture::new();
+    let local = fixture.project.join("local-state");
+    for command in ["--version", "-V", "version"] {
+        let output = fixture
+            .command(CART)
+            .env_remove("CART_INSTALL_ROOT")
+            .env("LOCALAPPDATA", &local)
+            .arg(command)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            std::str::from_utf8(&output.stdout).unwrap(),
+            format!("cart {}\n", env!("CARGO_PKG_VERSION"))
+        );
+        assert!(output.stderr.is_empty(), "{output:?}");
+    }
+    let output = fixture
+        .command(CART)
+        .env("LOCALAPPDATA", &local)
+        .env_remove("CI")
+        .arg("list")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert!(!local.exists());
+}
+
+#[test]
 fn saved_powershell_loader_remains_valid_after_a_language_change() {
     let fixture = Fixture::new();
     let executable = fixture.shims.join("cart.exe");
@@ -80,6 +111,10 @@ fn help_lists_commands_and_examples_in_both_languages() {
         for command in [
             "--help",
             "-h",
+            "--version",
+            "-V",
+            "version",
+            "update",
             "list",
             "install",
             "import",

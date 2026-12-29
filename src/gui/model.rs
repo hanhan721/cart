@@ -20,6 +20,8 @@ mod install;
 mod project;
 #[path = "settings.rs"]
 mod settings;
+#[path = "updates.rs"]
+mod updates;
 pub use install::InstallConfirmation;
 use install::TaskView;
 pub use project::{VersionSource, VersionStatus, startup_directory};
@@ -90,6 +92,11 @@ pub enum Action {
     Rules,
     Shims,
     SettingsDetails,
+    CheckCartUpdates,
+    ToggleCartUpdates,
+    OpenCartRelease,
+    SkipCartRelease,
+    DismissCartRelease,
     Diagnose,
     Manage(Manage),
     Field(Field),
@@ -210,6 +217,7 @@ enum WorkResult {
     Refreshed(usize, RefreshReport),
     Project(project::Reply),
     Settings(settings::Reply),
+    CartUpdate(updates::Reply),
     UninstallPreview {
         tool: String,
         version: String,
@@ -279,6 +287,7 @@ pub struct App {
     pub rule_edit: String,
     pub settings_report: Vec<String>,
     pub settings_report_title: String,
+    pub updates: updates::Updates,
     pub zip: PathBuf,
     pub import_version: String,
     pub hash: String,
@@ -381,6 +390,7 @@ impl App {
             rule_edit: String::new(),
             settings_report: Vec::new(),
             settings_report_title: String::new(),
+            updates: Default::default(),
             zip: PathBuf::new(),
             import_version: String::new(),
             hash: String::new(),
@@ -429,6 +439,7 @@ impl App {
         self.initialize_saved_projects(explicit);
         self.load_local(LocalUpdate::Background);
         self.load_settings();
+        self.check_cart_updates(false);
         self.read_catalogs();
         if self.page == Page::Project {
             self.load_project(false);
@@ -492,6 +503,8 @@ impl App {
         self.local_loading
             || !self.folder_delay.elapsed()
             || self.settings_work
+            || self.updates.checking
+            || self.updates.saving
             || self.global_work
             || self.uninstall_loading
             || self.uninstall_working
@@ -584,6 +597,7 @@ impl App {
                 WorkResult::Cached(tool, data) => self.update_catalog(tool, data),
                 WorkResult::Project(reply) => self.receive_project(reply),
                 WorkResult::Settings(reply) => self.receive_settings(reply),
+                WorkResult::CartUpdate(reply) => self.receive_cart_update(reply),
                 WorkResult::UninstallPreview {
                     tool,
                     version,
@@ -1403,6 +1417,11 @@ impl App {
             Rules => self.open_rules(),
             Shims => self.refresh_launchers(),
             SettingsDetails => self.show_settings_details(),
+            CheckCartUpdates => self.check_cart_updates(true),
+            ToggleCartUpdates => self.toggle_cart_updates(),
+            OpenCartRelease => self.open_cart_release(),
+            SkipCartRelease => self.skip_cart_release(),
+            DismissCartRelease => self.updates.notice = None,
             Diagnose => self.run_diagnosis(),
             Refresh => {
                 if self.status_failed {
@@ -1988,6 +2007,17 @@ impl App {
             Shims if self.showing_inline(id) => choose("Synced", "已同步"),
             Shims => choose("Sync launchers", "同步命令启动器"),
             SettingsDetails => choose("View settings details", "查看设置详情"),
+            CheckCartUpdates => choose("Check for Cart updates", "检查 Cart 更新"),
+            ToggleCartUpdates => {
+                if matches!(self.updates.automatic, Some(Result::Ok(true))) {
+                    choose("Automatic update checks enabled", "已启用自动检查更新")
+                } else {
+                    choose("Automatic update checks disabled", "已关闭自动检查更新")
+                }
+            }
+            OpenCartRelease => choose("Open the Cart release page", "打开 Cart 版本发布页面"),
+            SkipCartRelease => choose("Skip this Cart version", "跳过此 Cart 版本"),
+            DismissCartRelease => choose("Dismiss Cart update notice", "关闭 Cart 更新提示"),
             Diagnose => choose("Diagnose current project", "诊断当前项目"),
             Draft => choose("Use a local version", "改用本机版本"),
             Save => choose("Pin to this folder", "固定到当前目录"),

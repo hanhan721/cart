@@ -351,6 +351,11 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
             return
         }
         $state = $global:CartJavaSession
+        $nativeOptions = @()
+        if (($MyInvocation.ScriptName -or $MyInvocation.PipelineLength -gt 1) -and
+            $args.Count -gt 0 -and $args[0] -cin @('list', 'use', 'unuse', 'install', 'import', 'uninstall', 'doctor')) {
+            $nativeOptions += '--no-cart-update-notice'
+        }
         if ($args.Count -ge 2 -and $args[0] -ceq 'exec' -and $args[1] -cne '--' -and $MyInvocation.Statement) {
             # PowerShell consumes the first bare -- before binding function arguments.
             # Inspect only its position. Forward the original values without evaluating source.
@@ -371,7 +376,7 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
             return
         }
         if ($projectInstall -or ($args.Count -ge 2 -and ($args[0] -ceq 'install' -or $args[0] -ceq 'import'))) {
-            & $state.Exe @args
+            & $state.Exe @nativeOptions @args
             $installExit = $LASTEXITCODE
             if ($installExit -eq 0) {
                 Update-CartEnvironment -StartDaemon -Refresh -Report:$projectInstall
@@ -380,7 +385,7 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
             return
         }
         if ($args.Count -ge 2 -and $args[0] -ceq 'uninstall') {
-            & $state.Exe @args
+            & $state.Exe @nativeOptions @args
             $uninstallExit = $LASTEXITCODE
             if ($uninstallExit -eq 0) {
                 Update-CartEnvironment -StartDaemon -Refresh
@@ -413,7 +418,7 @@ if ($PSVersionTable.PSEdition -ne 'Core' -or $PSVersionTable.PSVersion -lt [vers
             Update-CartEnvironment -StartDaemon -UpdatedProject $project
             return
         }
-        & $state.Exe @args
+        & $state.Exe @nativeOptions @args
     }
 
     $hook = [EventHandler[System.Management.Automation.LocationChangedEventArgs]] {

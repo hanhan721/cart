@@ -36,7 +36,11 @@ mod tool_exec;
 #[cfg(windows)]
 mod uninstall;
 #[cfg(windows)]
+pub mod updates;
+#[cfg(windows)]
 mod user_env;
+
+pub const CART_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 use tools::{Inventory, discover, inventory_data};
@@ -626,6 +630,10 @@ fn help() -> &'static str {
         r"Usage
   cart --help
   cart -h
+  cart --version
+  cart -V
+  cart version
+  cart update --check
   cart list [-g] [tool] [--details]
   cart list [tool] --plain
   cart list java[@major] --remote
@@ -654,6 +662,10 @@ Examples
         r"用法
   cart --help
   cart -h
+  cart --version
+  cart -V
+  cart version
+  cart update --check
   cart list [-g] [工具] [--details]
   cart list [工具] --plain
   cart list java[@主版本] --remote
@@ -704,6 +716,14 @@ fn run(args: &[String]) -> Result<()> {
             println!("{}", help());
             Ok(())
         }
+        ["--version" | "-V" | "version"] => {
+            println!("cart {CART_VERSION}");
+            Ok(())
+        }
+        #[cfg(windows)]
+        ["update", "--check"] => updates::manual_cli(),
+        #[cfg(not(windows))]
+        ["update", "--check"] => Err(choose("Cart update checks require Windows", "Cart 更新检查需要 Windows").into()),
         #[cfg(windows)]
         ["list", target, "--remote"] => downloads::list(target),
         ["list", options @ ..] => list::run(options),
@@ -815,26 +835,49 @@ pub fn cli_main() -> ExitCode {
         }
     }
     #[cfg(windows)]
-    if let [command, rest @ ..] = args.as_slice()
+    if let [command] = args.as_slice()
+        && command == updates::WORKER
+    {
+        updates::worker();
+        return ExitCode::SUCCESS;
+    }
+    #[cfg(windows)]
+    let (allow_notice, args) = match args.as_slice() {
+        [flag, args @ ..] if flag == updates::SUPPRESS => (false, args),
+        _ => (true, args.as_slice()),
+    };
+    #[cfg(windows)]
+    if let [command, rest @ ..] = args
         && command == "import"
     {
         return match downloads::import(rest) {
-            Ok(()) => ExitCode::SUCCESS,
+            Ok(()) => {
+                if allow_notice {
+                    updates::automatic_cli(args);
+                }
+                ExitCode::SUCCESS
+            }
             Err(error) => {
                 eprintln!("cart: {}", display_error(error.as_ref()));
                 ExitCode::FAILURE
             }
         };
     }
-    let args: Vec<_> = args
+    let command: Vec<_> = args
         .iter()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
-    match run(&args) {
-        Ok(()) => ExitCode::SUCCESS,
+    match run(&command) {
+        Ok(()) => {
+            #[cfg(windows)]
+            if allow_notice {
+                updates::automatic_cli(args);
+            }
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             if matches!(
-                args.first().map(String::as_str),
+                command.first().map(String::as_str),
                 Some("--inventory" | "--complete-catalog" | "--read-project")
             ) {
                 let _ = print_json(json!({"error": display_error(error.as_ref())}));

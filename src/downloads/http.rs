@@ -88,12 +88,14 @@ impl Drop for Internet {
 #[derive(Clone, Copy)]
 pub(super) struct Client {
     allow_local_http: bool,
+    timeouts: [i32; 4],
 }
 
 impl Client {
     pub(super) fn new() -> Self {
         Self {
             allow_local_http: false,
+            timeouts: [10_000, 10_000, 20_000, 20_000],
         }
     }
 
@@ -101,6 +103,7 @@ impl Client {
     pub(super) fn for_test() -> Self {
         Self {
             allow_local_http: true,
+            ..Self::new()
         }
     }
 
@@ -129,9 +132,8 @@ impl Client {
                 null(),
                 0,
             ))?;
-            check(WinHttpSetTimeouts(
-                session.0, 10_000, 10_000, 20_000, 20_000,
-            ))?;
+            let [resolve, connect, send, receive] = self.timeouts;
+            check(WinHttpSetTimeouts(session.0, resolve, connect, send, receive))?;
             let connection =
                 Internet::new(WinHttpConnect(session.0, wide(host).as_ptr(), port, 0))?;
             // WinHTTP follows redirects and disallows downgrades to HTTP by default.
@@ -162,6 +164,25 @@ impl Client {
             })
         }
     }
+}
+
+pub(crate) fn release_metadata(url: &Url, headers: &str) -> crate::Result<Vec<u8>> {
+    const LIMIT: u64 = 1024 * 1024;
+    let client = Client {
+        timeouts: [3_000, 3_000, 5_000, 5_000],
+        ..Client::new()
+    };
+    let response = client.get(url, headers)?;
+    let status = response.status()?;
+    if status != 200 {
+        return Err(StatusError(status).into());
+    }
+    let mut body = Vec::new();
+    response.take(LIMIT + 1).read_to_end(&mut body)?;
+    if body.len() as u64 > LIMIT {
+        return Err(choose("GitHub release response is too large", "GitHub 版本响应过大").into());
+    }
+    Ok(body)
 }
 
 fn invalid_url() -> io::Error {

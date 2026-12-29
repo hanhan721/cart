@@ -51,6 +51,7 @@ struct Surface {
     dpi: u32,
     title: i32,
     modal: bool,
+    update_banner: bool,
     global_work: bool,
     task_work: bool,
 }
@@ -193,7 +194,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
                 (_, true, _, _) => HTRIGHT,
                 (_, _, true, _) => HTTOP,
                 (_, _, _, true) => HTBOTTOM,
-                _ if !s.modal && y < s.title as f32 && x < width - 132. => HTCAPTION,
+                _ if !s.modal
+                    && y < s.title as f32
+                    && x < width - 132.
+                    && !(s.update_banner
+                        && view::cart_update_banner(width, s.title as f32).contains(x, y)) =>
+                {
+                    HTCAPTION
+                }
                 _ => HTCLIENT,
             }) as isize
         }
@@ -577,6 +585,7 @@ impl Window {
             || self.a.projects.writing
             || self.a.settings_writing;
         self.s.task_work = self.a.task.is_some();
+        self.s.update_banner = self.a.modal.is_none() && self.a.updates.notice.is_some();
         // Keep the confirmation frame during short operations. Do not delay
         // replacement prompts, cancellation, or the window-close decision.
         if self.s.frame.is_some()
@@ -1108,6 +1117,7 @@ impl Window {
     }
     unsafe fn update_cursor(&self, hit: Option<Action>) {
         let cursor = match hit {
+            Some(Action::OpenCartRelease) => IDC_HAND,
             Some(Action::PathLink(id)) if !self.a.links.selecting() && self.a.can_open_path(id) => {
                 IDC_HAND
             }
@@ -1936,6 +1946,7 @@ pub fn run() {
                 dpi,
                 title: 51,
                 modal: false,
+                update_banner: false,
                 global_work: false,
                 task_work: false,
             }),

@@ -19,7 +19,7 @@ mod cache;
 mod download;
 pub(crate) mod gui_catalog;
 pub(crate) mod gui_task;
-mod http;
+pub(crate) mod http;
 mod sources;
 
 const OFFICIAL_LIMIT: u64 = 32 * 1024 * 1024;

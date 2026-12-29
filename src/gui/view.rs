@@ -8,11 +8,15 @@ mod custom_view;
 mod icons;
 
 fn builtin_support_notice(tools: &str) -> String {
-    let version = env!("CARGO_PKG_VERSION");
+    let version = cart::CART_VERSION;
     format_message!(
         "Cart {version} now supports {tools}",
         "Cart {version} 现已支持 {tools}"
     )
+}
+
+pub(super) fn cart_update_banner(width: f32, title: f32) -> R {
+    r(width - 460., (title - 30.) / 2., 320., 30.)
 }
 
 fn local_cache_time(seconds: u64) -> Option<String> {
@@ -327,6 +331,40 @@ impl Ui<'_, '_> {
             INK,
             0,
         );
+        if self.a.modal.is_none()
+            && let Some(release) = &self.a.updates.notice
+        {
+            let b = cart_update_banner(w, title);
+            self.button(
+                OpenCartRelease,
+                r(b.x, b.y, 185., b.h),
+                &release.notice(),
+                "next",
+                Button::Accent,
+            );
+            self.button(
+                SkipCartRelease,
+                r(b.x + 190., b.y, 100., b.h),
+                choose("Skip version", "跳过版本"),
+                "",
+                if self.a.updates.saving || self.a.updates.manual {
+                    Button::Disabled
+                } else {
+                    Button::Quiet
+                },
+            );
+            self.button(
+                DismissCartRelease,
+                r(b.x + 292., b.y, 28., b.h),
+                "",
+                "close",
+                if self.a.updates.saving {
+                    Button::Disabled
+                } else {
+                    Button::Quiet
+                },
+            );
+        }
         for (i, (id, icon)) in [(Min, "min"), (Max, "max"), (Close, "close")]
             .into_iter()
             .enumerate()
@@ -1864,7 +1902,7 @@ impl Ui<'_, '_> {
         }
     }
     fn settings(&mut self, b: R) {
-        let tight = b.h < 425.;
+        let tight = b.h < 500.;
         let hdr = if tight { 42. } else { 58. };
         self.d.label(
             r(b.x, b.y, 180., hdr),
@@ -1943,10 +1981,10 @@ impl Ui<'_, '_> {
             );
         }
         let mut y = b.y + hdr + 3.;
-        let language_h = if tight { 54. } else { 66. };
+        let language_h = if tight { 46. } else { 66. };
         self.language_picker(r(b.x, y, b.w, language_h));
-        y += language_h + 10.;
-        let rh = if tight { 44. } else { 61. };
+        y += language_h + 8.;
+        let rh = if tight { 40. } else { 61. };
         self.d.box_(r(b.x, y, b.w, 32. + 2. * rh), 16., PAPER, LINE);
         let terminal = choose("Terminal integration", "终端集成");
         let terminal_w = self.d.text_width(terminal, Text::NOTE).ceil();
@@ -2054,20 +2092,15 @@ impl Ui<'_, '_> {
             }
             y += rh;
         }
-        y += 12.;
+        y += 8.;
+        let updates_h = if tight { 45. } else { 58. };
+        self.cart_update_settings(r(b.x, y, b.w, updates_h));
+        y += updates_h + 8.;
         let title_h = if tight { 24. } else { 28. };
         let gap = if tight { 4. } else { 6. };
         let row_h = if tight { 20. } else { 22. };
         let path_h = title_h + gap + 2. * row_h + 8.;
-        self.d.box_(r(b.x, y, b.w, 31. + path_h), 16., PAPER, LINE);
-        self.d.label(
-            r(b.x + 15., y + 3., 200., 27.),
-            choose("Installation", "安装目录"),
-            Text::NOTE,
-            MUTED,
-            0,
-        );
-        y += 31.;
+        self.d.box_(r(b.x, y, b.w, path_h), 16., PAPER, LINE);
         self.setting_icon(b.x, y, path_h - 8., "folder");
         self.d.label(
             r(b.x + 63., y, b.w - 79., title_h),
@@ -2121,6 +2154,62 @@ impl Ui<'_, '_> {
                 self.d.label(area, &value, Text::NOTE, MUTED, 0);
             }
         }
+    }
+    fn cart_update_settings(&mut self, b: R) {
+        let automatic = self.a.updates.automatic.as_ref();
+        let checking = self.a.updates.checking;
+        let status = if let Some(Err(error)) = automatic {
+            error.clone()
+        } else if self.a.updates.current {
+            choose("Up to date", "已是最新版").into()
+        } else {
+            String::new()
+        };
+        let version = cart::CART_VERSION;
+        self.d.box_(b, 16., PAPER, LINE);
+        self.setting_text(
+            b.x,
+            b.y,
+            b.w - 275.,
+            b.h,
+            &format!("Cart {version}"),
+            &status,
+            "refresh",
+        );
+        let y = b.y + (b.h - 32.) / 2.;
+        let enabled = matches!(automatic, Some(Result::Ok(true)));
+        self.button(
+            ToggleCartUpdates,
+            r(b.x + b.w - 263., y, 132., 32.),
+            if enabled {
+                choose("Auto-check on", "自动检查已开启")
+            } else {
+                choose("Auto-check off", "自动检查已关闭")
+            },
+            "",
+            if self.a.updates.saving || !matches!(automatic, Some(Result::Ok(_))) {
+                Button::Disabled
+            } else if enabled {
+                Button::Accent
+            } else {
+                Button::Secondary
+            },
+        );
+        self.button(
+            CheckCartUpdates,
+            r(b.x + b.w - 123., y, 107., 32.),
+            if checking {
+                choose("Checking…", "正在检查…")
+            } else {
+                choose("Check now", "立即检查")
+            },
+            "",
+            if checking {
+                Button::Disabled
+            } else {
+                Button::Secondary
+            },
+        );
     }
     fn setting_icon(&self, x: f32, y: f32, h: f32, ic: &str) {
         let box_ = r(x + 15., y + (h - 36.) / 2., 36., 36.);
@@ -3893,6 +3982,7 @@ mod tests {
         };
         let mut app = App::new(Result::Ok(r"D:\Tools".into()), Err("fixture".into()), false);
         app.page = Page::Settings;
+        app.updates.automatic = Some(Result::Ok(true));
         let mut ui = Ui {
             a: &mut app,
             d: &draw,
@@ -3910,6 +4000,10 @@ mod tests {
         }
         let path = bounds(PathLink(PathId::Root));
         assert!(path.h >= Text::NOTE.size as f32 && path.y + path.h < ui.h);
+        let toggle = bounds(ToggleCartUpdates);
+        let check = bounds(CheckCartUpdates);
+        assert!(toggle.x + toggle.w <= check.x);
+        assert!(check.y + check.h < path.y);
     }
 
     #[test]

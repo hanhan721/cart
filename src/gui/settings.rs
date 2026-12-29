@@ -206,7 +206,7 @@ impl App {
         self.show_settings_report(choose("Paths and launchers", "路径和启动器"), report);
     }
 
-    fn show_settings_report(&mut self, title: &str, lines: Vec<String>) {
+    pub(super) fn show_settings_report(&mut self, title: &str, lines: Vec<String>) {
         self.settings_report_title = title.into();
         self.settings_report = lines;
         self.open(Modal::SettingsReport);
