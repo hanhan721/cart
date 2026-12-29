@@ -130,6 +130,7 @@ impl Override {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Detected {
     Executable(PathBuf),
+    AppOnly(PathBuf),
     Protocol(&'static str),
 }
 
@@ -161,6 +162,7 @@ pub fn mode(target: Target, manual: bool, detected: Option<&Detected>) -> Option
     match target {
         Target::Explorer if !manual => Some(Mode::Explorer),
         _ if !manual && matches!(detected, Some(Detected::Protocol(_))) => Some(Mode::Protocol),
+        _ if !manual && matches!(detected, Some(Detected::AppOnly(_))) => Some(Mode::AppOnly),
         _ if !manual && detected.is_none() => None,
         Target::Codex | Target::OpenCode | Target::Antigravity => Some(Mode::AppOnly),
         Target::ClaudeDesktop => Some(Mode::ClaudeDesktop),
@@ -220,7 +222,8 @@ fn plan(
     }
     let executable = if let Some(config) = manual {
         config.executable.clone()
-    } else if let Some(Detected::Executable(executable)) = detected {
+    } else if let Some(Detected::Executable(executable) | Detected::AppOnly(executable)) = detected
+    {
         executable.clone()
     } else {
         unreachable!("a process plan has an executable")
@@ -497,9 +500,23 @@ mod tests {
         assert_eq!(
             plan(Target::ClaudeDesktop, project, None, Some(&detected)).unwrap(),
             Plan::Process {
-                executable,
+                executable: executable.clone(),
                 args: vec!["--desktop".into()],
                 mode: Mode::ClaudeDesktop,
+            }
+        );
+        assert_eq!(
+            plan(
+                Target::ClaudeDesktop,
+                project,
+                None,
+                Some(&Detected::AppOnly(executable.clone()))
+            )
+            .unwrap(),
+            Plan::Process {
+                executable,
+                args: vec![],
+                mode: Mode::AppOnly,
             }
         );
         assert_eq!(

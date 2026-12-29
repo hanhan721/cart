@@ -2908,8 +2908,9 @@ mod tests {
             app.resolution(1).location.unwrap(),
             parent_file.to_string_lossy()
         );
-        assert_eq!(app.resolution(4).status, VersionStatus::NoOfficial);
-        app.apply(Action::ProjectFix(4));
+        let custom = app.tools.iter().position(|tool| tool.id == "c++").unwrap();
+        assert_eq!(app.resolution(custom).status, VersionStatus::NoOfficial);
+        app.apply(Action::ProjectFix(custom));
         assert!(app.modal == Some(Modal::Manage(Dialog::Import)));
         assert_eq!(app.custom.id, "c++");
         assert_eq!(app.custom.version, "2");

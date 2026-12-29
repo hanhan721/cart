@@ -115,7 +115,7 @@ impl Shortcuts {
     }
 
     pub fn detected_path(&self) -> Option<String> {
-        if let Some(Detected::Executable(path)) =
+        if let Some(Detected::Executable(path) | Detected::AppOnly(path)) =
             self.edit_target.and_then(|target| self.detected(target))
         {
             return Some(path.display().to_string());

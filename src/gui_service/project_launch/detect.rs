@@ -73,23 +73,7 @@ impl Roots {
                 .or_else(|| self.on_path("opencode-desktop.exe"))
                 .or_else(|| self.app("OpenCode.exe", &[r"ai.opencode.desktop\OpenCode.exe"]))?
             }
-            Target::ClaudeDesktop => self
-                .profile
-                .iter()
-                .map(|root| root.join(r".local\bin"))
-                .chain(
-                    self.path
-                        .iter()
-                        .filter(|root| {
-                            // WindowsApps entries are execution aliases, including Store redirects.
-                            !root
-                                .file_name()
-                                .is_some_and(|name| name.eq_ignore_ascii_case("WindowsApps"))
-                        })
-                        .cloned(),
-                )
-                .map(|root| root.join("claude.exe"))
-                .find(|path| path.is_file())?,
+            Target::ClaudeDesktop => return self.claude(),
             Target::Antigravity => self
                 .app("Antigravity.exe", &[r"Antigravity\Antigravity.exe"])
                 .or_else(|| {
@@ -105,6 +89,42 @@ impl Roots {
             .iter()
             .map(|root| root.join(executable))
             .find(|path| path.is_file())
+    }
+
+    fn claude(&self) -> Option<Detected> {
+        let native = self
+            .profile
+            .iter()
+            .map(|root| root.join(r".local\bin"))
+            .chain(
+                self.path
+                    .iter()
+                    .filter(|root| {
+                        // Store redirects can exist even when the desktop app is absent.
+                        !root
+                            .file_name()
+                            .is_some_and(|name| name.eq_ignore_ascii_case("WindowsApps"))
+                    })
+                    .cloned(),
+            )
+            .map(|root| root.join("claude.exe"))
+            .find(|path| path.is_file());
+        if let Some(executable) = native {
+            return Some(Detected::Executable(executable));
+        }
+        let local = self.local.as_ref()?;
+        let package = local.join(r"Packages\Claude_pzs8sxrjxfjjc");
+        if package.is_dir() {
+            let alias = local.join(r"Microsoft\WindowsApps\Claude_pzs8sxrjxfjjc\Claude.exe");
+            if alias.is_file() {
+                return Some(Detected::AppOnly(alias));
+            }
+        }
+        self.program_roots()
+            .chain(self.local.iter().cloned())
+            .map(|root| root.join(r"Claude\Claude.exe"))
+            .find(|path| path.is_file())
+            .map(Detected::AppOnly)
     }
 
     fn program_roots(&self) -> impl Iterator<Item = PathBuf> + '_ {
