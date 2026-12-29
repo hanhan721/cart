@@ -333,6 +333,28 @@ fn maven_uses_sha512_for_the_verified_download_and_exact_cache() {
 }
 
 #[test]
+fn gui_catalog_reports_checksum_and_format_before_checksum_resolution() {
+    let temp = Temp::new();
+    let dir = release_cache(&temp.0);
+    let mut maven = asset("https://example.invalid/apache-maven-3.6.3-bin.zip", "zip");
+    maven.version = "3.6.3".into();
+    maven.sha256 = None;
+    cache::write(&dir, "maven", &Catalog::new(vec![maven])).unwrap();
+    let mut pnpm = asset("https://example.invalid/pnpm-win-x64.exe", "exe");
+    pnpm.version = "10.26.1".into();
+    cache::write(&dir, "pnpm", &Catalog::new(vec![pnpm.clone()])).unwrap();
+
+    let maven = gui_catalog::cached_official_releases(&temp.0, "maven");
+    assert_eq!(maven.packages[0].format_label(), "ZIP");
+    assert_eq!(maven.packages[0].checksum_label(), "SHA-512");
+    assert_eq!(maven.packages[0].checksum(), None);
+    let catalog = gui_catalog::cached_official_releases(&temp.0, "pnpm");
+    assert_eq!(catalog.packages[0].format_label(), "EXE");
+    assert_eq!(catalog.packages[0].checksum_label(), "SHA-256");
+    assert_eq!(catalog.packages[0].checksum(), pnpm.sha256.as_deref());
+}
+
+#[test]
 fn pnpm_standalone_download_uses_exe_cache_and_managed_filename() {
     let temp = Temp::new();
     let payload = "standalone exe fixture";

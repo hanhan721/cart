@@ -257,11 +257,21 @@ pub(in crate::downloads) fn checksum(
     if tool == Official::Bun {
         return checksum_entry(text, selected.filename()).ok_or_else(|| missing_checksum(tool));
     }
-    let digest = text.trim();
-    if !tool.checksum_kind().valid(digest) {
-        return Err(missing_checksum(tool));
-    }
-    Ok(digest.to_ascii_lowercase())
+    sidecar_checksum(text, selected.filename(), tool.checksum_kind())
+        .ok_or_else(|| missing_checksum(tool))
+}
+
+fn sidecar_checksum(text: &str, filename: &str, kind: ChecksumKind) -> Option<String> {
+    let text = text.trim();
+    let digest = if let Some((digest, name)) = text.split_once(char::is_whitespace) {
+        if name.trim_start().trim_start_matches('*') != filename {
+            return None;
+        }
+        digest
+    } else {
+        text
+    };
+    kind.valid(digest).then(|| digest.to_ascii_lowercase())
 }
 
 fn missing_checksum(tool: Official) -> Box<dyn std::error::Error> {
@@ -300,6 +310,25 @@ mod tests {
         assert_eq!(
             versions[2].url.as_str(),
             "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip"
+        );
+    }
+
+    #[test]
+    fn maven_sidecar_accepts_a_digest_with_the_matching_filename() {
+        let digest = "A".repeat(128);
+        let name = "apache-maven-3.6.2-bin.zip";
+        let sidecar = format!("{digest}  {name}\n");
+        assert_eq!(
+            sidecar_checksum(&sidecar, name, ChecksumKind::Sha512),
+            Some(digest.to_ascii_lowercase())
+        );
+        assert_eq!(
+            sidecar_checksum(
+                &sidecar,
+                "apache-maven-3.6.2-bin.tar.gz",
+                ChecksumKind::Sha512
+            ),
+            None
         );
     }
 

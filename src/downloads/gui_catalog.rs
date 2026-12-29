@@ -1,6 +1,6 @@
 use super::{
-    Asset, Catalog, Client, Official, cache, cached_checksum, normalize_cached, ordered,
-    release_cache, sources,
+    Asset, Catalog, Client, Official, PackageFormat, cache, cached_checksum, normalize_cached,
+    ordered, release_cache, sources,
 };
 use crate::{Result, choose, display_error, format_message, tools};
 use std::collections::BTreeSet;
@@ -42,15 +42,25 @@ impl OfficialPackage {
     }
 
     pub fn sha256(&self) -> Option<&str> {
-        self.checksum()
-            .filter(|(kind, _)| *kind == "SHA-256")
-            .map(|(_, digest)| digest)
+        self.asset.sha256.as_deref()
     }
 
-    pub fn checksum(&self) -> Option<(&'static str, &str)> {
-        self.asset
-            .checksum()
-            .map(|(kind, digest)| (kind.name(), digest))
+    pub fn checksum(&self) -> Option<&str> {
+        self.asset.checksum().map(|(_, digest)| digest)
+    }
+
+    pub fn checksum_label(&self) -> &'static str {
+        Official::of(self.tool)
+            .expect("catalog tool")
+            .checksum_kind()
+            .name()
+    }
+
+    pub fn format_label(&self) -> &'static str {
+        match self.asset.format(self.tool) {
+            PackageFormat::Zip => "ZIP",
+            PackageFormat::PnpmExe => "EXE",
+        }
     }
 
     pub fn size(&self) -> Option<u64> {
