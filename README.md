@@ -6,6 +6,8 @@
 
 [快速开始](#快速开始) · [使用手册](docs/guide.md) · [CLI 命令](docs/guide.md#命令行参考) · [GUI 操作](docs/guide.md#桌面操作) · [资源占用与性能](#资源占用与性能) · [Apache 2.0](LICENSE)
 
+[English guide: Switch JDK versions per project on Windows](docs/windows-jdk-version-manager.md)
+
 ![Cart 桌面应用演示：在本机工具页查看 Java、Node.js、Go 和 Python 的已安装版本，并在项目页为 cart-test 切换 Node.js 版本](docs/screenshots/gui.gif)
 
 ## 快速开始
