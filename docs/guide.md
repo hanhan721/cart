@@ -12,7 +12,7 @@ Cart 在 Windows x64 上管理开发工具。命令行程序是 `cart.exe`，桌
 | 查看选中版本及来源 | [`cart list --details`](#cart-list) | [项目](#为项目选择版本) |
 | 设置 Windows 用户默认版本 | [`cart use -g java@21`](#cart-use) | [工具 → 选择默认版本](#设置和撤销全局默认版本) |
 | 撤销项目选择 | [`cart unuse java`](#cart-unuse) | [项目 → 取消当前目录设置](#为项目选择版本) |
-| 导入本地 ZIP | [`cart import java@21.0.2 'E:\packages\jdk.zip'`](#cart-import) | [工具 → Java → 导入 ZIP](#安装或导入内置工具) |
+| 导入本地安装包 | [`cart import java@21.0.2 'E:\packages\jdk.zip'`](#cart-import) | [工具 → Java → 导入安装包](#安装或导入内置工具) |
 | 卸载本机版本 | [`cart uninstall java@17.0.12`](#cart-uninstall) | [工具 → 已安装 → 卸载版本](#卸载本机工具版本) |
 | 安装 Maven 或 Gradle | [`cart install maven@3.9`](#cart-install) | [工具 → 安装版本](#安装或导入内置工具) |
 | 管理额外的工具 | [编辑 `tools.toml`](#自定义工具规则) | [自定义 → 添加工具](#添加自定义工具) |
@@ -107,7 +107,7 @@ maven = { version = "3.9.9" }
 
 以下示例使用 PowerShell。命令格式中的 `<…>` 需要替换，`[…]` 表示可选，`|` 表示任选一项。路径含空格时请加引号。
 
-[`帮助`](#帮助) · [`list`](#cart-list) · [`install`](#cart-install) · [`import`](#cart-import) · [`uninstall`](#cart-uninstall) · [`use`](#cart-use) · [`unuse`](#cart-unuse) · [`exec`](#cart-exec) · [`doctor`](#cart-doctor) · [`init pwsh`](#cart-init-pwsh) · [`refresh`](#cart-refresh)
+[`帮助`](#帮助) · [`list`](#cart-list) · [`install`](#cart-install) · [`import`](#cart-import) · [`uninstall`](#cart-uninstall) · [`use`](#cart-use) · [`unuse`](#cart-unuse) · [`exec`](#cart-exec) · [`doctor`](#cart-doctor) · [`init pwsh`](#cart-init-pwsh) · [`refresh`](#cart-refresh) · [`open terminal`](#快捷启动项目) · [`update --check`](#检查-cart-更新)
 
 ### 帮助
 
@@ -195,10 +195,10 @@ cart install bun@1
 ### cart import
 
 ```text
-cart import <工具>@<完整版本> <ZIP路径> [--sha256 <摘要>] [--reinstall]
+cart import <工具>@<完整版本> <ZIP或pnpm EXE路径> [--sha256 <摘要> | --sha512 <摘要>] [--reinstall]
 ```
 
-从本机或移动介质导入内置工具。文件名任意，需要指定至少两段的完整数字版本。ZIP 根目录应直接包含工具入口，或包含唯一一个能找到入口的一级子目录。例如 JDK 包可包含 `bin\java.exe` 或 `jdk-21.0.2\bin\java.exe`。
+从本机或移动介质导入内置工具。指定至少两段的完整数字版本。ZIP 根目录应直接包含工具入口，或包含唯一一个能找到入口的一级子目录。例如 JDK 包可包含 `bin\java.exe` 或 `jdk-21.0.2\bin\java.exe`。pnpm 也支持导入官方独立 EXE。
 
 ```powershell
 cart import java@21.0.2 'E:\packages\jdk.zip'
@@ -213,7 +213,7 @@ $digest = Read-Host '粘贴发布方提供的 SHA-256'
 cart import node@22.14.0 'E:\packages\node.zip' --sha256 $digest
 ```
 
-Cart 保留源 ZIP 并记录其摘要。指定 `--sha256` 后，摘要不符会在解压前停止。导入过程只检查目录布局，不运行包中的工具。可导入布局兼容的其他发行版 JDK。已有版本默认跳过，使用 `--reinstall` 可在确认后替换。自定义工具请使用[本地目录导入](#添加自定义工具)。
+Cart 保留源文件并记录其摘要。若发布方提供 SHA-512，则传入 `--sha512`。摘要不符会在安装前停止。导入会检查安装布局，并可接收布局兼容的其他发行版 JDK。已有版本默认跳过，使用 `--reinstall` 可在确认后替换。自定义工具请使用[本地目录导入](#添加自定义工具)。
 
 ### cart uninstall
 
@@ -407,7 +407,7 @@ cart-gui.exe --project .
 
 ### 安装或导入内置工具
 
-1. 在「工具」页点右上角的 **安装版本**，选择要安装的内置工具。也可以打开卡片，切到 **版本库**。工具首页优先展示已安装项，向下滚动查看更多卡片。
+1. 在「工具」页点右上角的 **安装版本**，选择要安装的内置工具。也可以打开卡片，切到 **版本库**。工具首页每页展示四张大卡片，已安装项优先显示。向下滚动查看更多工具。
 2. 首次使用或想查看最新版本时点 **刷新版本库**。平时打开列表和搜索只读本机缓存，不会自动联网刷新。CLI 的 `cart list <工具> --remote` 也能更新这份缓存。
 3. 在搜索框输入 `21` 查看以 `21` 开头的版本。要找某个具体版本，输入完整版本号并打开 **精确匹配**。
 4. 将鼠标移到版本行，点 **安装**。核对版本和安装路径，展开 **查看安装包及校验值** 可查看包信息。若摘要显示待获取，Cart 会在确认后查询。点 **确认安装**，完成后切到 **已安装** 查看。
@@ -415,7 +415,7 @@ cart-gui.exe --project .
 
 ![Java 版本库按 21 搜索，列表中已安装的版本带有绿色标记](screenshots/java-catalog.png)
 
-要使用本机已有的压缩包，在内置工具详情页点 **导入 ZIP**，选择压缩包，填写精确版本。若有可信的 SHA-256，可粘贴到校验框。需要替换现有安装时勾选「同版本已安装时重新安装」，点 **导入 ZIP**。包内目录要求与 [`cart import`](#cart-import) 相同。
+要使用本机已有的压缩包，在内置工具详情页点 **导入安装包**，选择文件并填写精确版本。若有可信的 SHA-256 或 SHA-512，可粘贴到校验框。需要替换现有安装时勾选「同版本已安装时重新安装」，点 **导入**。包内目录要求与 [`cart import`](#cart-import) 相同。
 
 ### 设置和撤销全局默认版本
 
@@ -453,7 +453,7 @@ cart-gui.exe --project .
 
 ### 快捷启动项目
 
-在项目页点 **终端**，以当前项目目录启动终端。Cart 优先使用 Windows Terminal 中的 PowerShell 7.2+，也可以使用独立的 PowerShell 7.2+。在命令行运行 `cart open terminal` 可以打开当前位置的终端。
+在项目页点 **终端**，以当前项目目录和工具环境打开终端。Cart 优先使用 Windows Terminal 中的 PowerShell 7.2+。只有 Windows Terminal 时使用其默认配置，只有 PowerShell 7.2+ 时打开独立会话。Cart 直接启动的 PowerShell 会话使用启动时的项目环境。在命令行运行 `cart open terminal` 可以打开当前位置的终端。
 
 通过 **打开项目** 可以选择文件资源管理器、IntelliJ IDEA、VS Code、PyCharm、GoLand、Codex App、OpenCode Desktop、Claude Code 或 Antigravity。Cart 支持识别常见安装方式，路径也可以在本机设置中手动指定。桌面应用可用的打开方式取决于其安装版本和协议。应用只支持启动时，请在应用内选择项目目录。
 

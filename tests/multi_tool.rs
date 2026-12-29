@@ -148,6 +148,23 @@ fn imports_an_unverified_zip_offline_and_uses_its_explicit_version() {
 }
 
 #[test]
+fn imports_a_standalone_pnpm_executable_under_the_builtin_entry_name() {
+    let fixture = Fixture::new();
+    let source = fixture.project.join("pnpm-win-x64.exe");
+    fs::copy(support::probe(), &source).unwrap();
+    stdout(
+        fixture.command(CART)
+            .args(["import", "pnpm@9.15.9"])
+            .arg(&source)
+            .output().unwrap(),
+    );
+    assert_eq!(
+        fs::read(fixture.tools.join("pnpm/9.15.9/pnpm.exe")).unwrap(),
+        fs::read(&source).unwrap(),
+    );
+}
+
+#[test]
 fn noninteractive_missing_use_preserves_project_selection() {
     let fixture = Fixture::new();
     configure(&fixture.project, "21.0.2");

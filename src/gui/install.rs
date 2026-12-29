@@ -84,7 +84,7 @@ impl App {
                     Some(&self.hash),
                     self.overwrite,
                 ),
-                choose("Import ZIP", "导入 ZIP"),
+                choose("Import package", "导入安装包"),
             )
         };
         if let Err(error) =

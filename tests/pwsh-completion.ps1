@@ -99,7 +99,7 @@ exe = 'custom.exe'
             Assert-Completion "$command install python@" @()
             Assert-Completion "$command import java@25" @('java@25.0.2')
             Assert-Completion "$command import java@25 child-ar" @($childFile)
-            Assert-Completion "$command import java@25 'package.zip' --" @('--sha256', '--reinstall')
+            Assert-Completion "$command import java@25 'package.zip' --" @('--sha256', '--sha512', '--reinstall')
             Assert-Completion "$command exec c++@" @('c++@1.2')
             Assert-Completion "$command exec c++@1.2 -" @('--')
             Assert-Completion "$command exec --" @()

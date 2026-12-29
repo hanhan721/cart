@@ -68,7 +68,7 @@ impl InstallRequest {
         tool: &str,
         version: &str,
         path: &Path,
-        sha256: Option<&str>,
+        checksum: Option<&str>,
         replace: bool,
     ) -> std::result::Result<Self, String> {
         let version = version.trim();
@@ -81,20 +81,22 @@ impl InstallRequest {
             .to_owned()
         })?;
         if !path.is_absolute() {
-            return Err(choose("Select a local ZIP archive.", "请选择本机 ZIP 压缩包。").into());
+            return Err(choose("Select a local package file.", "请选择本机安装包。").into());
         }
-        let sha256 = sha256.map(str::trim).filter(|value| !value.is_empty());
-        if sha256.is_some_and(|value| !super::valid_sha256(value)) {
+        let checksum = checksum.map(str::trim).filter(|value| !value.is_empty());
+        let sha256 = checksum.filter(|digest| super::ChecksumKind::Sha256.valid(digest));
+        let sha512 = checksum.filter(|digest| super::ChecksumKind::Sha512.valid(digest));
+        if checksum.is_some() && sha256.is_none() && sha512.is_none() {
             return Err(choose(
-                "SHA-256 must contain 64 hexadecimal digits.",
-                "SHA-256 应为 64 位十六进制字符。",
+                "Use 64 hexadecimal digits for SHA-256 or 128 for SHA-512.",
+                "SHA-256 应为 64 位十六进制字符，SHA-512 应为 128 位。",
             )
             .into());
         }
         Ok(Self(json!({
             "source": "zip", "target": target,
             "path": path.as_os_str().encode_wide().collect::<Vec<_>>(),
-            "sha256": sha256, "replace": replace,
+            "sha256": sha256, "sha512": sha512, "replace": replace,
         })))
     }
 }
@@ -644,6 +646,7 @@ fn run_requests(root: &Path, task: &TaskControl, mut requests: Vec<Value>) -> Re
             Some("zip") => {
                 let path: Vec<u16> = serde_json::from_value(request["path"].take())?;
                 let sha256: Option<String> = serde_json::from_value(request["sha256"].take())?;
+                let sha512: Option<String> = serde_json::from_value(request["sha512"].take())?;
                 let (tool, version) = super::import_target(
                     request["target"].as_str().ok_or_else(super::import_usage)?,
                 )?;
@@ -652,6 +655,10 @@ fn run_requests(root: &Path, task: &TaskControl, mut requests: Vec<Value>) -> Re
                     || sha256
                         .as_deref()
                         .is_some_and(|sha| !super::valid_sha256(sha))
+                    || sha512
+                        .as_deref()
+                        .is_some_and(|sha| !super::ChecksumKind::Sha512.valid(sha))
+                    || (sha256.is_some() && sha512.is_some())
                 {
                     return Err(super::import_usage().into());
                 }
@@ -663,7 +670,8 @@ fn run_requests(root: &Path, task: &TaskControl, mut requests: Vec<Value>) -> Re
                     &path,
                     sha256
                         .as_deref()
-                        .map(|digest| (super::ChecksumKind::Sha256, digest)),
+                        .map(|digest| (super::ChecksumKind::Sha256, digest))
+                        .or_else(|| sha512.as_deref().map(|digest| (super::ChecksumKind::Sha512, digest))),
                     replace,
                     reporter,
                 )?;

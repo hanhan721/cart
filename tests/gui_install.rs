@@ -4,7 +4,7 @@
 mod support;
 
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Cursor, Write};
 use std::net::TcpListener;
@@ -220,10 +220,15 @@ fn builtin_import_replaces_legacy_maven_only_after_confirmation_and_install() {
     let requirements = "[tools]\nmaven = { version = '3.9.9' }\n";
     fs::write(&project, requirements).unwrap();
     let archive = fixture.project.join("maven.zip");
-    let digest = write_zip(&archive, &[("apache-maven/bin/mvn.cmd", b"official layout")]);
+    write_zip(&archive, &[
+        ("apache-maven/bin/mvn.cmd", b"official layout"),
+        ("apache-maven/lib/maven-core-3.9.9.jar", b"runtime JAR"),
+    ]);
+    let digest = format!("{:x}", Sha512::digest(fs::read(&archive).unwrap()));
     let start = |digest: &str| {
-        let mut request = zip_request(&archive, "3.9.9", false, Some(digest));
+        let mut request = zip_request(&archive, "3.9.9", false, None);
         request["target"] = "maven@3.9.9".into();
+        request["sha512"] = digest.into();
         Worker::start_command(&mut fixture.command(&cart), json!([request]))
     };
     let mut cancelled = start(&digest);
@@ -233,12 +238,17 @@ fn builtin_import_replaces_legacy_maven_only_after_confirmation_and_install() {
     cancelled.send(json!({"command": "replace", "approved": false}));
     cancelled.finish("cancelled");
 
-    let mut invalid = start(&"0".repeat(64));
+    let backup = fixture.tools.join("maven/.cart-before-builtin-3.9.9");
+    fs::rename(&home, &backup).unwrap();
+    fs::create_dir_all(home.join("bin")).unwrap();
+    fs::write(home.join("bin/mvn.cmd"), "partially committed replacement").unwrap();
+    let mut invalid = start(&"0".repeat(128));
     invalid.read_until("confirm_builtin_migration");
     invalid.send(json!({"command": "replace", "approved": true}));
     invalid.finish("failed");
     assert_eq!(fs::read_to_string(&rules).unwrap(), original);
     assert!(home.join("legacy/mvn.cmd").is_file());
+    assert!(!backup.exists());
 
     let mut accepted = start(&digest);
     accepted.read_until("confirm_builtin_migration");

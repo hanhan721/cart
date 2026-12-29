@@ -1251,8 +1251,8 @@ pub fn import(args: &[OsString]) -> Result<()> {
 
 fn import_usage() -> &'static str {
     choose(
-        "Usage: cart import <tool>@<full.version> <ZIP path> [--sha256 <digest> | --sha512 <digest>] [--reinstall], for example java@21.0.2",
-        "用法：cart import 工具@完整数字版本 ZIP路径 [--sha256 摘要 | --sha512 摘要] [--reinstall]，例如 java@21.0.2",
+        "Usage: cart import <tool>@<full.version> <ZIP or pnpm EXE path> [--sha256 <digest> | --sha512 <digest>] [--reinstall]",
+        "用法：cart import 工具@完整数字版本 ZIP或pnpm EXE路径 [--sha256 摘要 | --sha512 摘要] [--reinstall]",
     )
 }
 
@@ -1274,6 +1274,17 @@ fn import_at(
     reinstall: bool,
     reporter: Reporter,
 ) -> Result<InstallOutcome> {
+    let format = if archive
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+    {
+        if tool != "pnpm" {
+            return Err(import_usage().into());
+        }
+        PackageFormat::PnpmExe
+    } else {
+        PackageFormat::Zip
+    };
     let migration = crate::builtin_migration::inspect(root, tool, version)?;
     if let Some(migration) = &migration
         && !confirm_builtin_migration(root, migration, reporter)?
@@ -1299,8 +1310,8 @@ fn import_at(
     if expected.is_some_and(|(_, expected)| !expected.eq_ignore_ascii_case(&digest)) {
         let name = expected_kind.name();
         return Err(crate::format_message!(
-            "Imported ZIP does not match the supplied {name}",
-            "导入的 ZIP 与指定的 {name} 不匹配"
+            "Imported package does not match the supplied {name}",
+            "导入的安装包与指定的 {name} 不匹配"
         )
         .into());
     }
@@ -1310,7 +1321,7 @@ fn import_at(
         let (_, digest, file) = download::hash_file(file, kind, reporter)?;
         (digest, file)
     };
-    destination.finish(file, PackageFormat::Zip, (kind, &digest), false, migration.as_ref(), reporter)?;
+    destination.finish(file, format, (kind, &digest), false, migration.as_ref(), reporter)?;
     if migration.is_some() {
         finish_builtin_migration(root, reporter);
     }

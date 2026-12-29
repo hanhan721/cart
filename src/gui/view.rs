@@ -946,7 +946,7 @@ impl Ui<'_, '_> {
             self.button(
                 Import,
                 r(b.x + b.w - 103., b.y, 103., bar),
-                choose("Import ZIP", "导入 ZIP"),
+                choose("Import package", "导入安装包"),
                 "plus",
                 Button::Quiet,
             );
@@ -3069,7 +3069,7 @@ impl Ui<'_, '_> {
                 true,
             ),
             Modal::Import => (
-                format_message!("Import {tool} ZIP", "导入 {tool} ZIP"),
+                format_message!("Import {tool} package", "导入 {tool} 安装包"),
                 choose("Import from a local archive", "从本机压缩包导入工具"),
                 365. + FOOTER_GAP,
                 true,
@@ -3683,9 +3683,9 @@ impl Ui<'_, '_> {
                     Zip,
                     r(x, y, cw, 32.),
                     if self.a.zip.as_os_str().is_empty() {
-                        choose("Choose ZIP…", "选择 ZIP 压缩包…")
+                        choose("Choose package…", "选择安装包…")
                     } else {
-                        choose("Change ZIP…", "重新选择 ZIP 压缩包…")
+                        choose("Change package…", "重新选择安装包…")
                     },
                     "folder",
                     Button::Secondary,
@@ -3694,7 +3694,7 @@ impl Ui<'_, '_> {
                 self.path_link(PathId::Zip, r(x, y + 35., cw, 21.), &zip);
                 let label_w = self
                     .d
-                    .text_width(choose("SHA-256 (optional)", "SHA-256（可选）"), Text::NOTE)
+                    .text_width(choose("Checksum (optional)", "校验值（可选）"), Text::NOTE)
                     .max(
                         self.d
                             .text_width(choose("Exact version", "精确版本"), Text::NOTE),
@@ -3715,7 +3715,7 @@ impl Ui<'_, '_> {
                 );
                 self.d.label(
                     r(x, y + 100., label_w - 10., 32.),
-                    choose("SHA-256 (optional)", "SHA-256（可选）"),
+                    choose("Checksum (optional)", "校验值（可选）"),
                     Text::NOTE,
                     MUTED,
                     0,
@@ -3723,7 +3723,7 @@ impl Ui<'_, '_> {
                 self.field(
                     Hash,
                     r(x + label_w, y + 100., cw - label_w, 32.),
-                    choose("64 hexadecimal digits", "64 位十六进制摘要"),
+                    choose("SHA-256 or SHA-512", "SHA-256 或 SHA-512"),
                 );
                 self.check(
                     Overwrite,
@@ -3735,7 +3735,7 @@ impl Ui<'_, '_> {
                     self.d
                         .label(r(x, y + 178., cw, 26.), error, Text::NOTE, DANGER, 0);
                 }
-                ok = choose("Import ZIP", "导入 ZIP");
+                ok = choose("Import", "导入");
             }
             Modal::Rules => {
                 let error = self.a.error.clone();

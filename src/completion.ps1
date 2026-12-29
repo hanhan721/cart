@@ -51,8 +51,11 @@ Register-ArgumentCompleter -Native -CommandName cart, cart.exe -ScriptBlock {
             'import' {
                 # Leave the ZIP path and digest to PowerShell's standard completion.
                 if (!$arguments.Count) { $target = 'catalog' }
-                elseif ($arguments.Count -eq 2 -or ($arguments.Count -gt 2 -and $arguments[-1] -cne '--sha256')) {
-                    $candidates = @('--sha256', '--reinstall')
+                elseif ($arguments.Count -eq 2 -or ($arguments.Count -gt 2 -and $arguments[-1] -cnotin @('--sha256', '--sha512'))) {
+                    $candidates = @('--reinstall')
+                    if ('--sha256' -cnotin $arguments -and '--sha512' -cnotin $arguments) {
+                        $candidates += @('--sha256', '--sha512')
+                    }
                 }
             }
             { $_ -cin 'uninstall', 'use', 'unuse' } {

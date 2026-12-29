@@ -640,7 +640,7 @@ fn help() -> &'static str {
   cart list <go|node|python|maven|gradle|pnpm|bun>[@series] --remote
   cart install
   cart install <tool>@<version> [--exact] [--reinstall]
-  cart import <tool>@<full.version> <ZIP> [--sha256 <digest>] [--reinstall]
+  cart import <tool>@<full.version> <ZIP|pnpm EXE> [--sha256 <digest> | --sha512 <digest>] [--reinstall]
   cart uninstall <tool>@<version> [--yes]
   cart use [-g] <tool>@<version>
   cart use -g <tool>@<version> --allow-env-overwrite
@@ -672,7 +672,7 @@ Examples
   cart list <go|node|python|maven|gradle|pnpm|bun>[@系列] --remote
   cart install
   cart install 工具@版本 [--exact] [--reinstall]
-  cart import 工具@完整版本 ZIP路径 [--sha256 摘要] [--reinstall]
+  cart import 工具@完整版本 ZIP或pnpm EXE路径 [--sha256 摘要 | --sha512 摘要] [--reinstall]
   cart uninstall 工具@版本 [--yes]
   cart use [-g] 工具@版本
   cart use -g 工具@版本 --allow-env-overwrite

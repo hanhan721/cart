@@ -1011,6 +1011,9 @@ impl Window {
             Action::Zip | Action::Manage(model::Manage::Upload) | Action::LaunchBrowse => {
                 let mut filename = [0u16; 32768];
                 let filter = wide(match id {
+                    Action::Zip if self.a.tools[self.a.tool].id == "pnpm" => {
+                        choose("pnpm package\0*.zip;*.exe\0", "pnpm 安装包\0*.zip;*.exe\0")
+                    }
                     Action::Zip => choose("ZIP archive\0*.zip\0", "ZIP 压缩包\0*.zip\0"),
                     Action::LaunchBrowse => choose("Executable\0*.exe\0", "可执行文件\0*.exe\0"),
                     _ => choose("Tool icon\0*.png;*.ico\0", "工具图标\0*.png;*.ico\0"),
