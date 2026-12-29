@@ -6,7 +6,7 @@ impl Ui<'_, '_> {
         let has_project = self.a.projects.directory.is_ok();
         self.button(
             LaunchTerminal,
-            r(right - 349., mid - 17., 94., 34.),
+            r(right - 414., mid - 17., 90., 34.),
             choose("Terminal", "终端"),
             "terminal",
             if has_project && !self.a.shortcuts.terminal_working {
@@ -15,12 +15,28 @@ impl Ui<'_, '_> {
                 Button::Disabled
             },
         );
+        let last = self
+            .a
+            .last_shortcut()
+            .map(|target| self.a.shortcuts.name(target).to_owned());
+        self.button(
+            LaunchLast,
+            r(right - 316., mid - 17., 124., 34.),
+            last.as_deref()
+                .unwrap_or_else(|| choose("Open with", "打开方式")),
+            "",
+            if has_project && !self.a.shortcuts.working {
+                Button::Accent
+            } else {
+                Button::Disabled
+            },
+        );
         self.button(
             LaunchPicker,
-            r(right - 247., mid - 17., 92., 34.),
-            choose("Open with", "打开方式"),
+            r(right - 191., mid - 17., 36., 34.),
+            "",
             "down",
-            if has_project && !self.a.shortcuts.working {
+            if has_project {
                 Button::Secondary
             } else {
                 Button::Disabled
@@ -28,11 +44,26 @@ impl Ui<'_, '_> {
         );
     }
 
-    pub(super) fn project_shortcuts(&mut self, area: R) {
-        let width = (area.w - 8.) / 2.;
+    pub(super) fn project_shortcuts(&mut self, area: R, setup: bool) {
+        let targets = self.a.shortcuts.targets(setup);
+        let row_count = targets.len().div_ceil(2);
+        self.a.overlay_max_scroll = row_count.saturating_sub(SHORTCUT_ROWS);
+        self.a.overlay_scroll = self.a.overlay_scroll.min(self.a.overlay_max_scroll);
+        let list_width = area.w
+            - if self.a.overlay_max_scroll > 0 {
+                24.
+            } else {
+                0.
+            };
+        let width = (list_width - 8.) / 2.;
         let busy = self.a.shortcuts.working;
         let selected = self.a.shortcuts.selected;
-        for (i, target) in Target::ALL.into_iter().enumerate() {
+        for (i, target) in targets
+            .into_iter()
+            .skip(self.a.overlay_scroll * 2)
+            .take(SHORTCUT_ROWS * 2)
+            .enumerate()
+        {
             let bounds = r(
                 area.x + (i % 2) as f32 * (width + 8.),
                 area.y + (i / 2) as f32 * 36.,
@@ -56,19 +87,19 @@ impl Ui<'_, '_> {
             );
             self.d.label(
                 r(bounds.x + 9., bounds.y, width - 18., 17.),
-                target.label(),
+                self.a.shortcuts.name(target),
                 Text::NOTE,
                 INK,
                 0,
             );
-            let status = if target == Target::Custom && mode.is_some() {
+            let status = if target.is_custom() && mode.is_some() {
                 choose("Configured", "已配置")
             } else if let Some(mode) = mode {
                 mode.status()
             } else if self.a.shortcuts.scanning() {
                 ""
-            } else if target == Target::Custom {
-                choose("Choose an executable", "请选择可执行文件")
+            } else if self.a.shortcuts.manual(target) {
+                choose("Executable unavailable", "可执行文件不可用")
             } else {
                 choose("Not detected", "未检测到")
             };
@@ -81,14 +112,21 @@ impl Ui<'_, '_> {
             );
             self.ring(id, bounds, 8.);
         }
+        if self.a.overlay_max_scroll > 0 {
+            self.overlay_arrows(r(area.x, area.y, area.w, SHORTCUT_ROWS as f32 * 36.));
+        }
         let mode = self.a.shortcuts.mode(selected);
         let controls = area.y + 184.;
         let y = controls + 37.;
         self.button(
-            LaunchConfigure,
-            r(area.x, controls, 100., 32.),
-            choose("Configure", "配置"),
-            "settings",
+            if setup { LaunchAdd } else { LaunchSetup },
+            r(area.x, controls, 131., 32.),
+            if setup {
+                choose("Add custom app", "添加自定义应用")
+            } else {
+                choose("Manage apps", "管理应用")
+            },
+            if setup { "plus" } else { "settings" },
             if !busy {
                 Button::Secondary
             } else {
@@ -97,7 +135,7 @@ impl Ui<'_, '_> {
         );
         self.button(
             LaunchDetect,
-            r(area.x + 108., controls, 105., 32.),
+            r(area.x + 137., controls, 105., 32.),
             choose("Detect again", "重新检测"),
             "refresh",
             if busy {
@@ -106,17 +144,17 @@ impl Ui<'_, '_> {
                 Button::Secondary
             },
         );
-        if mode.is_some_and(Mode::accepts_environment) {
+        if !setup && mode.is_some_and(Mode::accepts_environment) {
             let on = self.a.shortcuts.environment();
             self.button(
                 LaunchEnvironment,
-                r(area.x + 221., controls, area.w - 221., 32.),
+                r(area.x + 248., controls, area.w - 248., 32.),
                 if on {
                     choose("Project environment on", "项目环境已开启")
                 } else {
-                    choose("Use project environment", "使用项目环境")
+                    choose("Project environment off", "项目环境已关闭")
                 },
-                if on { "check" } else { "" },
+                "",
                 if busy {
                     Button::Disabled
                 } else if on {
@@ -163,10 +201,19 @@ impl Ui<'_, '_> {
     }
 
     pub(super) fn project_shortcut_settings(&mut self, area: R) {
-        let target = self.a.shortcuts.selected;
+        let target = self.a.shortcuts.edit_target;
+        let custom = self.a.shortcuts.editing_custom();
         let busy = self.a.shortcuts.working;
+        let mut top = area.y;
+        if custom {
+            let label = choose("App name", "应用名称");
+            self.d
+                .label(r(area.x, top, 75., 32.), label, Text::NOTE, MUTED, 0);
+            self.field(LaunchName, r(area.x + 76., top, area.w - 76., 32.), "");
+            top += 39.;
+        }
         self.d.label(
-            r(area.x, area.y, area.w, 20.),
+            r(area.x, top, area.w, 20.),
             choose("Executable", "可执行文件"),
             Text::NOTE,
             MUTED,
@@ -174,12 +221,12 @@ impl Ui<'_, '_> {
         );
         self.field(
             LaunchExe,
-            r(area.x, area.y + 23., area.w - 94., 34.),
+            r(area.x, top + 20., area.w - 94., 32.),
             choose("Full path to .exe", ".exe 文件完整路径"),
         );
         self.button(
             LaunchBrowse,
-            r(area.x + area.w - 86., area.y + 23., 86., 34.),
+            r(area.x + area.w - 86., top + 20., 86., 32.),
             choose("Browse", "浏览"),
             "folder",
             if busy {
@@ -188,8 +235,8 @@ impl Ui<'_, '_> {
                 Button::Secondary
             },
         );
-        let mut y = area.y + 61.;
-        if target == Target::Custom {
+        let mut y = top + 56.;
+        if custom {
             self.d.label(
                 r(area.x, y, area.w, 20.),
                 choose("Arguments (JSON string array)", "参数（JSON 字符串数组）"),
@@ -199,11 +246,11 @@ impl Ui<'_, '_> {
             );
             self.field(
                 LaunchArguments,
-                r(area.x, y + 23., area.w, 81.),
+                r(area.x, y + 20., area.w, 58.),
                 "[\"--folder\", \"{project}\", \"{name}\"]",
             );
             self.d.label(
-                r(area.x, y + 108., area.w, 20.),
+                r(area.x, y + 80., area.w, 20.),
                 choose(
                     "{project} inserts the path. {name} inserts the folder name.",
                     "{project} 代表项目路径，{name} 代表目录名称。",
@@ -212,17 +259,17 @@ impl Ui<'_, '_> {
                 MUTED,
                 0,
             );
-            y += 134.;
+            y += 103.;
         } else {
             let hint = if let Some(path) = self.a.shortcuts.detected_path() {
                 format_message!("Detected: {path}", "检测到：{path}")
-            } else if target == Target::ClaudeDesktop {
+            } else if target == Some(Target::ClaudeDesktop) {
                 choose(
                     "Select the Claude Code launcher (claude.exe).",
                     "请选择 Claude Code 启动器（claude.exe）。",
                 )
                 .into()
-            } else if matches!(target, Target::Codex | Target::OpenCode) {
+            } else if matches!(target, Some(Target::Codex | Target::OpenCode)) {
                 choose(
                     "A custom executable opens the app only.",
                     "手动配置的可执行文件仅打开应用。",
@@ -235,12 +282,12 @@ impl Ui<'_, '_> {
                 .label(r(area.x, y, area.w, 24.), &hint, Text::NOTE, MUTED, 0);
             y += 29.;
         }
-        if self.a.shortcuts.manual(target) {
+        if target.is_some_and(|target| self.a.shortcuts.manual(target)) {
             self.button(
                 LaunchReset,
-                r(area.x, y, 130., 32.),
-                if target == Target::Custom {
-                    choose("Clear shortcut", "清除快捷方式")
+                r(area.x, y, 130., 26.),
+                if custom {
+                    choose("Remove app", "移除应用")
                 } else {
                     choose("Use detection", "恢复自动检测")
                 },
@@ -284,14 +331,29 @@ mod tests {
         let bounds = |action| ui.a.hits.iter().find(|(id, _)| *id == action).unwrap().1;
         let project = bounds(Projects);
         let terminal = bounds(LaunchTerminal);
+        let last = bounds(LaunchLast);
         let picker = bounds(LaunchPicker);
         let refresh = bounds(Refresh);
         assert!(project.x + project.w <= terminal.x);
-        assert!(terminal.x + terminal.w <= picker.x);
+        assert!(terminal.x + terminal.w <= last.x);
+        assert!(last.x + last.w <= picker.x);
         assert!(picker.x + picker.w <= refresh.x);
 
         ui.a.open(Modal::Shortcuts);
         ui.dialog(Modal::Shortcuts, 1.);
+        let visible: Vec<_> =
+            ui.a.hits
+                .iter()
+                .filter_map(|(id, _)| match id {
+                    LaunchTarget(target) => Some(*target),
+                    _ => None,
+                })
+                .collect();
+        assert_eq!(visible, [Target::Explorer]);
+        assert!(ui.a.hits.iter().any(|(id, _)| *id == Ok));
+
+        ui.a.apply(LaunchSetup);
+        ui.dialog(Modal::ShortcutSetup, 1.);
         assert!(
             Target::ALL.iter().all(|target| ui
                 .a
@@ -299,12 +361,10 @@ mod tests {
                 .iter()
                 .any(|(id, _)| *id == LaunchTarget(*target)))
         );
-        assert!(ui.a.hits.iter().any(|(id, _)| *id == Ok));
-
-        ui.a.apply(LaunchTarget(Target::Custom));
-        ui.a.apply(LaunchConfigure);
+        ui.a.apply(LaunchAdd);
         ui.a.error = "Example error".into();
         ui.dialog(Modal::ShortcutSettings, 1.);
+        assert!(ui.a.hits.iter().any(|(id, _)| *id == LaunchName));
         let args =
             ui.a.hits
                 .iter()

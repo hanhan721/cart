@@ -73,18 +73,29 @@ impl Roots {
                 .or_else(|| self.on_path("opencode-desktop.exe"))
                 .or_else(|| self.app("OpenCode.exe", &[r"ai.opencode.desktop\OpenCode.exe"]))?
             }
-            Target::ClaudeDesktop => self.on_path("claude.exe").or_else(|| {
-                self.profile
-                    .as_ref()
-                    .map(|root| root.join(r".local\bin\claude.exe"))
-                    .filter(|path| path.is_file())
-            })?,
+            Target::ClaudeDesktop => self
+                .profile
+                .iter()
+                .map(|root| root.join(r".local\bin"))
+                .chain(
+                    self.path
+                        .iter()
+                        .filter(|root| {
+                            // WindowsApps entries are execution aliases, including Store redirects.
+                            !root
+                                .file_name()
+                                .is_some_and(|name| name.eq_ignore_ascii_case("WindowsApps"))
+                        })
+                        .cloned(),
+                )
+                .map(|root| root.join("claude.exe"))
+                .find(|path| path.is_file())?,
             Target::Antigravity => self
                 .app("Antigravity.exe", &[r"Antigravity\Antigravity.exe"])
                 .or_else(|| {
                     self.app("antigravity-app.exe", &[r"Antigravity\antigravity-app.exe"])
                 })?,
-            Target::Explorer | Target::Custom => return None,
+            Target::Explorer | Target::Custom(_) => return None,
         };
         Some(Detected::Executable(exe))
     }

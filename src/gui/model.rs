@@ -27,6 +27,7 @@ mod updates;
 pub use install::InstallConfirmation;
 use install::TaskView;
 pub use project::{VersionSource, VersionStatus, startup_directory};
+pub use project_launch::SHORTCUT_ROWS;
 use service::project_launch::Target as LaunchTarget;
 use service::settings as settings_service;
 pub use settings_service::Language;
@@ -117,11 +118,14 @@ pub enum Action {
     Folder,
     Projects,
     LaunchPicker,
+    LaunchLast,
     LaunchTerminal,
     LaunchTarget(LaunchTarget),
-    LaunchConfigure,
+    LaunchSetup,
+    LaunchAdd,
     LaunchDetect,
     LaunchEnvironment,
+    LaunchName,
     LaunchExe,
     LaunchArguments,
     LaunchBrowse,
@@ -164,6 +168,7 @@ pub enum Modal {
     Folder,
     Projects,
     Shortcuts,
+    ShortcutSetup,
     ShortcutSettings,
     Draft,
     Remove,
@@ -460,6 +465,7 @@ impl App {
         self.check_cart_updates(false);
         self.read_catalogs();
         if self.page == Page::Project {
+            self.initialize_shortcuts();
             self.load_project(false);
         }
     }
@@ -1330,6 +1336,7 @@ impl App {
                     self.page = page;
                     self.rebuild_tools();
                     if page == Page::Project {
+                        self.initialize_shortcuts();
                         self.reset_draft();
                         self.reveal_project_tool(self.tool);
                         self.load_project(false);
@@ -1430,7 +1437,8 @@ impl App {
             Overwrite => self.overwrite = !self.overwrite,
             Cancel if self.task.is_some() => self.cancel_install(),
             Cancel if self.cancel_custom() => {}
-            Cancel if self.modal == Some(Modal::ShortcutSettings) => self.back_to_shortcuts(),
+            Cancel if self.modal == Some(Modal::ShortcutSettings) => self.back_to_shortcut_setup(),
+            Cancel if self.modal == Some(Modal::ShortcutSetup) => self.back_to_shortcuts(),
             Cancel => self.dismiss(),
             Ok => self.confirm(),
             SetLanguage(language) => self.set_language(language),
@@ -1551,12 +1559,16 @@ impl App {
             Remove => self.open(Modal::Remove),
             Projects => self.show_saved_projects(),
             LaunchPicker => self.show_shortcuts(),
+            LaunchLast => self.open_last_shortcut(),
             LaunchTerminal => self.open_project_terminal(),
             LaunchTarget(target) => self.select_shortcut(target),
-            LaunchConfigure => self.edit_shortcut(),
+            LaunchSetup => self.show_shortcut_setup(),
+            LaunchAdd => self.edit_shortcut(None),
             LaunchDetect => self.redetect_shortcuts(),
             LaunchEnvironment => self.toggle_shortcut_environment(),
-            LaunchExe | LaunchArguments if !self.shortcuts.working => self.active_edit = Some(a),
+            LaunchName | LaunchExe | LaunchArguments if !self.shortcuts.working => {
+                self.active_edit = Some(a)
+            }
             LaunchReset => self.save_shortcut(true),
             Folder => self.show_folders(),
             FolderView => {
@@ -1632,6 +1644,7 @@ impl App {
             | GlobalHelp(_)
             | CopyProjectDiagnostic
             | LaunchExe
+            | LaunchName
             | LaunchArguments
             | LaunchBrowse => {}
         }
@@ -1911,6 +1924,10 @@ impl App {
                 self.open_shortcut();
                 return;
             }
+            ShortcutSetup => {
+                self.edit_shortcut(Some(self.shortcuts.selected));
+                return;
+            }
             ShortcutSettings => {
                 self.save_shortcut(false);
                 return;
@@ -1944,6 +1961,7 @@ impl App {
             Action::Field(field) => self.custom_input(field, s),
             Action::Rules => self.rule_edit = s,
             Action::LaunchExe => self.shortcuts.executable = s,
+            Action::LaunchName => self.shortcuts.edit_name = s,
             Action::LaunchArguments => self.shortcuts.arguments = s,
             Action::Address if self.address != s => {
                 self.cancel_navigation();
@@ -1960,6 +1978,7 @@ impl App {
             Action::Field(field) => self.custom.value(field),
             Action::Rules => &self.rule_edit,
             Action::LaunchExe => &self.shortcuts.executable,
+            Action::LaunchName => &self.shortcuts.edit_name,
             Action::LaunchArguments => &self.shortcuts.arguments,
             Action::Address => &self.address,
             Action::Version => &self.import_version,
@@ -2054,6 +2073,9 @@ impl App {
             Ok if self.modal == Some(Modal::ShortcutSettings) => {
                 choose("Save shortcut", "保存快捷方式")
             }
+            Ok if self.modal == Some(Modal::ShortcutSetup) => {
+                choose("Configure selected app", "配置所选应用")
+            }
             Ok => choose("Confirm", "确认"),
             Expand => choose("Package and checksum", "安装包及校验值"),
             PathLink(id) => return self.links.value(id).into(),
@@ -2082,20 +2104,34 @@ impl App {
             Folder => choose("Choose folder", "选择目录"),
             Projects => choose("My projects", "我的项目"),
             LaunchPicker => choose("Open project with an app", "使用应用打开项目"),
+            LaunchLast => {
+                return self.last_shortcut().map_or_else(
+                    || choose("Open with", "打开方式").into(),
+                    |target| {
+                        let name = self.shortcuts.name(target);
+                        format_message!("Open with {name}", "使用 {name} 打开")
+                    },
+                );
+            }
             LaunchTerminal => choose("Open project terminal", "打开项目终端"),
             LaunchTarget(target) => {
                 let state = self.shortcuts.mode(target).map_or_else(
                     || choose("Unavailable", "不可用"),
                     cart::gui_service::project_launch::Mode::status,
                 );
-                return format!("{} · {state}", target.label());
+                return format!("{} · {state}", self.shortcuts.name(target));
             }
-            LaunchConfigure => choose("Configure executable", "配置可执行文件"),
+            LaunchSetup => choose("Manage app shortcuts", "管理应用快捷方式"),
+            LaunchAdd => choose("Add custom app", "添加自定义应用"),
             LaunchDetect => choose("Detect apps again", "重新检测应用"),
             LaunchEnvironment => choose("Use Cart project environment", "使用 Cart 项目环境"),
+            LaunchName => choose("App name", "应用名称"),
             LaunchExe => choose("Executable path", "可执行文件路径"),
             LaunchArguments => choose("Argument list", "参数列表"),
             LaunchBrowse => choose("Browse for an executable", "选择可执行文件"),
+            LaunchReset if self.shortcuts.editing_custom() => {
+                choose("Remove custom app", "移除自定义应用")
+            }
             LaunchReset => choose("Clear executable override", "清除手动配置"),
             InstallProject => choose("Install required version", "安装项目要求的版本"),
             InstallProjectAll => choose("Install missing versions", "补齐当前目录"),

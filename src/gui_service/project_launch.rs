@@ -1,4 +1,5 @@
 use crate::{Result, choose, format_message, tool_exec};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -32,11 +33,11 @@ pub enum Target {
     ClaudeDesktop,
     Antigravity,
     Explorer,
-    Custom,
+    Custom(u64),
 }
 
 impl Target {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 9] = [
         Self::Idea,
         Self::VsCode,
         Self::PyCharm,
@@ -46,7 +47,6 @@ impl Target {
         Self::ClaudeDesktop,
         Self::Antigravity,
         Self::Explorer,
-        Self::Custom,
     ];
 
     pub fn label(self) -> &'static str {
@@ -60,12 +60,16 @@ impl Target {
             Self::ClaudeDesktop => "Claude Desktop Code",
             Self::Antigravity => "Google Antigravity",
             Self::Explorer => choose("File Explorer", "文件资源管理器"),
-            Self::Custom => choose("Custom app", "自定义应用"),
+            Self::Custom(_) => choose("Custom app", "自定义应用"),
         }
     }
 
-    fn id(self) -> &'static str {
-        match self {
+    pub fn is_custom(self) -> bool {
+        matches!(self, Self::Custom(_))
+    }
+
+    fn id(self) -> Cow<'static, str> {
+        let key = match self {
             Self::Idea => "idea",
             Self::VsCode => "vscode",
             Self::PyCharm => "pycharm",
@@ -75,8 +79,21 @@ impl Target {
             Self::ClaudeDesktop => "claude-desktop",
             Self::Antigravity => "antigravity",
             Self::Explorer => "explorer",
-            Self::Custom => "custom",
+            Self::Custom(0) => "custom",
+            Self::Custom(id) => return format!("custom:{id}").into(),
+        };
+        key.into()
+    }
+
+    fn from_id(key: &str) -> Option<Self> {
+        if key == "custom" {
+            return Some(Self::Custom(0));
         }
+        if let Some(id) = key.strip_prefix("custom:") {
+            let target = Self::Custom(id.parse().ok()?);
+            return (target.id() == key).then_some(target);
+        }
+        Self::ALL.into_iter().find(|target| target.id() == key)
     }
 }
 
@@ -87,10 +104,10 @@ pub struct Override {
 }
 
 impl Override {
-    pub fn parse(target: Target, executable: &str, arguments: &str) -> Result<Self> {
+    pub fn parse(executable: &str, arguments: &str) -> Result<Self> {
         let executable = PathBuf::from(executable.trim().trim_matches('"'));
         check_executable(&executable)?;
-        let arguments = if target == Target::Custom && !arguments.trim().is_empty() {
+        let arguments = if !arguments.trim().is_empty() {
             serde_json::from_str::<Vec<String>>(arguments).map_err(|error| {
                 format_message!(
                     "Enter arguments as a JSON array of strings. {error}",
@@ -209,7 +226,7 @@ fn plan(
         unreachable!("a process plan has an executable")
     };
     let args = match (target, mode) {
-        (Target::Custom, _) => manual
+        (Target::Custom(_), _) => manual
             .into_iter()
             .flat_map(|config| &config.arguments)
             .map(|arg| substitute(arg, project))
@@ -429,7 +446,7 @@ mod tests {
             ],
         };
         let detected = Detected::Executable(r"C:\Other\Editor.exe".into());
-        let actual = plan(Target::Custom, project, Some(&manual), Some(&detected)).unwrap();
+        let actual = plan(Target::Custom(1), project, Some(&manual), Some(&detected)).unwrap();
         assert_eq!(
             actual,
             Plan::Process {

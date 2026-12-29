@@ -1536,7 +1536,7 @@ impl Ui<'_, '_> {
     }
     fn project(&mut self, b: R) {
         let tight = b.h < 445.;
-        let header = if tight { 54. } else { 76. };
+        let header = if tight { 60. } else { 76. };
         let bar = if tight { 42. } else { 66. };
         let split = b.y + header;
         let size = if tight { 38. } else { 48. };
@@ -1558,7 +1558,7 @@ impl Ui<'_, '_> {
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default();
         let x = b.x + size + 10.;
-        let width = b.x + b.w - 359. - x;
+        let width = b.x + b.w - 424. - x;
         let font = if tight { Text::DIALOG } else { Text::HEADLINE };
         let title = r(
             x - 5.,
@@ -1567,7 +1567,7 @@ impl Ui<'_, '_> {
             if tight { 26. } else { 30. },
         );
         self.project_picker(Projects, title, &name, font, INK);
-        self.path_link(PathId::Project, r(x, title.y + title.h, width, 19.), &path);
+        self.path_link(PathId::Project, r(x, mid + 18., b.x + b.w - x, 19.), &path);
         self.project_shortcut_buttons(b.x + b.w, mid);
         self.button(
             Refresh,
@@ -2932,7 +2932,11 @@ impl Ui<'_, '_> {
                         choose("File name", "文件名"),
                         Some(pkg.filename().to_owned()),
                     ),
-                    (PathId::Digest, pkg.checksum_label(), pkg.checksum().map(str::to_owned)),
+                    (
+                        PathId::Digest,
+                        pkg.checksum_label(),
+                        pkg.checksum().map(str::to_owned),
+                    ),
                 ]
             })
         } else {
@@ -3108,11 +3112,20 @@ impl Ui<'_, '_> {
                 432.,
                 false,
             ),
+            Modal::ShortcutSetup => (
+                choose("Manage app shortcuts", "管理应用快捷方式").into(),
+                "",
+                432.,
+                false,
+            ),
             Modal::ShortcutSettings => (
                 choose("Configure executable", "配置可执行文件").into(),
-                self.a.shortcuts.selected.label(),
-                if self.a.shortcuts.selected == cart::gui_service::project_launch::Target::Custom {
-                    396.
+                self.a.shortcuts.edit_target.map_or_else(
+                    || choose("Add custom app", "添加自定义应用"),
+                    |target| self.a.shortcuts.name(target),
+                ),
+                if self.a.shortcuts.editing_custom() {
+                    425.
                 } else {
                     302.
                 },
@@ -3177,7 +3190,7 @@ impl Ui<'_, '_> {
                 match m {
                     Modal::Pick => "download",
                     Modal::Projects | Modal::Folder | Modal::Shortcuts => "folder",
-                    Modal::ShortcutSettings => "settings",
+                    Modal::ShortcutSettings | Modal::ShortcutSetup => "settings",
                     _ => "log",
                 },
                 mark.inset(12.),
@@ -3314,7 +3327,10 @@ impl Ui<'_, '_> {
                         if self.a.root.is_err() {
                             choose("Tools folder unavailable.", "工具安装目录不可用。")
                         } else if self.a.legacy_builtin(i) {
-                            choose("Cart will ask before replacing your custom rule.", "安装前会请你确认覆盖自定义规则。")
+                            choose(
+                                "Cart will ask before replacing your custom rule.",
+                                "安装前会请你确认覆盖自定义规则。",
+                            )
                         } else if reinstall {
                             choose(
                                 "Cart will ask before replacing files.",
@@ -3797,9 +3813,14 @@ impl Ui<'_, '_> {
                 cancel = choose("Close", "关闭");
             }
             Modal::Shortcuts => {
-                self.project_shortcuts(r(x, y, cw, content_bottom - y));
+                self.project_shortcuts(r(x, y, cw, content_bottom - y), false);
                 ok = choose("Open", "打开");
                 cancel = choose("Close", "关闭");
+            }
+            Modal::ShortcutSetup => {
+                self.project_shortcuts(r(x, y, cw, content_bottom - y), true);
+                ok = choose("Configure", "配置");
+                cancel = choose("Back", "返回");
             }
             Modal::ShortcutSettings => {
                 self.project_shortcut_settings(r(x, y, cw, content_bottom - y));
@@ -3882,8 +3903,10 @@ impl Ui<'_, '_> {
                         );
                 let disabled = pending
                     || matches!(m, Modal::Install | Modal::Import) && self.a.root.is_err()
-                    || matches!(m, Modal::Shortcuts | Modal::ShortcutSettings)
-                        && self.a.shortcuts.working
+                    || matches!(
+                        m,
+                        Modal::Shortcuts | Modal::ShortcutSetup | Modal::ShortcutSettings
+                    ) && self.a.shortcuts.working
                     || m == Modal::Shortcuts
                         && self.a.shortcuts.mode(self.a.shortcuts.selected).is_none();
                 self.button(

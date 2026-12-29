@@ -957,6 +957,7 @@ impl Window {
             Action::Search
                 | Action::Rules
                 | Action::Address
+                | Action::LaunchName
                 | Action::LaunchExe
                 | Action::LaunchArguments
                 | Action::Field(_)
@@ -1135,6 +1136,7 @@ impl Window {
                 | Action::Version
                 | Action::Field(_)
                 | Action::Hash
+                | Action::LaunchName
                 | Action::LaunchExe
                 | Action::LaunchArguments,
             ) => IDC_IBEAM,
@@ -1666,8 +1668,10 @@ impl Window {
                         self.activate(Action::Locate);
                         return true;
                     }
-                    if matches!(self.editing, Some(Action::Field(_) | Action::LaunchExe))
-                        && self.a.hits.iter().any(|(id, _)| *id == Action::Ok)
+                    if matches!(
+                        self.editing,
+                        Some(Action::Field(_) | Action::LaunchExe | Action::LaunchName)
+                    ) && self.a.hits.iter().any(|(id, _)| *id == Action::Ok)
                     {
                         self.activate(Action::Ok);
                         return true;
@@ -1851,6 +1855,7 @@ impl Window {
                                 | Action::Field(_)
                                 | Action::Version
                                 | Action::Hash
+                                | Action::LaunchName
                                 | Action::LaunchExe
                                 | Action::LaunchArguments
                         ) || ids[next] == Action::Rules && self.a.modal == Some(Modal::Rules)
