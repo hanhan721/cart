@@ -46,14 +46,7 @@ fn badge(id: &str) -> (String, u32) {
 impl Ui<'_, '_> {
     pub(super) fn tool_art(&self, i: usize, b: R, angle: f32) {
         let tool = &self.a.tools[i];
-        let art = match tool.id.as_str() {
-            "java" => Some(0),
-            "node" => Some(1),
-            "go" => Some(2),
-            "python" => Some(3),
-            _ => None,
-        };
-        if let Some(index) = art {
+        if let Some(index) = tool.builtin {
             self.d.art(index, b, angle);
             return;
         }

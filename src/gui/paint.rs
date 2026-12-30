@@ -306,8 +306,10 @@ impl Assets {
             GdipCreateStringFormat(StringFormatFlagsLineLimit, 0, &mut mono_format);
             GdipSetStringFormatTrimming(mono_format, StringTrimmingEllipsisCharacter);
             let mut b = null_mut();
-            let art = include_bytes!("tool-art.bgra");
-            GdipCreateBitmapFromScan0(320, 320, 1280, 0x26200a, art.as_ptr(), &mut b);
+            // Two 160px tiles per row, in tool_labels::BUILTINS order.
+            const HEIGHT: usize = super::BUILTIN_COUNT.div_ceil(2) * 160;
+            let art: &[u8; 1280 * HEIGHT] = include_bytes!("tool-art.bgra");
+            GdipCreateBitmapFromScan0(320, HEIGHT as i32, 1280, 0x26200a, art.as_ptr(), &mut b);
             let icon = LoadImageW(
                 GetModuleHandleW(null()),
                 CART_ICON,
