@@ -17,6 +17,11 @@ fn builtin_support_notice(tools: &str) -> String {
     )
 }
 
+/// Narrower windows reduce the sidebar to icons.
+const WIDE: f32 = 790.;
+/// Title, status line and page actions share this height on the main pages.
+const PAGE_HEAD: f32 = 62.;
+
 pub(super) fn cart_update_banner(width: f32, title: f32) -> R {
     r(width - 460., (title - 30.) / 2., 320., 30.)
 }
@@ -222,12 +227,13 @@ impl Ui<'_, '_> {
         } else {
             self.a.hover
         };
-        if let Some(action @ GlobalHelp(_)) = target
+        if let Some(action) = target
+            && let Some(text) = self.a.tooltip_text(action)
             && let Some(&(_, anchor)) = self.a.hits.iter().find(|(id, _)| *id == action)
         {
-            let width = self.d.text_width(global_hint(), Text::BODY).ceil() + 28.;
+            let width = self.d.text_width(&text, Text::BODY).ceil() + 28.;
             let panel = self.tooltip_panel(anchor, width.min(self.w - 32.), 38.);
-            self.d.label(panel, global_hint(), Text::BODY, INK, 1);
+            self.d.label(panel, &text, Text::BODY, INK, 1);
             return;
         }
         let Some(PathLink(id)) = self.a.hover else {
@@ -289,7 +295,7 @@ impl Ui<'_, '_> {
                 BORDER
             },
         );
-        let left = if id == Search {
+        let left = if matches!(id, Search | FindTool) {
             self.d
                 .icon("search", r(b.x + 10., b.y + 8., 17., 17.), MUTED);
             33.
@@ -313,26 +319,23 @@ impl Ui<'_, '_> {
     }
     pub fn shell(&mut self) {
         let (w, h) = (self.w, self.h);
-        let side = w >= 790.;
-        let title = if side { 36. } else { 42. };
+        let rail = w < WIDE;
+        let title = 36.;
         self.a.title_h = title;
+        self.a.rail = rail;
         self.d.box_(r(0., 0., w, h), 0., BG, 0);
-        if side {
-            self.d.box_(r(0., 0., 148., h), 0., SIDE, 0);
-        }
-        let logo_y = if side { 43. } else { title / 2. };
+        self.d.box_(r(0., 0., self.side(), h), 0., SIDE, 0);
         if let Some(logo) = &self.d.assets.logo {
-            self.d
-                .g
-                .image(logo, r(21., logo_y - 15., 30., 30.), r(0., 0., 96., 96.));
+            self.d.g.image(
+                logo,
+                r(if rail { 14. } else { 21. }, 28., 30., 30.),
+                r(0., 0., 96., 96.),
+            );
         }
-        self.d.label(
-            r(60., logo_y - 18., 85., 36.),
-            "Cart",
-            Text::HEADLINE,
-            INK,
-            0,
-        );
+        if !rail {
+            self.d
+                .label(r(60., 25., 85., 36.), "Cart", Text::HEADLINE, INK, 0);
+        }
         if self.a.modal.is_none()
             && let Some(release) = &self.a.updates.notice
         {
@@ -393,12 +396,8 @@ impl Ui<'_, '_> {
                 },
             );
         }
-        if !side {
-            self.d.box_(r(0., title, w, 42.), 0., SIDE, 0);
-        }
         for (i, (id, s, ic)) in [
             (Home, choose("Tools", "工具"), "tools"),
-            (Custom, choose("Custom", "自定义"), "plus"),
             (Project, choose("Project", "项目"), "folder"),
             (Log, choose("Activity", "操作记录"), "log"),
             (Settings, choose("Settings", "设置"), "settings"),
@@ -406,32 +405,29 @@ impl Ui<'_, '_> {
         .into_iter()
         .enumerate()
         {
-            let b = if side {
-                let y = if i < 3 {
-                    93. + 48. * i as f32
-                } else {
-                    h - 111. + 48. * (i - 3) as f32
-                };
-                r(12., y, 124., 43.)
+            let y = if i < 2 {
+                (if rail { 76. } else { 93. }) + 48. * i as f32
             } else {
-                let step = (w - 12.) / 5.;
-                r(6. + i as f32 * step, title + 4., step - 3., 34.)
+                h - 111. + 48. * (i - 2) as f32
             };
-            let active = matches!(
-                (id, self.a.page),
-                (Home, Page::Home)
-                    | (Custom, Page::Custom)
-                    | (Project, Page::Project)
-                    | (Settings, Page::Settings)
-            ) || self.a.page == Page::Detail
-                && id
-                    == if self.a.detail_from_project {
+            let b = r(
+                8. + if rail { 0. } else { 4. },
+                y,
+                self.side() - if rail { 16. } else { 24. },
+                43.,
+            );
+            let active = match self.a.page {
+                Page::Home => id == Home,
+                Page::Project => id == Project,
+                Page::Settings => id == Settings,
+                Page::Detail => {
+                    id == if self.a.detail_from_project {
                         Project
-                    } else if self.a.tools[self.a.tool].official() {
-                        Home
                     } else {
-                        Custom
-                    };
+                        Home
+                    }
+                }
+            };
             self.hit(id, b);
             let hov = self.hover(id).max(self.press(id));
             self.d.box_(
@@ -446,16 +442,23 @@ impl Ui<'_, '_> {
             );
             self.d.icon(
                 ic,
-                r(b.x + 13., b.y + (b.h - 18.) / 2., 18., 18.),
+                r(
+                    b.x + if rail { (b.w - 18.) / 2. } else { 13. },
+                    b.y + (b.h - 18.) / 2.,
+                    18.,
+                    18.,
+                ),
                 if active { PRIMARY } else { MUTED },
             );
-            self.d.label(
-                r(b.x + 42., b.y, b.w - 43., b.h),
-                s,
-                Text::NAV,
-                if active { PRIMARY } else { MUTED },
-                0,
-            );
+            if !rail {
+                self.d.label(
+                    r(b.x + 42., b.y, b.w - 43., b.h),
+                    s,
+                    Text::NAV,
+                    if active { PRIMARY } else { MUTED },
+                    0,
+                );
+            }
             self.ring(id, b, 9.);
         }
     }
@@ -530,10 +533,35 @@ impl Ui<'_, '_> {
         }
     }
     pub fn content(&self) -> R {
-        if self.w >= 790. {
-            r(148., 36., self.w - 148., self.h - 36.)
-        } else {
-            r(0., 84., self.w, self.h - 84.)
+        r(self.side(), 36., self.w - self.side(), self.h - 36.)
+    }
+    fn side(&self) -> f32 {
+        if self.w < WIDE { 58. } else { 148. }
+    }
+    /// A 6 px bar centered in `track`; `visible` and `total` share one unit.
+    fn page_scrollbar(
+        &mut self,
+        track: R,
+        visible: f32,
+        total: f32,
+        offset: usize,
+        max_offset: usize,
+    ) {
+        if max_offset == 0 {
+            return;
+        }
+        let height = (track.h * visible / total).max(16.);
+        let y = track.y + (track.h - height) * offset as f32 / max_offset as f32;
+        let thumb = r(track.x, y, track.w, height);
+        let x = track.x + (track.w - 6.) / 2.;
+        self.d.box_(r(x, track.y, 6., track.h), 3., LINE, 0);
+        self.d.box_(r(x, y, 6., height), 3., SCROLL_THUMB, 0);
+        if self.a.modal.is_none() {
+            self.a.page_scrollbar = Some(Scrollbar {
+                track,
+                thumb,
+                max_offset,
+            });
         }
     }
     pub fn page(&mut self) {
@@ -550,7 +578,7 @@ impl Ui<'_, '_> {
             b.h - if b.h < 430. { 18. } else { 33. },
         );
         match self.a.page {
-            Page::Home | Page::Custom => self.home(area),
+            Page::Home => self.home(area),
             Page::Detail => self.detail(area),
             Page::Project => self.project(area),
             Page::Settings => self.settings(area),
@@ -561,12 +589,92 @@ impl Ui<'_, '_> {
         self.d.g.restore(saved);
     }
     fn home(&mut self, b: R) {
-        let compact = b.h < 385.;
-        let custom = self.a.page == Page::Custom;
+        let filter = self.a.tool_filter;
+        let custom = filter == ToolFilter::Custom;
+        let searching = !self.a.tool_query.trim().is_empty();
         let order = self.a.home_tools();
-        let last = self.a.last_home_page();
-        let page = self.a.home_page();
-        let pager = last > 0;
+        let loading = self.a.local_loading && self.a.local_delay.elapsed();
+        self.home_header(b, custom, loading);
+        self.home_filters(r(b.x, b.y + PAGE_HEAD, b.w, 32.));
+
+        let top = b.y + PAGE_HEAD + 38.;
+        let view = r(b.x - 10., top, b.w + 20., self.h - top);
+        if order.is_empty() && !loading {
+            self.home_empty(r(b.x, top + 4., b.w, 200.), searching);
+            return;
+        }
+        let gap = 14.;
+        let narrow = self.w < WIDE;
+        // Two columns are the norm. Very wide windows add more so cards do not stretch.
+        let columns = ((b.w + gap) / (400. + gap)).floor().max(2.) as usize;
+        let cw = (b.w + gap) / columns as f32 - gap;
+        // Adding a tool is the last card while the whole list is on display.
+        let add = filter == ToolFilter::All && !searching;
+        let rows = (order.len() + usize::from(add)).div_ceil(columns);
+        let total = (rows * HOME_ROW) as f32 + 8.;
+        let max = (total - view.h).max(0.).ceil() as usize;
+        self.a.home_columns = columns;
+        self.a.home_view = view.h as usize;
+        self.a.home_scroll = self.a.home_scroll.min(max);
+        let slot_area = |slot: usize, scroll: usize| {
+            r(
+                b.x + (slot % columns) as f32 * (cw + gap),
+                top + 4. + (slot / columns * HOME_ROW) as f32 - scroll as f32,
+                cw,
+                HOME_ROW as f32 - gap,
+            )
+        };
+        let clip = std::mem::replace(&mut self.clip, view);
+        let saved = self.d.g.save();
+        self.d.g.clip(view);
+        for (slot, &i) in order.iter().enumerate() {
+            let area = slot_area(slot, self.a.home_scroll);
+            if area.y < view.y + view.h && area.y + area.h > view.y {
+                self.tool_card(i, area, loading);
+            }
+        }
+        if add {
+            let area = slot_area(order.len(), self.a.home_scroll);
+            let id = Manage(Cmd::New);
+            self.hit(id, area);
+            let hover = self.hover(id);
+            self.d.box_(
+                area,
+                19.,
+                mix(BG, PRIMARY_SOFT, hover),
+                mix(BORDER, PRIMARY_SELECTED, hover),
+            );
+            let label = choose("Add custom tool", "添加自定义工具");
+            let width = self.d.text_width(label, Text::BODY).ceil();
+            let x = area.x + (area.w - width - 24.) / 2.;
+            let ink = mix(MUTED, PRIMARY, hover);
+            self.d
+                .icon("plus", r(x, area.y + area.h / 2. - 8., 16., 16.), ink);
+            self.d.label(
+                r(x + 24., area.y, width + 3., area.h),
+                label,
+                Text::BODY,
+                ink,
+                0,
+            );
+            self.ring(id, area, 19.);
+        }
+        self.d.g.restore(saved);
+        self.clip = clip;
+        self.page_scrollbar(
+            r(
+                b.x + b.w + if narrow { 0. } else { 9. },
+                top + 4.,
+                12.,
+                view.h - 12.,
+            ),
+            view.h,
+            total,
+            self.a.home_scroll,
+            max,
+        );
+    }
+    fn home_header(&mut self, b: R, custom: bool, loading: bool) {
         let migration = if custom {
             String::new()
         } else {
@@ -576,28 +684,37 @@ impl Ui<'_, '_> {
                 .collect::<Vec<_>>()
                 .join(choose(", ", "、"))
         };
-        let loading = self.a.local_loading && self.a.local_delay.elapsed();
-        let head = if !custom && compact && !pager && self.a.inventory_error.is_none() && !loading {
-            51.
-        } else {
-            75.
-        };
         self.d.label(
-            r(b.x, b.y, b.w - 170., if compact { 39. } else { 42. }),
-            if custom {
-                choose("Custom tools", "自定义工具")
-            } else {
-                choose("Local tools", "本机工具")
-            },
-            if compact { Text::HEADLINE } else { Text::PAGE },
+            r(b.x, b.y, b.w - 210., 34.),
+            choose("Tools", "工具"),
+            Text::PAGE,
             INK,
             0,
         );
-        let installed = order
-            .iter()
-            .filter(|&&i| self.a.has_installed_versions(i))
+        let installed = (0..self.a.tools.len())
+            .filter(|&i| self.a.has_installed_versions(i))
             .count();
-        if head > 51. {
+        let errors = self.a.custom.catalog.errors.len();
+        if errors > 0 || self.a.rules_changed {
+            self.button(
+                if errors > 0 {
+                    Manage(Cmd::Problems)
+                } else {
+                    Shims
+                },
+                r(b.x, b.y + 33., 228., 26.),
+                &if errors > 0 {
+                    format_message!(
+                        "Rule errors: {errors} · Details",
+                        "{errors} 项配置异常 · 查看详情"
+                    )
+                } else {
+                    choose("Launchers out of sync · Retry", "启动器未同步 · 重试").into()
+                },
+                "",
+                Button::Accent,
+            );
+        } else {
             let status = if loading {
                 choose("Loading local tools…", "正在读取本机工具…").into()
             } else if self.a.global_work && self.a.global_delay.elapsed() {
@@ -611,9 +728,8 @@ impl Ui<'_, '_> {
             } else if installed == 0 {
                 choose("No tools installed", "本机尚未安装工具").into()
             } else {
-                let total = order
-                    .iter()
-                    .map(|&i| {
+                let total = (0..self.a.tools.len())
+                    .map(|i| {
                         self.a.local[i]
                             .iter()
                             .filter(|v| self.a.is_installed(i, v))
@@ -625,64 +741,38 @@ impl Ui<'_, '_> {
                     "已安装 {installed} 款工具，共 {total} 个版本"
                 )
             };
-            if custom && (!self.a.custom.catalog.errors.is_empty() || self.a.rules_changed) {
-                let errors = self.a.custom.catalog.errors.len();
-                self.button(
-                    if errors > 0 {
-                        Manage(Cmd::Problems)
-                    } else {
-                        Shims
-                    },
-                    r(b.x, b.y + 41., 228., 29.),
-                    &if errors > 0 {
-                        format_message!(
-                            "Rule errors: {errors} · Details",
-                            "{errors} 项配置异常 · 查看详情"
-                        )
-                    } else {
-                        choose("Launchers out of sync · Retry", "启动器未同步 · 重试").into()
-                    },
-                    "",
-                    Button::Accent,
-                );
-            } else {
-                self.d.label(
-                    r(b.x, b.y + 40., b.w - if pager { 155. } else { 0. }, 24.),
-                    &status,
-                    Text::NOTE,
-                    MUTED,
-                    0,
-                );
-            }
+            self.d.label(
+                r(b.x, b.y + 34., b.w - 210., 22.),
+                &status,
+                Text::NOTE,
+                MUTED,
+                0,
+            );
         }
+        let right = b.x + b.w;
         if custom {
             self.button(
                 Manage(Cmd::More),
-                r(b.x + b.w - 154., b.y + 6., 36., 36.),
+                r(right - 154., b.y + 5., 36., 36.),
                 "⋯",
                 "",
-                Button::Soft,
+                Button::Quiet,
             );
         }
         self.button(
             Refresh,
-            r(
-                b.x + b.w - if custom { 198. } else { 154. },
-                b.y + 6.,
-                36.,
-                36.,
-            ),
+            r(right - if custom { 194. } else { 154. }, b.y + 5., 36., 36.),
             "",
             "refresh",
             if self.a.local_loading || self.a.global_work {
                 Button::Disabled
             } else {
-                Button::Soft
+                Button::Quiet
             },
         );
         self.button(
             if custom { Manage(Cmd::New) } else { Pick },
-            r(b.x + b.w - 110., b.y + 6., 110., 36.),
+            r(right - 110., b.y + 5., 110., 36.),
             if custom {
                 choose("Add tool", "添加工具")
             } else {
@@ -691,135 +781,178 @@ impl Ui<'_, '_> {
             "plus",
             Button::Primary,
         );
-        if pager {
-            let x = b.x + b.w - 127.;
-            self.button(
-                PreviousTools,
-                r(x, b.y + 43., 28., 26.),
-                "",
-                "back",
-                if page > 0 {
-                    Button::Secondary
+    }
+    fn home_filters(&mut self, b: R) {
+        let count = self.a.tools.len();
+        let mut x = b.x;
+        for (filter, name, count) in [
+            (ToolFilter::All, choose("All", "全部"), count),
+            (
+                ToolFilter::Builtin,
+                choose("Built-in", "内置"),
+                BUILTIN_COUNT,
+            ),
+            (
+                ToolFilter::Custom,
+                choose("Custom", "自定义"),
+                count - BUILTIN_COUNT,
+            ),
+        ] {
+            let id = Filter(filter);
+            let selected = self.a.tool_filter == filter;
+            let label = format!("{name} {count}");
+            let style = if selected {
+                Text::BODY_MEDIUM
+            } else {
+                Text::BODY
+            };
+            // Reserve the bold width so the row does not shift between filters.
+            let width = self.d.text_width(&label, Text::BODY_MEDIUM).ceil() + 24.;
+            let tab = r(x, b.y + 1., width, 30.);
+            self.hit(id, tab);
+            self.d.box_(
+                tab,
+                8.,
+                if selected {
+                    PRIMARY_SELECTED
                 } else {
-                    Button::Disabled
+                    mix(BG, HOVER, self.hover(id))
                 },
+                0,
             );
             self.d.label(
-                r(x + 31., b.y + 43., 65., 26.),
-                &format!("{} / {}", page + 1, last + 1),
-                Text::NOTE,
-                MUTED,
+                tab,
+                &label,
+                style,
+                if selected { PRIMARY } else { MUTED },
                 1,
             );
-            self.button(
-                NextTools,
-                r(x + 99., b.y + 43., 28., 26.),
-                "",
-                "next",
-                if page < last {
-                    Button::Secondary
-                } else {
-                    Button::Disabled
-                },
+            self.ring(id, tab, 8.);
+            x += width + 4.;
+        }
+        let width = 216f32.min(b.x + b.w - x - 8.);
+        let field = r(b.x + b.w - width, b.y, width, 32.);
+        self.field(FindTool, field, choose("Tool or version", "搜索工具或版本"));
+        if self.a.active_edit != Some(FindTool) && self.a.tool_query.is_empty() {
+            self.d.label(
+                r(field.x + field.w - 54., field.y, 46., field.h),
+                "Ctrl K",
+                Text::NOTE,
+                DISABLED,
+                2,
             );
         }
-        let gap = if compact { 9. } else { 17. };
-        let cw = (b.w - gap) / 2.;
-        let ch = ((b.h - head - gap - 4.) / 2.).min(218.);
-        if custom && order.is_empty() && !loading {
-            let panel = r(b.x, b.y + head, b.w, b.h - head);
-            self.d.box_(panel, 18., PAPER, LINE);
-            self.d.label(
-                r(panel.x, panel.y + panel.h / 2. - 40., panel.w, 32.),
+    }
+    fn home_empty(&mut self, panel: R, searching: bool) {
+        self.d.box_(panel, 18., PAPER, LINE);
+        let (message, action, label, icon) = if searching {
+            (
+                choose(
+                    "No matching tools or installed versions",
+                    "没有找到匹配的工具或已安装版本",
+                ),
+                ClearFind,
+                choose("Clear search", "清除搜索"),
+                "",
+            )
+        } else {
+            (
                 choose(
                     "Add a tool to import versions from a local folder.",
                     "添加工具后，可从本地目录导入版本。",
                 ),
-                Text::NAV,
-                MUTED,
-                1,
-            );
-            self.button(
                 Manage(Cmd::New),
-                r(
-                    panel.x + panel.w / 2. - 60.,
-                    panel.y + panel.h / 2. + 6.,
-                    120.,
-                    36.,
-                ),
                 choose("Add tool", "添加工具"),
+                "plus",
+            )
+        };
+        self.d.label(
+            r(panel.x, panel.y + panel.h / 2. - 40., panel.w, 32.),
+            message,
+            Text::NAV,
+            MUTED,
+            1,
+        );
+        self.button(
+            action,
+            r(
+                panel.x + panel.w / 2. - 60.,
+                panel.y + panel.h / 2. + 6.,
+                120.,
+                36.,
+            ),
+            label,
+            icon,
+            Button::Accent,
+        );
+    }
+    fn tool_card(&mut self, i: usize, origin: R, loading: bool) {
+        let id = Tool(i);
+        let official = self.a.tools[i].official();
+        let small = origin.w < 290.;
+        self.hit(id, origin);
+        let hover = self.hover(id);
+        let a = origin.shift(0., -2. * hover).inset(self.press(id) * 1.5);
+        let rad = 19.;
+        self.shadow(a, rad, 0.34 + hover * 0.65);
+        let tint = [
+            0xfffce7d6, 0xffe5efd7, 0xffe0eff7, 0xfffff1cc, 0xfff9e1eb, 0xffd9edeb, 0xfffbefd5,
+            0xfff6e6db,
+        ]
+        .get(i)
+        .copied()
+        .unwrap_or(PRIMARY_SOFT);
+        self.d.tinted_panel(
+            a,
+            rad,
+            mix(LINE, PRIMARY_SELECTED, hover),
+            r(a.x + a.w * 0.32, a.y - a.h * 0.21, a.w, a.h * 1.4),
+            tint,
+        );
+        // Custom cards leave the top right corner to their menu.
+        let art = if small || !official { 100. } else { 128. };
+        self.tool_art(
+            i,
+            r(
+                a.x + a.w - art - if small { 6. } else { 12. },
+                a.y + (a.h - art) / 2. - hover * 2. + if official { 0. } else { 14. },
+                art,
+                art,
+            ),
+            3. * hover,
+        );
+        let tx = a.x + if small { 15. } else { 20. };
+        let tw = a.x + a.w - art - tx - if small { 8. } else { 16. };
+        self.d.label(
+            r(tx, a.y + 14., if official { tw } else { a.w - 74. }, 26.),
+            &self.a.tools[i].name,
+            Text::VERSION,
+            INK,
+            0,
+        );
+        let count = self.a.local[i]
+            .iter()
+            .filter(|v| self.a.is_installed(i, v))
+            .count();
+        let broken = self.a.local[i].len() - count;
+        let global = self.a.global_label(i);
+        let current = self.a.is_current(i, &global);
+        let empty = self.a.local[i].is_empty()
+            && self.a.global(i).is_none()
+            && self.a.globals_error.is_none();
+        let ready = !loading && self.a.inventory_error.is_none();
+        let (vy, vh) = (a.y + 43., 40.);
+        if ready && empty && official && !self.a.local_loading {
+            let label = format_message!("Install {}", "安装 {}", self.a.tools[i].name);
+            let width = self.d.text_width(&label, Text::BODY).ceil() + 44.;
+            self.draw_button(
+                id,
+                r(tx, vy + 4., width.min(tw + 6.), 31.),
+                &label,
                 "plus",
                 Button::Accent,
             );
-        }
-        for (slot, i) in order
-            .into_iter()
-            .skip(page * PAGE_SIZE)
-            .take(PAGE_SIZE)
-            .enumerate()
-        {
-            let id = Tool(i);
-            let origin = r(
-                b.x + (slot % 2) as f32 * (cw + gap),
-                b.y + head + (slot / 2) as f32 * (ch + gap),
-                cw,
-                ch,
-            );
-            self.hit(id, origin);
-            let hover = self.hover(id);
-            let a = origin.shift(0., -2. * hover).inset(self.press(id) * 1.5);
-            let rad = if compact { 13. } else { 19. };
-            self.shadow(a, rad, 0.34 + hover * 0.65);
-            let tint = [
-                0xfffce7d6, 0xffe5efd7, 0xffe0eff7, 0xfffff1cc, 0xfff9e1eb, 0xffd9edeb, 0xfffbefd5,
-                0xfff6e6db,
-            ]
-            .get(i)
-            .copied()
-            .unwrap_or(PRIMARY_SOFT);
-            self.d.tinted_panel(
-                a,
-                rad,
-                mix(LINE, PRIMARY_SELECTED, hover),
-                r(a.x + a.w * 0.32, a.y - a.h * 0.21, a.w, a.h * 1.4),
-                tint,
-            );
-            let small = ch < 175.;
-            let art = (a.h - 26.).min(a.w * 0.38).min(if custom {
-                (a.h - 59.).clamp(34., 100.)
-            } else {
-                132.
-            });
-            self.tool_art(
-                i,
-                r(
-                    a.x + a.w - art - 10.,
-                    a.y + (a.h - art) / 2. - hover * 2. + if custom { 12. } else { 0. },
-                    art,
-                    art,
-                ),
-                3. * hover,
-            );
-            let tx = a.x + if small { 14. } else { 21. };
-            let tw = a.x + a.w - art - tx - 8.;
-            self.d.label(
-                r(tx, a.y + if small { 6. } else { 18. }, a.w - 74., 28.),
-                &self.a.tools[i].name,
-                if small { Text::VERSION } else { Text::DIALOG },
-                INK,
-                0,
-            );
-            let count = self.a.local[i]
-                .iter()
-                .filter(|v| self.a.is_installed(i, v))
-                .count();
-            let broken = self.a.local[i].len() - count;
-            let global = self.a.global_label(i);
-            let current = self.a.is_current(i, &global);
-            let empty = self.a.local[i].is_empty()
-                && self.a.global(i).is_none()
-                && self.a.globals_error.is_none();
-            let ready = !loading && self.a.inventory_error.is_none();
+        } else {
             let label = if !ready {
                 if self.a.local_loading {
                     choose("Loading…", "正在读取…")
@@ -837,20 +970,19 @@ impl Ui<'_, '_> {
             };
             let can_switch = ready && count > 0;
             let available = tw - if can_switch { 22. } else { 0. };
-            let font = if current && !small && self.d.text_width(label, Text::NUMBER) <= available {
+            let fits = |font| self.d.text_width(label, font) <= available;
+            let font = if current && !small && fits(Text::NUMBER) {
                 Text::NUMBER
-            } else if current && self.d.text_width(label, Text::HEADLINE) <= available {
+            } else if current && fits(Text::HEADLINE) {
                 Text::HEADLINE
-            } else if small || self.d.text_width(label, Text::ITEM) > available {
+            } else if small || !fits(Text::ITEM) {
                 Text::BODY
             } else {
                 Text::ITEM
             };
             let width = self.d.text_width(label, font).ceil().min(available);
-            let vy = a.y + a.h * 0.31;
-            let vh = if small { 30. } else { 43. };
-            let pick = r(tx - 6., vy, width + 34., vh);
             if can_switch {
+                let pick = r(tx - 6., vy, width + 34., vh);
                 self.hit(Quick(i), pick);
                 self.d.box_(
                     pick,
@@ -872,56 +1004,47 @@ impl Ui<'_, '_> {
                 if can_switch && !current { PRIMARY } else { INK },
                 0,
             );
-            let sy = vy + vh;
-            if current && ready {
-                self.d.box_(r(tx, sy + 7., 7., 7.), 3.5, SUCCESS, 0);
-                self.global_badge(Some(i), r(tx + 13., sy, tw - 13., 21.), PRIMARY);
-            } else if ready
-                && empty
-                && self.a.tools[i].official()
-                && !small
-                && !self.a.local_loading
-            {
-                self.draw_button(
-                    id,
-                    r(tx, sy + 2., tw.min(138.), 32.),
-                    &format_message!("Install {}", "安装 {}", self.a.tools[i].name),
-                    "plus",
-                    Button::Accent,
-                );
-            }
-            if empty && self.a.local_loading {
-                continue;
-            }
-            let foot = if broken > 0 {
+        }
+        if !(empty && self.a.local_loading) {
+            let found = self.a.found_versions(i);
+            let foot = if ready && !found.is_empty() {
+                let all = found.join(choose(", ", "、"));
+                let all = format_message!("Found {all}", "匹配 {all}");
+                if found.len() == 1 || self.d.text_width(&all, Text::BODY) <= tw - 14. {
+                    all
+                } else {
+                    let first = &found[0];
+                    format!("{first} +{}", found.len() - 1)
+                }
+            } else if broken > 0 {
                 format_message!(
                     "{count} installed · {broken} broken",
                     "{count} 个已安装 · {broken} 个失效"
                 )
             } else if !ready {
                 choose("View details", "查看详情").into()
-            } else if empty && self.a.tools[i].official() {
+            } else if empty && official {
                 choose("Browse releases", "浏览可用版本").into()
             } else {
                 format_message!("{count} installed", "已安装 {count} 个版本")
             };
-            let fy = a.y + a.h - if small { 29. } else { 43. };
-            let fw = self.d.text_width(&foot, Text::BODY).ceil().min(a.w - 65.);
+            let fy = a.y + a.h - 38.;
+            let fw = self.d.text_width(&foot, Text::BODY).ceil().min(tw - 14.);
             self.d
                 .label(r(tx, fy, fw + 3., 25.), &foot, Text::BODY, MUTED, 0);
             self.d
                 .icon("next", r(tx + fw + 6., fy + 6., 13., 13.), MUTED);
-            if custom {
-                self.button(
-                    Manage(Cmd::Menu(i)),
-                    r(a.x + a.w - 42., a.y + 5., 34., 28.),
-                    "⋯",
-                    "",
-                    Button::Quiet,
-                );
-            }
-            self.ring(id, a, rad);
         }
+        if !official {
+            self.button(
+                Manage(Cmd::Menu(i)),
+                r(a.x + a.w - 42., a.y + 5., 34., 28.),
+                "⋯",
+                "",
+                Button::Quiet,
+            );
+        }
+        self.ring(id, a, rad);
     }
     fn detail(&mut self, b: R) {
         let i = self.a.tool;
@@ -932,13 +1055,11 @@ impl Ui<'_, '_> {
         let bar = if compact { 28. } else { 31. };
         self.button(
             Back,
-            r(b.x - 4., b.y, 132., bar),
+            r(b.x - 4., b.y, 90., bar),
             if self.a.detail_from_project {
                 choose("Project", "项目")
-            } else if !self.a.tools[i].official() {
-                choose("Custom tools", "自定义工具")
             } else {
-                choose("Local tools", "本机工具")
+                choose("Tools", "工具")
             },
             "back",
             Button::Quiet,
@@ -1445,23 +1566,13 @@ impl Ui<'_, '_> {
                 0,
             );
         }
-        if max_offset > 0 {
-            let track = r(panel.x + panel.w - 20., panel.y + 7., 18., panel.h - 14.);
-            let height = (track.h * vis as f32 / v.len() as f32).max(16.);
-            let offset = (track.h - height) * self.a.scroll as f32 / max_offset as f32;
-            let thumb = r(track.x, track.y + offset, track.w, height);
-            self.d
-                .box_(r(track.x + 6., track.y, 6., track.h), 3., LINE, 0);
-            self.d
-                .box_(r(thumb.x + 6., thumb.y, 6., thumb.h), 3., SCROLL_THUMB, 0);
-            if self.a.modal.is_none() {
-                self.a.version_scrollbar = Some(VersionScrollbar {
-                    track,
-                    thumb,
-                    max_offset,
-                });
-            }
-        }
+        self.page_scrollbar(
+            r(panel.x + panel.w - 20., panel.y + 7., 18., panel.h - 14.),
+            vis as f32,
+            v.len() as f32,
+            self.a.scroll,
+            max_offset,
+        );
     }
 
     fn fade_action(&self, b: R, fill: u32, opacity: f32) {
@@ -1500,7 +1611,7 @@ impl Ui<'_, '_> {
             .box_(r(track.x + 7., track.y, 3., track.h), 1.5, LINE, 0);
         self.d
             .box_(r(thumb.x + 7., thumb.y, 3., thumb.h), 1.5, SCROLL_THUMB, 0);
-        self.a.overlay_scrollbar = Some(VersionScrollbar {
+        self.a.overlay_scrollbar = Some(Scrollbar {
             track,
             thumb,
             max_offset,
@@ -1544,15 +1655,6 @@ impl Ui<'_, '_> {
         self.ring(id, b, 5.);
     }
     fn project(&mut self, b: R) {
-        let tight = b.h < 445.;
-        let header = if tight { 60. } else { 76. };
-        let bar = if tight { 42. } else { 66. };
-        let split = b.y + header;
-        let size = if tight { 38. } else { 48. };
-        let mid = b.y + if tight { 22. } else { 27. };
-        let badge = r(b.x, mid - size / 2., size, size);
-        self.d.box_(badge, 13., PRIMARY_SOFT, 0);
-        self.d.icon("folder", badge.inset(size * 0.23), PRIMARY);
         let directory = self.a.projects.directory.as_ref().ok();
         let name = directory.map_or_else(
             || choose("Choose project folder", "选择项目目录").into(),
@@ -1566,32 +1668,17 @@ impl Ui<'_, '_> {
         let path = directory
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let x = b.x + size + 10.;
-        let width = b.x + b.w - 380. - x;
-        let font = if tight { Text::DIALOG } else { Text::HEADLINE };
+        let launch = self.project_shortcut_buttons(b.x + b.w, b.y + 22.);
+        let refresh = r(launch.x - 44., b.y + 4., 36., 36.);
+        self.button(Refresh, refresh, "", "refresh", Button::Quiet);
         let title = r(
-            x - 5.,
+            b.x - 5.,
             b.y,
-            (self.d.text_width(&name, font).ceil() + 36.).min(width),
-            if tight { 26. } else { 30. },
+            (self.d.text_width(&name, Text::PAGE).ceil() + 38.).min(refresh.x - b.x - 3.),
+            34.,
         );
-        self.project_picker(Projects, title, &name, font, INK);
-        self.path_link(PathId::Project, r(x, mid + 18., b.x + b.w - x, 19.), &path);
-        self.project_shortcut_buttons(b.x + b.w, mid);
-        self.button(
-            Refresh,
-            r(b.x + b.w - 150., mid - 17., 34., 34.),
-            "",
-            "refresh",
-            Button::Quiet,
-        );
-        self.button(
-            Folder,
-            r(b.x + b.w - 106., mid - 17., 106., 34.),
-            choose("Browse", "选择目录"),
-            "folder",
-            Button::Accent,
-        );
+        self.project_picker(Projects, title, &name, Text::PAGE, INK);
+
         let count = self.a.project_issues();
         let busy = self.a.projects.busy() || self.a.local_loading;
         let unavailable = !self.a.projects.current_available() || self.a.inventory_error.is_some();
@@ -1603,9 +1690,45 @@ impl Ui<'_, '_> {
                     VersionStatus::Installed | VersionStatus::None | VersionStatus::Unavailable
                 )
         });
+        let partial = self.a.projects.error().is_some() || self.a.globals_error.is_some();
         let show_busy = self.a.projects.busy() && self.a.project_delay.elapsed()
             || self.a.local_loading && self.a.local_delay.elapsed();
-        let message = if show_busy {
+        // Problems get a banner. Everything else is a short note next to the path.
+        let problem = if count > 0 {
+            Some(format_message!(
+                "Versions needing attention: {count}",
+                "当前目录有 {count} 个版本需要处理"
+            ))
+        } else if inherited {
+            Some(
+                choose(
+                    "Check parent folders and global defaults",
+                    "请查看上级目录或全局默认版本的状态",
+                )
+                .into(),
+            )
+        } else if unavailable && !busy {
+            Some(
+                choose(
+                    "Cannot check installed versions for this folder",
+                    "无法读取当前目录的安装状态",
+                )
+                .into(),
+            )
+        } else if partial && !busy {
+            Some(
+                choose(
+                    "Some version sources are unavailable",
+                    "部分版本来源无法读取",
+                )
+                .into(),
+            )
+        } else {
+            None
+        };
+        let ready = problem.is_none() && !busy;
+        let unset = (0..self.a.tools.len()).all(|i| self.a.resolution(i).version.is_none());
+        let note = if show_busy {
             if self.a.projects.writing {
                 choose("Saving version…", "正在保存版本…")
             } else if self.a.projects.planning {
@@ -1613,108 +1736,103 @@ impl Ui<'_, '_> {
             } else {
                 choose("Loading project…", "正在读取项目…")
             }
-            .to_owned()
-        } else if busy && unavailable {
-            String::new()
-        } else if unavailable {
-            choose(
-                "Cannot check installed versions for this folder",
-                "无法读取当前目录的安装状态",
-            )
-            .into()
-        } else if count > 0 {
-            format_message!(
-                "Versions needing attention: {count}",
-                "当前目录有 {count} 个版本需要处理"
-            )
-        } else if inherited {
-            choose(
-                "Check parent folders and global defaults",
-                "请查看上级目录或全局默认版本的状态",
-            )
-            .into()
-        } else if self.a.projects.error().is_some() || self.a.globals_error.is_some() {
-            choose(
-                "Some version sources are unavailable",
-                "部分版本来源无法读取",
-            )
-            .into()
-        } else if (0..self.a.tools.len())
-            .all(|i| self.a.resolution(i).status == VersionStatus::None)
-        {
+        } else if !ready {
+            ""
+        } else if unset {
             choose(
                 "Choose a version to configure this folder",
                 "选择版本即可为当前目录配置工具",
             )
-            .into()
         } else {
-            choose("All required versions are installed", "所需版本均已安装").into()
+            choose("Versions ready", "版本就绪")
         };
-        let warn = count > 0 || inherited || unavailable && !busy;
-        self.d.box_(
-            r(b.x, split, b.w, bar),
-            14.,
-            if warn { 0xfffff1dc } else { PRIMARY_SOFT },
-            0,
-        );
-        let issues: Vec<_> = self
-            .a
-            .tools
-            .iter()
-            .enumerate()
-            .filter_map(|(i, tool)| {
-                let v = self.a.resolution(i);
-                (v.source == VersionSource::Current
-                    && !matches!(
-                        v.status,
-                        VersionStatus::Installed | VersionStatus::Unavailable
-                    ))
-                .then(|| {
-                    format!(
-                        "{} {}",
-                        tool.name,
-                        v.version.unwrap_or(choose("Unspecified", "未指定"))
-                    )
-                })
-            })
-            .collect();
-        let show_list = !tight && !show_busy && !issues.is_empty();
-        self.d.label(
-            r(
-                b.x + 16.,
-                split + if show_list { 7. } else { 0. },
-                b.w - 170.,
-                if show_list { 25. } else { bar },
-            ),
-            &message,
-            Text::BODY_MEDIUM,
-            if warn { 0xff754d20 } else { PRIMARY },
-            0,
-        );
-        if show_list {
+        let ready = ready && !unset && !show_busy;
+        let note_w = if note.is_empty() {
+            0.
+        } else {
+            self.d.text_width(note, Text::NOTE).ceil() + if ready { 14. } else { 2. }
+        };
+        // Path fields wrap 10 px before their edge.
+        let path_w = (self.d.text_width(&path, Text::NOTE).ceil() + 14.)
+            .min(b.w - note_w - if note.is_empty() { 0. } else { 14. });
+        self.path_link(PathId::Project, r(b.x, b.y + 37., path_w, 19.), &path);
+        if !note.is_empty() {
+            let mut x = b.x + if path.is_empty() { 0. } else { path_w + 14. };
+            if ready {
+                self.d.box_(r(x, b.y + 43., 7., 7.), 3.5, SUCCESS, 0);
+                x += 13.;
+            }
             self.d.label(
-                r(b.x + 16., split + 32., b.w - 170., 24.),
-                &issues.join(choose(", ", "、")),
+                r(x, b.y + 35., note_w + 2., 22.),
+                note,
+                Text::NOTE,
+                if ready { SUCCESS } else { MUTED },
+                0,
+            );
+        }
+
+        let mut top = b.y + PAGE_HEAD + 4.;
+        if let Some(message) = problem {
+            let bar = r(b.x, top, b.w, 54.);
+            self.d.box_(bar, 14., 0xfffff1dc, 0);
+            let issues = self
+                .a
+                .tools
+                .iter()
+                .enumerate()
+                .filter_map(|(i, tool)| {
+                    let v = self.a.resolution(i);
+                    (v.source == VersionSource::Current
+                        && !matches!(
+                            v.status,
+                            VersionStatus::Installed | VersionStatus::Unavailable
+                        ))
+                    .then(|| {
+                        format!(
+                            "{} {}",
+                            tool.name,
+                            v.version.unwrap_or(choose("Unspecified", "未指定"))
+                        )
+                    })
+                })
+                .collect::<Vec<_>>()
+                .join(choose(", ", "、"));
+            let width = b.w - 32. - if count > 0 { 122. } else { 0. };
+            self.d.label(
+                r(
+                    bar.x + 16.,
+                    bar.y + if issues.is_empty() { 0. } else { 5. },
+                    width,
+                    if issues.is_empty() { bar.h } else { 23. },
+                ),
+                &message,
+                Text::BODY_MEDIUM,
+                0xff754d20,
+                0,
+            );
+            self.d.label(
+                r(bar.x + 16., bar.y + 27., width, 22.),
+                &issues,
                 Text::NOTE,
                 MUTED,
                 0,
             );
+            if count > 0 && !unavailable {
+                self.button(
+                    InstallProjectAll,
+                    r(bar.x + bar.w - 122., bar.y + 10., 112., 34.),
+                    choose("Install all", "一键安装"),
+                    "",
+                    if self.a.project_can_install() {
+                        Button::Primary
+                    } else {
+                        Button::Disabled
+                    },
+                );
+            }
+            top += bar.h + 10.;
         }
-        if count > 0 && !busy && !unavailable {
-            self.button(
-                InstallProjectAll,
-                r(b.x + b.w - 128., split + (bar - 34.) / 2., 112., 34.),
-                choose("Install all", "一键安装"),
-                "",
-                if self.a.project_can_install() {
-                    Button::Primary
-                } else {
-                    Button::Disabled
-                },
-            );
-        }
-        let top = split + bar + if tight { 10. } else { 18. };
-        self.project_tools(r(b.x, top, b.w, b.y + b.h - top), tight);
+        self.project_tools(r(b.x, top, b.w, b.y + b.h - top));
     }
 
     fn project_picker(&mut self, id: Action, b: R, label: &str, font: Text, ink: u32) {
@@ -1747,60 +1865,77 @@ impl Ui<'_, '_> {
         self.ring(id, b, 7.);
     }
 
-    fn project_tools(&mut self, b: R, tight: bool) {
-        let rh = if tight { 48. } else { 68. };
-        let rows = (((b.h - 40.) / rh).floor() as usize)
-            .max(1)
-            .min(self.a.tools.len());
+    fn project_tools(&mut self, b: R) {
+        const HEAD: f32 = 33.;
+        const ROW: f32 = 52.;
+        let order = self.a.project_tools();
+        let rows = (((b.h - HEAD - 34.) / ROW).floor().max(1.) as usize).min(order.len());
         self.a.projects.visible_rows = rows;
-        let max_offset = self.a.tools.len().saturating_sub(rows);
+        let max_offset = order.len() - rows;
         self.a.projects.row_offset = self.a.projects.row_offset.min(max_offset);
-        let height = rh * rows as f32 + 8.;
+        let height = HEAD + ROW * rows as f32 + 4.;
         self.d.box_(r(b.x, b.y, b.w, height), 16., PAPER, LINE);
-        for (slot, i) in (self.a.projects.row_offset..).take(rows).enumerate() {
-            let row = r(b.x + 12., b.y + 4. + rh * slot as f32, b.w - 24., rh);
-            if slot > 0 {
-                self.d.line(row.x, row.y, row.x + row.w, row.y, LINE, 1.);
-            }
-            let cy = row.y + rh / 2.;
+        let left = b.x + 16.;
+        let right = b.x + b.w - 16. - if max_offset > 0 { 12. } else { 0. };
+        // Keep the version next to its tool; the source column absorbs extra width.
+        let picker_x = left + (right - left - 356.).clamp(110., 200.);
+        let source_x = picker_x + 158.;
+        let end_w = 104.;
+        for (x, w, title, align) in [
+            (left, 100., choose("Tool", "工具"), 0),
+            (picker_x, 142., choose("Version", "版本"), 0),
+            (source_x, 89., choose("Source", "来源"), 0),
+            (right - end_w, end_w, choose("Status", "状态"), 2),
+        ] {
+            self.d.label(
+                r(x, b.y + 1., w, HEAD - 1.),
+                title,
+                Text::NOTE,
+                MUTED,
+                align,
+            );
+        }
+        for (slot, &i) in order
+            .iter()
+            .skip(self.a.projects.row_offset)
+            .take(rows)
+            .enumerate()
+        {
+            let y = b.y + HEAD + ROW * slot as f32;
+            self.d.line(left, y, right, y, LINE, 1.);
+            let cy = y + ROW / 2.;
             let result = self.a.resolution(i);
             let status = result.status;
             let source = result.source;
+            let unset = source == VersionSource::None;
             let was_installed = result.version.is_some_and(|v| self.a.just_installed(i, v));
             let version = result
                 .version
                 .unwrap_or(choose("Unspecified", "未指定"))
                 .to_owned();
-            let sz = if tight { 36. } else { 44. };
-            self.tool_art(i, r(row.x + 4., cy - sz / 2., sz, sz), 0.);
-            let x = row.x + row.w - 356.;
+            self.tool_art(i, r(left, cy - 19., 38., 38.), 0.);
             self.d.label(
-                r(row.x + sz + 13., row.y, x - row.x - sz - 20., rh),
+                r(left + 49., y, picker_x - left - 56., ROW),
                 &self.a.tools[i].name,
-                Text::SECTION,
-                INK,
+                if unset { Text::ITEM } else { Text::SECTION },
+                if unset { MUTED } else { INK },
                 0,
             );
-            let picker = r(x, cy - 17., 142., 34.);
             self.project_picker(
                 self.a.project_picker_action(i),
-                picker,
+                r(picker_x, cy - 17., 142., 34.),
                 &version,
                 Text::BODY,
-                if status == VersionStatus::None {
-                    MUTED
-                } else {
-                    INK
-                },
+                if unset { MUTED } else { INK },
             );
-            let source_area = r(x + 160., row.y, 89., rh);
-            if source == VersionSource::Global {
-                self.global_badge(Some(i), source_area, MUTED);
-            } else {
-                self.d
-                    .label(source_area, source.label(), Text::NOTE, MUTED, 0);
-            }
-            let end = r(x + 252., cy - 16., 104., 32.);
+            self.d.label(
+                r(source_x, y, right - end_w - source_x - 4., ROW),
+                source.label(),
+                Text::NOTE,
+                MUTED,
+                0,
+            );
+            let end = r(right - end_w, cy - 16., end_w, 32.);
             let local_fix = (!self.a.tools[i].official() || self.a.has_legacy_rule(i))
                 && matches!(status, VersionStatus::NoOfficial | VersionStatus::Broken);
             let repair = status == VersionStatus::Broken
@@ -1808,28 +1943,30 @@ impl Ui<'_, '_> {
             if (local_fix || repair || status == VersionStatus::Missing)
                 && self.a.project_can_install()
             {
+                let label = if local_fix {
+                    if self
+                        .a
+                        .custom
+                        .catalog
+                        .rules
+                        .contains_key(&self.a.tools[i].id)
+                    {
+                        choose("Import", "导入版本")
+                    } else {
+                        choose("Add tool", "添加工具")
+                    }
+                } else if source == VersionSource::Parent {
+                    choose("Go to parent", "前往上级")
+                } else if repair {
+                    choose("Reinstall", "重新安装")
+                } else {
+                    choose("Install", "安装")
+                };
+                let width = (self.d.text_width(label, Text::BODY).ceil() + 26.).min(end_w);
                 self.button(
                     ProjectFix(i),
-                    end,
-                    if local_fix {
-                        if self
-                            .a
-                            .custom
-                            .catalog
-                            .rules
-                            .contains_key(&self.a.tools[i].id)
-                        {
-                            choose("Import", "导入版本")
-                        } else {
-                            choose("Add tool", "添加工具")
-                        }
-                    } else if source == VersionSource::Parent {
-                        choose("Go to parent", "前往上级")
-                    } else if repair {
-                        choose("Reinstall", "重新安装")
-                    } else {
-                        choose("Install", "安装")
-                    },
+                    r(right - width, end.y, width, end.h),
+                    label,
                     "",
                     Button::Accent,
                 );
@@ -1839,19 +1976,29 @@ impl Ui<'_, '_> {
                     choose("Saved", "已保存")
                 } else if was_installed {
                     choose("Just installed", "刚安装")
+                } else if status == VersionStatus::None {
+                    "—"
                 } else {
                     status.label()
                 };
                 if status == VersionStatus::Installed {
-                    self.d.box_(r(end.x + 14., cy - 3., 6., 6.), 3., SUCCESS, 0);
+                    let width = self.d.text_width(label, Text::NOTE).ceil();
+                    self.d
+                        .box_(r(right - width - 13., cy - 3., 6., 6.), 3., SUCCESS, 0);
                 }
                 self.d
-                    .label(end, label, Text::NOTE, project_status_color(status), 1);
+                    .label(end, label, Text::NOTE, project_status_color(status), 2);
             }
         }
-        let y = b.y + height + 6.;
+        self.page_scrollbar(
+            r(b.x + b.w - 19., b.y + HEAD + 4., 14., height - HEAD - 14.),
+            rows as f32,
+            order.len() as f32,
+            self.a.projects.row_offset,
+            max_offset,
+        );
         self.d.label(
-            r(b.x, y, b.w - 86., 26.),
+            r(b.x + 2., b.y + height + 4., b.w - 4., 26.),
             choose(
                 "Version changes here apply only to this folder.",
                 "在此选择版本只会修改当前目录的配置。",
@@ -1860,22 +2007,6 @@ impl Ui<'_, '_> {
             MUTED,
             0,
         );
-        if max_offset > 0 {
-            self.button(
-                ProjectUp,
-                r(b.x + b.w - 68., y, 30., 26.),
-                "⌃",
-                "",
-                Button::Soft,
-            );
-            self.button(
-                ProjectDown,
-                r(b.x + b.w - 32., y, 30., 26.),
-                "⌄",
-                "",
-                Button::Soft,
-            );
-        }
     }
     fn language_picker(&mut self, b: R) {
         self.d.box_(b, 16., PAPER, LINE);
@@ -2362,9 +2493,7 @@ impl Ui<'_, '_> {
             .iter()
             .find(|(id, _)| *id == anchor)
             .map(|v| v.1)
-            .or_else(|| {
-                (self.a.custom.browsing || self.a.projects.picking_executable).then_some(self.clip)
-            })
+            .or_else(|| (m == Modal::Folder).then_some(self.clip))
         else {
             self.a.dismiss();
             return;
@@ -4173,7 +4302,11 @@ mod tests {
             assets: &assets,
         };
         let mut app = App::new(Err("fixture".into()), Err("fixture".into()), false);
-        let maven = app.tools.iter().position(|tool| tool.id == "maven").unwrap();
+        let maven = app
+            .tools
+            .iter()
+            .position(|tool| tool.id == "maven")
+            .unwrap();
         app.custom.catalog.legacy_builtins.insert("maven".into());
         app.custom
             .catalog
@@ -4223,32 +4356,31 @@ mod tests {
             let nav: Vec<_> =
                 ui.a.hits
                     .iter()
-                    .filter(|(id, _)| matches!(id, Home | Custom | Project | Log | Settings))
+                    .filter(|(id, _)| matches!(id, Home | Project | Log | Settings))
                     .collect();
-            assert_eq!(nav.len(), 5);
+            assert_eq!(nav.len(), 4);
             for pair in nav.windows(2) {
                 let overlap = pair[0].1.intersect(pair[1].1);
                 assert!(overlap.h <= 0. || overlap.w <= 0.);
             }
-            assert_eq!(
-                ui.a.hits
-                    .iter()
-                    .filter(|(id, _)| matches!(id, Tool(_)))
-                    .count(),
-                4
-            );
-            ui.a.apply(NextTools);
-            ui.a.hits.clear();
-            ui.page();
-            let cards: Vec<_> =
-                ui.a.hits
-                    .iter()
-                    .filter_map(|(id, _)| match *id {
-                        Tool(i) => Some(ui.a.tools[i].id.as_str()),
-                        _ => None,
-                    })
-                    .collect();
-            assert_eq!(cards, ["maven", "gradle", "pnpm", "bun"]);
+            let search = ui.a.hits.iter().find(|(id, _)| *id == FindTool).unwrap().1;
+            let last = Filter(ToolFilter::Custom);
+            let last = ui.a.hits.iter().find(|(id, _)| *id == last).unwrap().1;
+            assert!(last.x + last.w < search.x);
+            assert_eq!(ui.a.home_columns, 2);
+            // Every card is reachable by scrolling, and none leaves the list area.
+            let mut seen = std::collections::BTreeSet::new();
+            for i in ui.a.home_tools() {
+                ui.a.reveal_home_tool(i);
+                ui.a.hits.clear();
+                ui.page();
+                let card = ui.a.hits.iter().find(|(id, _)| *id == Tool(i)).unwrap().1;
+                assert!(card.y > search.y + search.h && card.y + card.h <= height);
+                assert_eq!(card.h, HOME_ROW as f32 - 14.);
+                seen.insert(ui.a.tools[i].id.clone());
+            }
+            assert_eq!(seen.len(), BUILTIN_COUNT);
+            assert!(ui.a.page_scrollbar.is_some());
             ui.a.open(Modal::Pick);
             ui.dialog(Modal::Pick, 1.);
             let cards: Vec<_> =
@@ -4259,7 +4391,7 @@ mod tests {
             assert_eq!(cards.len(), 8);
             assert!(cards.iter().all(|b| b.y >= 0. && b.y + b.h <= height));
             ui.a.dismiss();
-            ui.a.apply(Custom);
+            ui.a.apply(Filter(ToolFilter::Custom));
             ui.a.hits.clear();
             ui.page();
             assert!(ui.a.hits.iter().any(|(id, _)| *id == Manage(Cmd::New)));

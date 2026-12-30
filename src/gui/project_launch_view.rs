@@ -2,12 +2,21 @@ use super::*;
 use cart::gui_service::project_launch::{Mode, Target};
 
 impl Ui<'_, '_> {
-    pub(super) fn project_shortcut_buttons(&mut self, right: f32, mid: f32) {
-        let b = r(right - 370., mid - 17., 212., 34.);
+    /// Draws the launch control ending at `right` and returns its area.
+    pub(super) fn project_shortcut_buttons(&mut self, right: f32, mid: f32) -> R {
         let last = self.a.last_shortcut();
         let enabled = self.a.projects.directory.is_ok();
-        let main = r(b.x, b.y, b.w - 36., b.h);
-        let arrow = r(b.x + b.w - 36., b.y, 36., b.h);
+        let label = last.map_or_else(
+            || choose("Open with", "打开方式").to_owned(),
+            |target| {
+                let name = self.a.shortcuts.name(target);
+                format_message!("Open in {name}", "用 {name} 打开")
+            },
+        );
+        let width = (self.d.text_width(&label, Text::BODY).ceil() + 28.).clamp(84., 174.);
+        let b = r(right - width - 34., mid - 18., width + 34., 36.);
+        let main = r(b.x, b.y, width, b.h);
+        let arrow = r(b.x + width, b.y, 34., b.h);
         if enabled {
             if last.is_some() {
                 if !self.a.shortcuts.working {
@@ -19,32 +28,32 @@ impl Ui<'_, '_> {
             }
         }
         let hover = self.hover(LaunchPicker).max(self.hover(LaunchLast));
-        let ink = if enabled { PRIMARY } else { DISABLED };
-        self.d
-            .box_(b, 10., mix(PRIMARY_SOFT, PRIMARY_TINT, hover), 0);
-        if let Some(target) = last {
-            self.shortcut_icon(target, r(b.x + 9., mid - 10., 20., 20.));
-            self.d.label(
-                r(b.x + 36., b.y, main.w - 41., b.h),
-                self.a.shortcuts.name(target),
-                Text::BODY_MEDIUM,
-                ink,
-                0,
-            );
-            self.d
-                .line(arrow.x, mid - 9., arrow.x, mid + 9., BORDER, 1.);
-            self.ring(LaunchLast, main, 9.);
+        let (fill, ink) = if enabled {
+            (mix(PRIMARY, PRIMARY_HOVER, hover), PAPER)
         } else {
-            self.d.label(
-                main,
-                choose("Open with", "打开方式"),
-                Text::BODY_MEDIUM,
-                ink,
-                1,
-            );
+            (SOFT, DISABLED)
+        };
+        self.d.box_(b, 10., fill, 0);
+        self.d.label(main.inset(6.), &label, Text::BODY, ink, 1);
+        self.d.line(
+            arrow.x,
+            mid - 9.,
+            arrow.x,
+            mid + 9.,
+            with_alpha(ink, 70),
+            1.,
+        );
+        self.d
+            .icon("down", r(arrow.x + 9., mid - 8., 16., 16.), ink);
+        let (id, area) = if self.a.focus == Some(LaunchLast) {
+            (LaunchLast, main)
+        } else {
+            (LaunchPicker, if last.is_some() { arrow } else { b })
+        };
+        if self.a.keyboard && self.a.focus == Some(id) {
+            self.d.box_(area.inset(3.), 7., 0, PAPER);
         }
-        self.d.icon("down", arrow.inset(9.), ink);
-        self.ring(LaunchPicker, if last.is_some() { arrow } else { b }, 9.);
+        b
     }
     fn shortcut_icon(&self, target: Target, b: R) {
         if let Some(picture) = self.a.shortcuts.icons.get(&target) {
@@ -376,8 +385,10 @@ mod tests {
         let bounds = |app: &App, action| app.hits.iter().find(|(id, _)| *id == action).unwrap().1;
         let project = bounds(ui.a, Projects);
         let picker = bounds(ui.a, LaunchPicker);
-        assert!(project.x + project.w <= picker.x);
-        assert!(picker.x + picker.w <= bounds(ui.a, Refresh).x);
+        let refresh = bounds(ui.a, Refresh);
+        assert!(project.x + project.w <= refresh.x);
+        assert!(refresh.x + refresh.w <= picker.x);
+        assert!(picker.x + picker.w <= ui.w);
 
         ui.a.open(Modal::Shortcuts);
         ui.popover(Modal::Shortcuts, 1.);

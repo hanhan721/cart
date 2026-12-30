@@ -226,7 +226,7 @@ mod tests {
             .join(format!("target/gui-custom-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let mut app = App::new(Ok(root.clone()), Err("fixture".into()), false);
-        app.apply(Action::Custom);
+        app.apply(Action::Filter(super::super::ToolFilter::Custom));
         app.manage(Manage::New);
         app.custom_input(Field::Id, "Java".into());
         app.custom_input(Field::Entry, "bin/mvn.cmd".into());
@@ -617,14 +617,19 @@ impl App {
         };
         if let Some(i) = self.tools.iter().position(|t| t.id == id) {
             self.tool = i;
-            if self.page == Page::Custom {
+            if self.page == Page::Home {
+                // Show a saved tool even if the current filter or search would hide it.
+                if !self.home_tools().contains(&i) {
+                    self.tool_query.clear();
+                    self.tool_filter = super::ToolFilter::All;
+                }
                 self.reveal_home_tool(i);
                 self.focus = Some(Action::Tool(i));
             } else if self.page == Page::Project {
                 self.focus = Some(Action::ProjectTool(i));
                 self.reveal_project_tool(i);
             }
-        } else if self.page == Page::Custom {
+        } else if self.page == Page::Home {
             self.focus = Some(Action::Manage(Manage::New));
         }
     }

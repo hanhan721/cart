@@ -63,6 +63,17 @@ impl Tool {
     pub fn official_name(&self) -> &str {
         self.builtin.map_or(self.name.as_str(), |i| BUILTINS[i].1)
     }
+    /// Extra names people type when looking for a built-in tool.
+    pub fn aliases(&self) -> &'static str {
+        match self.id.as_str() {
+            "java" => "jdk temurin",
+            "node" => "nodejs npm",
+            "go" => "golang",
+            "python" => "py pip",
+            "maven" => "mvn",
+            _ => "",
+        }
+    }
     pub fn source(&self) -> &'static str {
         choose(self.source.0, self.source.1)
     }

@@ -808,15 +808,17 @@ impl App {
             .join("\n\n")
     }
 
-    pub fn scroll_project_tools(&mut self, delta: isize) {
-        self.projects.row_offset = self
-            .projects
-            .row_offset
-            .saturating_add_signed(delta)
-            .min(self.tools.len().saturating_sub(self.projects.visible_rows));
+    /// Tools with a version come first, so unused ones do not push them out of view.
+    pub fn project_tools(&self) -> Vec<usize> {
+        let mut order: Vec<_> = (0..self.tools.len()).collect();
+        order.sort_by_key(|&i| self.resolution(i).source == VersionSource::None);
+        order
     }
 
-    pub fn reveal_project_tool(&mut self, index: usize) {
+    pub fn reveal_project_tool(&mut self, tool: usize) {
+        let Some(index) = self.project_tools().iter().position(|&i| i == tool) else {
+            return;
+        };
         self.projects.row_offset = self
             .projects
             .row_offset

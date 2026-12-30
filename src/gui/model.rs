@@ -34,7 +34,14 @@ pub use settings_service::Language;
 mod custom;
 pub use custom::{Dialog, Field, Manage};
 pub use tool_labels::BUILTIN_COUNT;
-pub const PAGE_SIZE: usize = 4;
+/// Height of one row of home cards, including the gap below it.
+pub const HOME_ROW: usize = 166;
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ToolFilter {
+    All,
+    Builtin,
+    Custom,
+}
 pub fn global_hint() -> &'static str {
     choose(
         "Sets user environment variables. Project settings take priority.",
@@ -50,7 +57,6 @@ pub fn setting_name(index: usize) -> &'static str {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     Home,
-    Custom,
     Detail,
     Project,
     Settings,
@@ -58,7 +64,6 @@ pub enum Page {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Action {
     Home,
-    Custom,
     Project,
     Settings,
     Min,
@@ -66,8 +71,9 @@ pub enum Action {
     Close,
     Refresh,
     RefreshOfficial,
-    PreviousTools,
-    NextTools,
+    Filter(ToolFilter),
+    FindTool,
+    ClearFind,
     Pick,
     Tool(usize),
     Quick(usize),
@@ -134,8 +140,6 @@ pub enum Action {
     LaunchReset,
     FolderRow(usize),
     FolderToggle(usize),
-    ProjectUp,
-    ProjectDown,
     InstallProject,
     InstallProjectAll,
     ProjectOfficial,
@@ -176,12 +180,12 @@ pub enum Modal {
     ProjectInstall,
     ProjectDiagnostic,
 }
-pub struct VersionScrollbar {
+pub struct Scrollbar {
     pub track: R,
     pub thumb: R,
     pub max_offset: usize,
 }
-impl VersionScrollbar {
+impl Scrollbar {
     pub fn offset_at(&self, y: f32, grab: f32) -> usize {
         let fraction = (y - self.track.y - grab) / (self.track.h - self.thumb.h);
         (fraction.clamp(0., 1.) * self.max_offset as f32).round() as usize
@@ -262,8 +266,14 @@ pub struct App {
     pub tool: usize,
     pub tools: Vec<tool_labels::Tool>,
     pub local: Vec<Vec<String>>,
-    home_page: usize,
-    custom_home_page: usize,
+    pub tool_filter: ToolFilter,
+    pub tool_query: String,
+    /// Pixel offset of the home cards; the view reports the grid it laid out.
+    pub home_scroll: usize,
+    pub home_columns: usize,
+    pub home_view: usize,
+    /// The sidebar only shows icons.
+    pub rail: bool,
     pub custom: custom::State,
     pub root: Result<PathBuf, String>,
     inventory: LocalInventory,
@@ -338,8 +348,8 @@ pub struct App {
     pub switches: [f32; 2],
     pub scroll: usize,
     pub version_rows: usize,
-    pub version_scrollbar: Option<VersionScrollbar>,
-    pub overlay_scrollbar: Option<VersionScrollbar>,
+    pub page_scrollbar: Option<Scrollbar>,
+    pub overlay_scrollbar: Option<Scrollbar>,
     pub overlay_scroll: usize,
     pub overlay_max_scroll: usize,
     pub edit: Option<(Action, R)>,
@@ -366,8 +376,12 @@ impl App {
             tool: 0,
             local: vec![Vec::new(); tools.len()],
             tools,
-            home_page: 0,
-            custom_home_page: 0,
+            tool_filter: ToolFilter::All,
+            tool_query: String::new(),
+            home_scroll: 0,
+            home_columns: 2,
+            home_view: 400,
+            rail: false,
             custom: Default::default(),
             root,
             inventory: BTreeMap::new(),
@@ -446,7 +460,7 @@ impl App {
             switches: [0.; 2],
             scroll: 0,
             version_rows: 1,
-            version_scrollbar: None,
+            page_scrollbar: None,
             overlay_scrollbar: None,
             overlay_scroll: 0,
             overlay_max_scroll: 0,
@@ -827,7 +841,7 @@ impl App {
         self.tools.extend(
             names
                 .into_iter()
-                .filter(|id| self.page != Page::Custom || self.inventory.contains_key(id))
+                .filter(|id| self.page != Page::Home || self.inventory.contains_key(id))
                 .map(|id| {
                     tool_labels::Tool::custom(id.clone(), self.custom.catalog.rules.get(&id))
                 }),
@@ -869,26 +883,29 @@ impl App {
         };
         self.focus = remap(self.focus, focused);
         self.origin = remap(self.origin, origin);
-        if matches!(self.page, Page::Home | Page::Custom) {
-            self.set_home_page(self.home_page().min(self.last_home_page()));
+        if self.page == Page::Home {
             let focus = if self.modal.is_some() {
                 self.origin
             } else {
                 self.focus
             };
             if let Some(Action::Tool(i) | Action::Quick(i)) = focus {
-                if self.keyboard || self.modal.is_some() || self.page == Page::Custom {
+                if self.keyboard || self.modal.is_some() {
                     self.reveal_home_tool(i);
                 } else {
+                    // Installed tools move to the front; do not leave focus out of sight.
                     let order = self.home_tools();
-                    let first = self.home_page() * PAGE_SIZE;
+                    let first = self.home_scroll.div_ceil(HOME_ROW);
+                    let rows = first..(self.home_scroll + self.home_view) / HOME_ROW;
                     if !order
                         .iter()
-                        .skip(first)
-                        .take(PAGE_SIZE)
-                        .any(|&tool| tool == i)
+                        .position(|&tool| tool == i)
+                        .is_some_and(|slot| rows.contains(&(slot / self.home_columns)))
                     {
-                        self.focus = order.get(first).copied().map(Action::Tool);
+                        self.focus = order
+                            .get(first * self.home_columns)
+                            .copied()
+                            .map(Action::Tool);
                     }
                 }
             }
@@ -921,65 +938,76 @@ impl App {
         }
     }
 
+    /// Tools shown on the home page, installed ones first.
     pub fn home_tools(&self) -> Vec<usize> {
-        if self.page == Page::Custom {
-            return (BUILTIN_COUNT..self.tools.len()).collect();
-        }
-        let mut order: Vec<_> = (0..BUILTIN_COUNT).collect();
+        let query = self.tool_query.to_lowercase();
+        let mut order: Vec<_> = (0..self.tools.len())
+            .filter(|&i| match self.tool_filter {
+                ToolFilter::All => true,
+                ToolFilter::Builtin => self.tools[i].official(),
+                ToolFilter::Custom => !self.tools[i].official(),
+            })
+            .filter(|&i| {
+                let tool = &self.tools[i];
+                let names = format!("{} {} {}", tool.id, tool.name, tool.aliases()).to_lowercase();
+                query.split_whitespace().all(|word| {
+                    names.contains(word) || self.local[i].iter().any(|v| v.starts_with(word))
+                })
+            })
+            .collect();
         order.sort_by_key(|&i| !self.has_installed_versions(i));
         order
+    }
+
+    /// Local versions named by the search text, such as "21" or "java 17".
+    pub fn found_versions(&self, tool: usize) -> Vec<&str> {
+        self.local[tool]
+            .iter()
+            .map(String::as_str)
+            .filter(|version| {
+                self.tool_query.split_whitespace().any(|word| {
+                    word.starts_with(|c: char| c.is_ascii_digit()) && version.starts_with(word)
+                })
+            })
+            .collect()
     }
 
     pub fn has_installed_versions(&self, tool: usize) -> bool {
         self.local[tool].iter().any(|v| self.is_installed(tool, v))
     }
 
-    pub fn home_page(&self) -> usize {
-        if self.page == Page::Custom {
-            self.custom_home_page
-        } else {
-            self.home_page
-        }
-    }
-
-    fn set_home_page(&mut self, page: usize) {
-        if self.page == Page::Custom {
-            self.custom_home_page = page;
-        } else {
-            self.home_page = page;
-        }
-    }
-
-    pub fn last_home_page(&self) -> usize {
-        let count = if self.page == Page::Custom {
-            self.tools.len().saturating_sub(BUILTIN_COUNT)
-        } else {
-            BUILTIN_COUNT
-        };
-        count.saturating_sub(1) / PAGE_SIZE
-    }
-
     pub fn reveal_home_tool(&mut self, tool: usize) {
         if let Some(slot) = self.home_tools().iter().position(|&i| i == tool) {
-            self.set_home_page(slot / PAGE_SIZE);
+            let top = slot / self.home_columns * HOME_ROW;
+            self.home_scroll = self
+                .home_scroll
+                .min(top)
+                .max((top + HOME_ROW).saturating_sub(self.home_view));
         }
     }
 
-    pub fn scroll_home_tools(&mut self, delta: isize) -> bool {
-        let current = self.home_page();
-        let page = current
-            .saturating_add_signed(delta)
-            .min(self.last_home_page());
-        if page == current {
-            return false;
+    /// Scroll position of the current page: pixels on the home page, rows elsewhere.
+    pub fn page_offset(&mut self) -> &mut usize {
+        match self.page {
+            Page::Home => &mut self.home_scroll,
+            Page::Project => &mut self.projects.row_offset,
+            _ => &mut self.scroll,
         }
-        self.set_home_page(page);
-        self.focus = self
-            .home_tools()
-            .get(page * PAGE_SIZE)
-            .copied()
-            .map(Action::Tool);
-        true
+    }
+
+    pub fn tooltip_text(&self, action: Action) -> Option<String> {
+        match action {
+            Action::GlobalHelp(_) => Some(global_hint().into()),
+            Action::Quick(i) if self.global(i).is_some() => Some(format!(
+                "{} · {}",
+                VersionSource::Global.label(),
+                global_hint()
+            )),
+            Action::Home | Action::Project | Action::Log | Action::Settings if self.rail => {
+                Some(self.control_name(action))
+            }
+            _ => None,
+        }
     }
 
     pub fn legacy_builtin(&self, i: usize) -> bool {
@@ -1321,12 +1349,10 @@ impl App {
         match a {
             Manage(command) => self.manage(command),
             Field(_) => self.active_edit = Some(a),
-            Home | Custom | Project | Settings | Back => {
+            Home | Project | Settings | Back => {
                 let page = match a {
                     Project => Page::Project,
                     Back if self.detail_from_project => Page::Project,
-                    Back if !self.tools[self.tool].official() => Page::Custom,
-                    Custom => Page::Custom,
                     Settings => Page::Settings,
                     _ => Page::Home,
                 };
@@ -1349,17 +1375,13 @@ impl App {
                     (Back, _) => Tool(self.tool),
                     _ => a,
                 });
-                if a == Back && matches!(page, Page::Home | Page::Custom) {
+                if a == Back && page == Page::Home {
                     self.reveal_home_tool(self.tool);
                 }
                 self.detail_from_project = false;
                 self.scroll = 0;
             }
-            Quick(i)
-                if i < self.tools.len()
-                    && matches!(self.page, Page::Home | Page::Custom)
-                    && !self.local_loading =>
-            {
+            Quick(i) if i < self.tools.len() && self.page == Page::Home && !self.local_loading => {
                 self.clear_status();
                 self.tool = i;
                 self.official = false;
@@ -1383,11 +1405,21 @@ impl App {
             ),
             Tool(_) => {}
             Pick => self.open(Modal::Pick),
-            PreviousTools | NextTools if matches!(self.page, Page::Home | Page::Custom) => {
-                let delta = if a == NextTools { 1 } else { -1 };
-                self.scroll_home_tools(delta);
+            Filter(filter) => {
+                self.tool_filter = filter;
+                self.home_scroll = 0;
             }
-            PreviousTools | NextTools => {}
+            FindTool | ClearFind => {
+                if self.page != Page::Home {
+                    self.apply(Home);
+                }
+                if a == ClearFind {
+                    self.tool_query.clear();
+                    self.home_scroll = 0;
+                }
+                self.focus = Some(FindTool);
+                self.active_edit = self.focus;
+            }
             Local | Official => {
                 if self.official == (a == Official)
                     || a == Official && !self.tools[self.tool].official()
@@ -1424,9 +1456,7 @@ impl App {
                     self.open(Modal::UndoGlobal);
                 }
             }
-            Import if !self.tools[self.tool].official() => {
-                self.manage(custom::Manage::Import)
-            }
+            Import if !self.tools[self.tool].official() => self.manage(custom::Manage::Import),
             Import => {
                 self.zip.clear();
                 self.hash.clear();
@@ -1458,9 +1488,7 @@ impl App {
                     self.clear_status();
                 }
                 self.load_local(LocalUpdate::Refresh);
-                if self.page != Page::Custom {
-                    self.read_catalogs();
-                }
+                self.read_catalogs();
                 if self.page == Page::Settings {
                     self.load_settings();
                 }
@@ -1499,10 +1527,6 @@ impl App {
                         self.apply(InstallProject);
                     }
                 }
-            }
-            ProjectUp | ProjectDown => {
-                let delta = if a == ProjectUp { -1 } else { 1 };
-                self.scroll_project_tools(delta);
             }
             Draft if !self.projects.busy() && !self.local_loading => {
                 self.reset_draft();
@@ -1977,6 +2001,10 @@ impl App {
                 self.rows_revision += 1;
                 self.scroll = 0
             }
+            Action::FindTool if self.tool_query != s => {
+                self.tool_query = s;
+                self.home_scroll = 0;
+            }
             Action::Field(field) => self.custom_input(field, s),
             Action::Rules => self.rule_edit = s,
             Action::LaunchExe => self.shortcuts.executable = s,
@@ -1994,6 +2022,7 @@ impl App {
     pub fn value(&self, a: Action) -> &str {
         match a {
             Action::Search => &self.filter,
+            Action::FindTool => &self.tool_query,
             Action::Field(field) => self.custom.value(field),
             Action::Rules => &self.rule_edit,
             Action::LaunchExe => &self.shortcuts.executable,
@@ -2038,13 +2067,14 @@ impl App {
     pub fn control_name(&self, id: Action) -> String {
         use Action::*;
         match id {
-            Home => choose("Local tools", "本机工具"),
-            Custom => choose("Custom tools", "自定义工具"),
+            Home => choose("Tools", "工具"),
+            Filter(ToolFilter::All) => choose("All tools", "全部工具"),
+            Filter(ToolFilter::Builtin) => choose("Built-in tools", "内置工具"),
+            Filter(ToolFilter::Custom) => choose("Custom tools", "自定义工具"),
+            FindTool => choose("Search tools or versions", "搜索工具或版本"),
+            ClearFind => choose("Clear search", "清除搜索"),
             Manage(cmd) => cmd.label(),
             Field(field) => field.label(),
-            Back if !self.detail_from_project && !self.tools[self.tool].official() => {
-                choose("Back to custom tools", "返回自定义工具")
-            }
             Project => choose("Project", "项目"),
             Settings => choose("Settings", "设置"),
             Min => choose("Minimize", "最小化"),
@@ -2052,11 +2082,9 @@ impl App {
             Close => choose("Close window", "关闭窗口"),
             Refresh => choose("Refresh", "刷新"),
             RefreshOfficial => choose("Refresh releases", "刷新版本库"),
-            PreviousTools => choose("Previous tools", "上一组工具"),
-            NextTools => choose("Next tools", "下一组工具"),
             Pick => choose("Install version", "安装版本"),
             Back if self.detail_from_project => choose("Back to project", "返回项目"),
-            Back => choose("Back to local tools", "返回本机工具"),
+            Back => choose("Back to tools", "返回工具"),
             Import => choose("Import package", "导入安装包"),
             Local => choose("Installed", "已安装"),
             Official => choose("Releases", "版本库"),
@@ -2152,8 +2180,6 @@ impl App {
             ProjectDiagnostic => choose("View project errors", "查看项目错误详情"),
             CopyProjectDiagnostic if self.showing_inline(id) => choose("Copied", "已复制"),
             CopyProjectDiagnostic => choose("Copy error details", "复制错误详情"),
-            ProjectUp => choose("Scroll tools up", "向上滚动工具列表"),
-            ProjectDown => choose("Scroll tools down", "向下滚动工具列表"),
             Address if self.projects.picking_executable => {
                 choose("Folder or .exe path", "目录或 .exe 路径")
             }
@@ -2513,16 +2539,41 @@ mod tests {
                 "node", "python", "gradle", "bun", "java", "go", "maven", "pnpm"
             ]
         );
-        assert_eq!(app.home_page(), 0);
         assert_eq!(app.focus, Some(Action::Tool(1)));
-        assert!(app.scroll_home_tools(1));
-        assert_eq!(app.focus, Some(Action::Tool(0)));
         app.apply(Action::Tool(6));
         assert_eq!(app.tools[app.tool].id, "pnpm");
         assert!(app.official && app.catalog().is_some());
         app.apply(Action::Back);
-        assert_eq!(app.home_page(), 1);
         assert_eq!(app.focus, Some(Action::Tool(6)));
+        // The last row is fully visible after returning.
+        assert_eq!(app.home_scroll + app.home_view, 4 * HOME_ROW);
+    }
+
+    #[test]
+    fn tools_home_search_matches_names_aliases_and_local_versions() {
+        let mut app = App::new(Err("fixture".into()), Err("fixture".into()), false);
+        app.update_local(local(&["21.0.9", "17.0.2"], None));
+        let mut find = |query: &str| {
+            app.input(Action::FindTool, query.into());
+            app.home_tools()
+                .into_iter()
+                .map(|i| (app.tools[i].id.clone(), app.found_versions(i).join(",")))
+                .collect::<Vec<_>>()
+        };
+        let row = |id: &str, versions: &str| (id.to_owned(), versions.to_owned());
+        assert_eq!(find("JDK"), [row("java", "")]);
+        assert_eq!(find("mvn"), [row("maven", "")]);
+        assert_eq!(find("21"), [row("java", "21.0.9")]);
+        assert_eq!(find(" java 17 "), [row("java", "17.0.2")]);
+        assert!(find("node 17").is_empty());
+
+        app.apply(Action::Settings);
+        app.apply(Action::ClearFind);
+        assert_eq!(app.page, Page::Home);
+        assert_eq!(app.active_edit, Some(Action::FindTool));
+        assert_eq!(app.home_tools().len(), BUILTIN_COUNT);
+        app.apply(Action::Filter(ToolFilter::Custom));
+        assert!(app.home_tools().is_empty());
     }
 
     #[test]
@@ -3018,16 +3069,16 @@ mod tests {
             .unwrap()
             .insert("c++".into(), BTreeMap::new());
         app.update_local(fixture);
-        app.apply(Action::Custom);
-        assert_eq!(app.last_home_page(), 0);
+        app.apply(Action::Filter(ToolFilter::Custom));
+        assert_eq!(app.home_tools(), [BUILTIN_COUNT]);
         app.apply(Action::Tool(BUILTIN_COUNT));
         app.apply(Action::Official);
         assert!(!app.official);
         assert_eq!(app.tools[app.tool].id, "c++");
         app.apply(Action::Back);
-        assert_eq!(app.page, Page::Custom);
+        assert_eq!(app.page, Page::Home);
         assert_eq!(app.focus, Some(Action::Tool(BUILTIN_COUNT)));
-        assert_eq!(app.home_page(), 0);
+        assert_eq!(app.home_scroll, 0);
     }
 
     #[test]

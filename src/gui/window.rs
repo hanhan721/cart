@@ -10,6 +10,7 @@ use cart::choose;
 use model::{Action, App, BUILTIN_COUNT, Modal, Page};
 use paint::*;
 use std::{
+    cell::Cell,
     mem::zeroed,
     ptr::{null, null_mut},
     time::{Duration, Instant},
@@ -152,7 +153,39 @@ fn copy_text(owner: HWND, text: &str) -> bool {
         copied
     }
 }
+thread_local! {
+    // Set only while Windows runs its own message loop to move or resize the window.
+    static DRAGGED: Cell<bool> = const { Cell::new(false) };
+    static WINDOW: Cell<*mut Window> = const { Cell::new(null_mut()) };
+}
 unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
+    match m {
+        WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => {
+            DRAGGED.set(m == WM_ENTERSIZEMOVE);
+            // Windows may have resized the window after its last size message.
+            PostMessageW(h, REFLOW, 0, 0);
+            return 0;
+        }
+        // That loop dispatches posted messages here instead of to the main loop, which
+        // would lose them. The main loop is waiting in DispatchMessageW at this point,
+        // so nothing else is using the window state.
+        REFLOW | EDITED | CLICKED | TASK_CLOSE | FOLDER_READY | WM_TIMER if DRAGGED.get() => {
+            let window = WINDOW.get();
+            if !window.is_null() {
+                DRAGGED.set(false);
+                (*window).handle(&MSG {
+                    hwnd: h,
+                    message: m,
+                    wParam: w,
+                    lParam: l,
+                    ..zeroed()
+                });
+                DRAGGED.set(true);
+            }
+            return 0;
+        }
+        _ => {}
+    }
     let p = GetWindowLongPtrW(h, GWLP_USERDATA) as *const Surface;
     let surf = p.as_ref();
     match m {
@@ -301,10 +334,10 @@ struct Transition {
 // hover needs its final frame just as much as the newly hovered control.
 fn hover_region(a: &App, dpi: u32, width: i32, height: i32) -> Option<RECT> {
     if a.modal.is_some()
-        || matches!(a.hover, Some(Action::PathLink(_) | Action::GlobalHelp(_)))
-        || a.hover_anim
-            .keys()
-            .any(|id| matches!(id, Action::PathLink(_) | Action::GlobalHelp(_)))
+        || a.hover
+            .iter()
+            .chain(a.hover_anim.keys())
+            .any(|&id| matches!(id, Action::PathLink(_)) || a.tooltip_text(id).is_some())
         || a.active_edit.is_some()
         || a.pressed.is_some()
         || !a.press_anim.is_empty()
@@ -422,7 +455,7 @@ struct Window {
 }
 #[derive(Clone, Copy)]
 enum ScrollbarGrab {
-    Version(f32),
+    Page(f32),
     Overlay(f32),
 }
 // Keep a real Win32 BUTTON for each action. The parent paints their shared
@@ -619,7 +652,7 @@ impl Window {
         }
         self.a.hits.clear();
         self.a.edit = None;
-        self.a.version_scrollbar = None;
+        self.a.page_scrollbar = None;
         self.a.overlay_scrollbar = None;
         let modal = self.a.modal;
         let popup = matches!(
@@ -653,8 +686,7 @@ impl Window {
             let slide = self.transition.as_ref().is_some_and(|tr| {
                 matches!(
                     (tr.from, tr.to),
-                    (Page::Home | Page::Custom, Page::Detail)
-                        | (Page::Detail, Page::Home | Page::Custom)
+                    (Page::Home, Page::Detail) | (Page::Detail, Page::Home)
                 )
             });
             if let Some(tr) = &self.transition {
@@ -690,11 +722,7 @@ impl Window {
             }
             ui.page();
             if modal == Some(Modal::Folder) {
-                self.folder_anchor =
-                    ui.a.hits
-                        .iter()
-                        .find(|(action, _)| *action == Action::Folder)
-                        .map(|(_, b)| *b);
+                self.folder_anchor = Some(area);
             }
             if elapsed < 1. && !slide {
                 d.box_(area, 0., with_alpha(BG, ((1. - eased) * 220.) as u8), 0);
@@ -704,7 +732,7 @@ impl Window {
             if elapsed < 1.
                 && let Some(tr) = &self.transition
                 && tr.from == Page::Detail
-                && matches!(tr.to, Page::Home | Page::Custom)
+                && tr.to == Page::Home
             {
                 let src = r(
                     area.x * scale,
@@ -949,12 +977,13 @@ impl Window {
         }
         self.a.links.clear();
         self.read_edit();
-        if id == Action::Clear {
+        if matches!(id, Action::Clear | Action::ClearFind) {
             self.end_edit();
         }
         if !matches!(
             id,
             Action::Search
+                | Action::FindTool
                 | Action::Rules
                 | Action::Address
                 | Action::LaunchName
@@ -1125,6 +1154,7 @@ impl Window {
             Some(
                 Action::PathLink(_)
                 | Action::Search
+                | Action::FindTool
                 | Action::Address
                 | Action::Version
                 | Action::Field(_)
@@ -1145,10 +1175,10 @@ impl Window {
             None
         }
     }
-    unsafe fn scroll_versions(&mut self, offset: usize) {
-        if self.a.scroll != offset {
+    unsafe fn scroll_page(&mut self, offset: usize) {
+        if *self.a.page_offset() != offset {
             let focused = !GetFocus().is_null();
-            self.a.scroll = offset;
+            *self.a.page_offset() = offset;
             self.render();
             self.refresh_hover();
             self.arm();
@@ -1200,14 +1230,14 @@ impl Window {
     }
     unsafe fn drag_scrollbar(&mut self, y: f32) {
         match self.scrollbar_grab {
-            Some(ScrollbarGrab::Version(grab)) => {
+            Some(ScrollbarGrab::Page(grab)) => {
                 let offset = self
                     .a
-                    .version_scrollbar
+                    .page_scrollbar
                     .as_ref()
                     .map(|bar| bar.offset_at(y, grab));
                 if let Some(offset) = offset {
-                    self.scroll_versions(offset);
+                    self.scroll_page(offset);
                 }
             }
             Some(ScrollbarGrab::Overlay(grab)) => {
@@ -1454,7 +1484,7 @@ impl Window {
                     self.a.links.clear();
                     self.redraw_link(id);
                 }
-                let grab_at = |bar: &model::VersionScrollbar| {
+                let grab_at = |bar: &model::Scrollbar| {
                     if bar.thumb.contains(x, y) {
                         y - bar.thumb.y
                     } else {
@@ -1463,10 +1493,10 @@ impl Window {
                 };
                 let grab = self
                     .a
-                    .version_scrollbar
+                    .page_scrollbar
                     .as_ref()
                     .filter(|bar| bar.track.contains(x, y))
-                    .map(|bar| ScrollbarGrab::Version(grab_at(bar)))
+                    .map(|bar| ScrollbarGrab::Page(grab_at(bar)))
                     .or_else(|| {
                         self.a
                             .overlay_scrollbar
@@ -1567,9 +1597,14 @@ impl Window {
                     && self.a.links.scroll(id, -steps as isize)
                 {
                     self.redraw_link(id);
-                } else if let Some(bar) = &self.a.version_scrollbar {
-                    let offset = self.a.scroll.saturating_add_signed(-steps as isize);
-                    self.scroll_versions(offset.min(bar.max_offset));
+                } else if let Some(bar) = &self.a.page_scrollbar {
+                    let max = bar.max_offset;
+                    let step = if self.a.page == Page::Home { 83 } else { 1 };
+                    let offset = self
+                        .a
+                        .page_offset()
+                        .saturating_add_signed(-steps as isize * step);
+                    self.scroll_page(offset.min(max));
                 } else if self.a.modal.is_some() && self.a.overlay_max_scroll != 0 {
                     let offset = self
                         .a
@@ -1583,21 +1618,24 @@ impl Window {
                         self.render();
                         self.refresh_hover();
                     }
-                } else if self.a.modal.is_none() && self.a.page == Page::Project {
-                    self.a.scroll_project_tools(-steps as isize);
-                    self.render();
-                    self.refresh_hover();
-                } else if self.a.modal.is_none()
-                    && matches!(self.a.page, Page::Home | Page::Custom)
-                    && self.a.scroll_home_tools(-steps as isize)
-                {
-                    self.render();
-                    self.refresh_hover();
                 }
             }
             WM_KEYDOWN => {
                 let key = msg.wParam as u16;
                 self.a.keyboard = true;
+                if key == VK_K
+                    && GetKeyState(VK_CONTROL as i32) < 0
+                    && GetKeyState(VK_MENU as i32) >= 0
+                    && self.a.modal.is_none()
+                {
+                    if self.editing != Some(Action::FindTool) {
+                        self.activate(Action::FindTool);
+                    }
+                    if !self.editor.is_null() {
+                        SendMessageW(self.editor, EM_SETSEL as u32, 0, -1);
+                    }
+                    return true;
+                }
                 if key == VK_DELETE
                     && self.a.modal == Some(Modal::Projects)
                     && let Some(Action::Choice(i)) = self.a.focus
@@ -1648,6 +1686,10 @@ impl Window {
                     }
                     if self.a.modal.is_some() {
                         self.activate(Action::Cancel)
+                    } else if self.editing == Some(Action::FindTool)
+                        && !self.a.tool_query.is_empty()
+                    {
+                        self.activate(Action::ClearFind)
                     } else if editor {
                         self.a.active_edit = None;
                         self.render();
@@ -1668,6 +1710,13 @@ impl Window {
                     self.read_edit();
                     if self.editing == Some(Action::Address) {
                         self.activate(Action::Locate);
+                        return true;
+                    }
+                    if self.editing == Some(Action::FindTool)
+                        && !self.a.tool_query.trim().is_empty()
+                        && let Some(&tool) = self.a.home_tools().first()
+                    {
+                        self.activate(Action::Tool(tool));
                         return true;
                     }
                     if matches!(
@@ -1793,12 +1842,14 @@ impl Window {
                     })
                     && matches!(key, VK_UP | VK_DOWN | VK_HOME | VK_END)
                 {
-                    let index = match key {
+                    let order = self.a.project_tools();
+                    let slot = order.iter().position(|&tool| tool == i).unwrap_or(0);
+                    let index = order[match key {
                         VK_HOME => 0,
-                        VK_END => self.a.tools.len() - 1,
-                        VK_UP => i.saturating_sub(1),
-                        _ => (i + 1).min(self.a.tools.len() - 1),
-                    };
+                        VK_END => order.len() - 1,
+                        VK_UP => slot.saturating_sub(1),
+                        _ => (slot + 1).min(order.len() - 1),
+                    }];
                     self.a.reveal_project_tool(index);
                     self.a.focus = Some(self.a.project_picker_action(index));
                     self.render();
@@ -1806,8 +1857,7 @@ impl Window {
                     return true;
                 }
                 let picking_tool = self.a.modal == Some(Modal::Pick);
-                let on_tools =
-                    self.a.modal.is_none() && matches!(self.a.page, Page::Home | Page::Custom);
+                let on_tools = self.a.modal.is_none() && self.a.page == Page::Home;
                 if !editor
                     && (picking_tool || on_tools)
                     && let Some(Action::Tool(i)) = self.a.focus
@@ -1820,9 +1870,10 @@ impl Window {
                     };
                     if let Some(slot) = order.iter().position(|&tool| tool == i) {
                         let last = order.len() - 1;
+                        let columns = if on_tools { self.a.home_columns } else { 2 };
                         let next = match key {
-                            VK_UP => slot.saturating_sub(2),
-                            VK_DOWN => (slot + 2).min(last),
+                            VK_UP => slot.saturating_sub(columns),
+                            VK_DOWN => (slot + columns).min(last),
                             VK_LEFT => slot.saturating_sub(1),
                             VK_RIGHT => (slot + 1).min(last),
                             VK_HOME => 0,
@@ -1864,31 +1915,42 @@ impl Window {
                             (i as isize + if backwards { -1 } else { 1 })
                                 .rem_euclid(ids.len() as isize) as usize
                         });
-                        let card_control = |id| matches!(id, Action::Tool(_) | Action::Quick(_));
+                        // Only visible cards are in the tab order, so step into the hidden ones.
+                        let card = |id| match id {
+                            Some(
+                                Action::Tool(i)
+                                | Action::Quick(i)
+                                | Action::Manage(model::Manage::Menu(i)),
+                            ) if on_tools => Some(i),
+                            _ => None,
+                        };
                         if key == VK_TAB
-                            && on_tools
-                            && self.a.page == Page::Home
-                            && self.a.focus.is_some_and(card_control)
-                            && !card_control(ids[next])
-                            && self.a.scroll_home_tools(if backwards { -1 } else { 1 })
+                            && let Some(i) = card(self.a.focus)
+                            && card(Some(ids[next])).is_none()
                         {
-                            self.render();
-                            if backwards {
-                                self.a.focus = self
-                                    .a
-                                    .hits
-                                    .iter()
-                                    .rev()
-                                    .find_map(|&(id, _)| card_control(id).then_some(id));
+                            let order = self.a.home_tools();
+                            let slot = order.iter().position(|&tool| tool == i);
+                            let hidden = slot
+                                .and_then(|slot| {
+                                    slot.checked_add_signed(if backwards { -1 } else { 1 })
+                                })
+                                .and_then(|slot| order.get(slot));
+                            if let Some(&tool) = hidden {
+                                self.a.focus = Some(Action::Tool(tool));
+                                self.a.reveal_home_tool(tool);
                                 self.render();
+                                self.restore_focus();
+                                return true;
                             }
-                            self.restore_focus();
-                            return true;
+                        }
+                        if let Some(i) = card(Some(ids[next])) {
+                            self.a.reveal_home_tool(i);
                         }
                         self.a.focus = Some(ids[next]);
                         if matches!(
                             ids[next],
                             Action::Search
+                                | Action::FindTool
                                 | Action::Address
                                 | Action::Field(_)
                                 | Action::Version
@@ -1945,10 +2007,10 @@ pub fn run() {
         let dpi = GetDpiForSystem();
         let mut work: RECT = zeroed();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0);
-        let width = ((900 * dpi / 96) as i32)
+        let width = ((1160 * dpi / 96) as i32)
             .min(work.right - work.left)
             .max((600 * dpi / 96) as i32);
-        let height = ((590 * dpi / 96) as i32)
+        let height = ((700 * dpi / 96) as i32)
             .min(work.bottom - work.top)
             .max((455 * dpi / 96) as i32);
         let h = CreateWindowExW(
@@ -2026,12 +2088,15 @@ pub fn run() {
         ShowWindow(h, SW_SHOW);
         win.schedule_work();
         let mut msg = zeroed();
+        let window = &raw mut win;
+        WINDOW.set(window);
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            if !win.handle(&msg) {
+            if !(*window).handle(&msg) {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
         }
+        WINDOW.set(null_mut());
         if !win.font.is_null() {
             DeleteObject(win.font);
         }

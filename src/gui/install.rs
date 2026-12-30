@@ -185,12 +185,11 @@ impl App {
                 .take(self.version_rows)
                 .any(|v| self.just_installed(self.tool, v) && self.is_installed(self.tool, v)),
             Page::Project => self
-                .tools
-                .iter()
-                .enumerate()
+                .project_tools()
+                .into_iter()
                 .skip(self.projects.row_offset)
                 .take(self.projects.visible_rows)
-                .any(|(i, _)| {
+                .any(|i| {
                     let row = self.resolution(i);
                     row.status == VersionStatus::Installed
                         && row.version.is_some_and(|v| self.just_installed(i, v))
