@@ -6,7 +6,8 @@ use cart::gui_service::project_launch::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-pub const SHORTCUT_ROWS: usize = 5;
+#[path = "project_launch_icons.rs"]
+mod icons;
 
 #[derive(Default)]
 pub(super) struct ShortcutPreferences {
@@ -29,13 +30,13 @@ pub(super) enum Reply {
         BTreeMap<Target, Detected>,
         Result<ShortcutPreferences, String>,
     ),
-    Saved(Result<(ShortcutPreferences, Option<Target>), String>, bool),
+    Saved(Result<(ShortcutPreferences, Option<Target>), String>),
     Opened(
         PathBuf,
         String,
         Result<(Mode, Result<ShortcutPreferences, String>), String>,
     ),
-    Terminal(PathBuf, Result<(), String>),
+    Icons(icons::Icons),
 }
 
 pub struct Shortcuts {
@@ -43,7 +44,10 @@ pub struct Shortcuts {
     preferences: ShortcutPreferences,
     pub selected: Target,
     pub working: bool,
-    pub terminal_working: bool,
+    pub icons: icons::Icons,
+    pub removing: Option<Target>,
+    pub restoring: bool,
+    pub direct_path: bool,
     pub edit_target: Option<Target>,
     pub edit_name: String,
     pub executable: String,
@@ -57,7 +61,10 @@ impl Default for Shortcuts {
             preferences: ShortcutPreferences::default(),
             selected: Target::Explorer,
             working: false,
-            terminal_working: false,
+            icons: icons::Icons::new(),
+            removing: None,
+            restoring: false,
+            direct_path: false,
             edit_target: None,
             edit_name: String::new(),
             executable: String::new(),
@@ -92,33 +99,30 @@ impl Shortcuts {
     }
 
     pub fn last(&self, project: &Path) -> Option<Target> {
-        self.preferences
-            .settings
-            .last(project)
-            .filter(|target| self.mode(*target).is_some())
+        self.preferences.settings.last(project).filter(|target| {
+            !self.preferences.settings.hidden(*target) && self.mode(*target).is_some()
+        })
     }
 
-    pub fn targets(&self, setup: bool) -> Vec<Target> {
+    pub fn targets(&self, hidden: bool) -> Vec<Target> {
         Target::ALL
             .into_iter()
             .chain(self.preferences.settings.custom_targets())
-            .filter(|target| setup || self.mode(*target).is_some())
+            .filter(|&t| self.preferences.settings.hidden(t) == hidden && self.mode(t).is_some())
             .collect()
     }
-
-    pub fn editing_custom(&self) -> bool {
-        self.edit_target.is_none_or(Target::is_custom)
-    }
-
-    pub fn environment(&self) -> bool {
-        self.preferences.settings.uses_environment(self.selected)
-    }
-
-    pub fn detected_path(&self) -> Option<String> {
-        if let Some(Detected::Executable(path) | Detected::AppOnly(path)) =
-            self.edit_target.and_then(|target| self.detected(target))
+    pub fn executable_path(&self) -> Option<&Path> {
+        let manual = self.executable.trim().trim_matches('"');
+        if !manual.is_empty() {
+            return Some(Path::new(manual));
+        }
+        if let Some(
+            Detected::Executable(path)
+            | Detected::AppOnly(path)
+            | Detected::Claude { launcher: path, .. },
+        ) = self.edit_target.and_then(|target| self.detected(target))
         {
-            return Some(path.display().to_string());
+            return Some(path);
         }
         None
     }
@@ -129,8 +133,20 @@ impl App {
         self.shortcuts.working = true;
         self.error.clear();
         let sender = self.sender.clone();
+        let previous = self.shortcuts.detected.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(WorkResult::Shortcut(job()));
+            let reply = job();
+            let sources = match &reply {
+                Reply::Detected(detected, Ok(prefs)) => Some((detected, prefs)),
+                Reply::Saved(Ok((prefs, _))) => previous.as_ref().map(|detected| (detected, prefs)),
+                _ => None,
+            };
+            if let Some((detected, prefs)) = sources {
+                let _ = sender.send(WorkResult::Shortcut(Reply::Icons(icons::load(
+                    detected, prefs,
+                ))));
+            }
+            let _ = sender.send(WorkResult::Shortcut(reply));
         });
     }
 
@@ -144,19 +160,24 @@ impl App {
         self.shortcuts.last(self.projects.directory.as_ref().ok()?)
     }
 
-    fn focus_shortcut(&mut self, selected: Target) {
-        let targets = self
-            .shortcuts
-            .targets(self.modal == Some(Modal::ShortcutSetup));
+    fn focus_shortcut(&mut self, selected: Option<Target>) {
+        self.shortcuts.removing = None;
+        self.shortcuts.restoring = false;
+        let targets = self.shortcuts.targets(false);
+        if targets.is_empty() {
+            self.focus = Some(Action::LaunchAdd);
+            self.overlay_scroll = 0;
+            return;
+        }
         let index = targets
             .iter()
-            .position(|target| *target == selected)
+            .position(|&t| Some(t) == selected)
             .unwrap_or(0);
         self.shortcuts.selected = targets[index];
         self.overlay_scroll = self
             .overlay_scroll
-            .min(index / 2)
-            .max((index / 2 + 1).saturating_sub(SHORTCUT_ROWS));
+            .min(index)
+            .max((index + 1).saturating_sub(5));
         self.focus = Some(Action::LaunchTarget(self.shortcuts.selected));
     }
 
@@ -165,7 +186,7 @@ impl App {
             return;
         }
         self.open(Modal::Shortcuts);
-        self.focus_shortcut(self.last_shortcut().unwrap_or(Target::Explorer));
+        self.focus_shortcut(self.last_shortcut());
         self.initialize_shortcuts();
     }
 
@@ -184,23 +205,44 @@ impl App {
     }
 
     pub(super) fn select_shortcut(&mut self, target: Target) {
-        if matches!(self.modal, Some(Modal::Shortcuts | Modal::ShortcutSetup))
-            && !self.shortcuts.working
-        {
-            self.shortcuts.selected = target;
-            self.error.clear();
-        }
-    }
-
-    pub(super) fn show_shortcut_setup(&mut self) {
-        if self.modal == Some(Modal::Shortcuts) && !self.shortcuts.working {
-            self.back_to_shortcut_setup();
-        }
-    }
-
-    pub(super) fn edit_shortcut(&mut self, target: Option<Target>) {
-        if self.modal != Some(Modal::ShortcutSetup) || self.shortcuts.working {
+        if self.modal != Some(Modal::Shortcuts) || self.shortcuts.working {
             return;
+        }
+        if self.shortcuts.restoring {
+            self.change_shortcut_visibility(target, false);
+        } else {
+            self.launch_shortcut(target);
+        }
+    }
+
+    pub(super) fn change_shortcut_visibility(&mut self, target: Target, remove: bool) {
+        if self.modal != Some(Modal::Shortcuts) || self.shortcuts.working {
+            return;
+        }
+        if !remove && target.is_custom() {
+            return;
+        }
+        self.shortcuts.removing = None;
+        self.shortcut_job(move || {
+            let result = if target.is_custom() {
+                Preferences::remove_custom(target)
+            } else {
+                Preferences::set_hidden(target, remove)
+            };
+            Reply::Saved(
+                result
+                    .map(|prefs| (prefs.into(), (!remove).then_some(target)))
+                    .map_err(|e| e.to_string()),
+            )
+        });
+    }
+    pub(super) fn edit_shortcut(&mut self, target: Option<Target>, direct_path: bool) {
+        if self.modal != Some(Modal::Shortcuts) || self.shortcuts.working {
+            return;
+        }
+        self.shortcuts.removing = None;
+        if let Some(target) = target {
+            self.shortcuts.selected = target;
         }
         self.shortcuts.edit_target = target;
         self.shortcuts.edit_name = target
@@ -217,20 +259,24 @@ impl App {
             .and_then(|entry| serde_json::to_string_pretty(&entry.arguments).ok())
             .unwrap_or_default()
             .replace('\n', "\r\n");
+        if direct_path {
+            self.show_folders();
+            return;
+        }
         self.open(Modal::ShortcutSettings);
-        self.focus = Some(if self.shortcuts.editing_custom() {
-            Action::LaunchName
-        } else {
-            Action::LaunchExe
-        });
+        self.focus = Some(Action::LaunchName);
         self.active_edit = self.focus;
     }
 
     pub(super) fn save_shortcut(&mut self, reset: bool) {
-        if self.modal != Some(Modal::ShortcutSettings)
-            || self.shortcuts.working
-            || reset && self.shortcuts.edit_target.is_none()
+        if self.shortcuts.working
+            || reset && self.shortcuts.edit_target.is_none_or(Target::is_custom)
         {
+            return;
+        }
+        if self.projects.picking_executable && self.shortcuts.direct_path {
+            self.back_to_shortcuts();
+        } else if self.modal != Some(Modal::ShortcutSettings) {
             return;
         }
         let target = self.shortcuts.edit_target;
@@ -239,68 +285,23 @@ impl App {
         let arguments = self.shortcuts.arguments.clone();
         self.shortcut_job(move || {
             let result = (|| {
-                let config = if reset {
-                    None
+                let (prefs, selected) = if let Some(preset) = target.filter(|t| !t.is_custom()) {
+                    let config = if reset {
+                        None
+                    } else {
+                        Some(Override::parse(&executable, "")?)
+                    };
+                    (Preferences::set_executable(preset, config)?, Some(preset))
                 } else {
-                    Some(Override::parse(
-                        &executable,
-                        if target.is_none_or(Target::is_custom) {
-                            &arguments
-                        } else {
-                            ""
-                        },
-                    )?)
-                };
-                let (prefs, selected) = match (target, config) {
-                    (Some(target @ Target::Custom(_)), None) => {
-                        (Preferences::remove_custom(target)?, None)
-                    }
-                    (Some(target), None) => {
-                        (Preferences::set_executable(target, None)?, Some(target))
-                    }
-                    (Some(target), Some(config)) if !target.is_custom() => (
-                        Preferences::set_executable(target, Some(config))?,
-                        Some(target),
-                    ),
-                    (target, Some(config)) => {
-                        let (prefs, target) = Preferences::save_custom(target, &name, config)?;
-                        (prefs, Some(target))
-                    }
-                    (None, None) => unreachable!("new custom apps cannot be reset"),
+                    let config = Override::parse(&executable, &arguments)?;
+                    let (prefs, target) = Preferences::save_custom(target, &name, config)?;
+                    (prefs, Some(target))
                 };
                 Ok::<_, Box<dyn std::error::Error>>((prefs.into(), selected))
             })()
             .map_err(|error| error.to_string());
-            Reply::Saved(result, true)
+            Reply::Saved(result)
         });
-    }
-
-    pub(super) fn toggle_shortcut_environment(&mut self) {
-        let target = self.shortcuts.selected;
-        if self.modal != Some(Modal::Shortcuts)
-            || self.shortcuts.working
-            || !self
-                .shortcuts
-                .mode(target)
-                .is_some_and(Mode::accepts_environment)
-        {
-            return;
-        }
-        let enable = !self.shortcuts.environment();
-        self.shortcut_job(move || {
-            Reply::Saved(
-                Preferences::set_environment(target, enable)
-                    .map(|prefs| (prefs.into(), Some(target)))
-                    .map_err(|error| error.to_string()),
-                false,
-            )
-        });
-    }
-
-    pub(super) fn open_shortcut(&mut self) {
-        if self.modal == Some(Modal::Shortcuts) {
-            self.launch_shortcut(self.shortcuts.selected);
-        }
     }
 
     pub(super) fn open_last_shortcut(&mut self) {
@@ -324,40 +325,17 @@ impl App {
         let name = self.shortcuts.name(target).to_owned();
         let manual = self.shortcuts.preferences.settings.executable(target);
         let detected = self.shortcuts.detected(target).cloned();
-        let environment = self.shortcuts.preferences.settings.uses_environment(target);
         self.clear_project_notice();
         self.shortcut_job(move || {
-            let result = service::open(
-                target,
-                &project,
-                manual.as_ref(),
-                detected.as_ref(),
-                environment,
-            )
-            .map(|mode| {
-                let saved = Preferences::remember(&project, target)
-                    .map(ShortcutPreferences::from)
-                    .map_err(|error| error.to_string());
-                (mode, saved)
-            })
-            .map_err(|error| error.to_string());
+            let result = service::open(target, &project, manual.as_ref(), detected.as_ref())
+                .map(|mode| {
+                    let saved = Preferences::remember(&project, target)
+                        .map(ShortcutPreferences::from)
+                        .map_err(|error| error.to_string());
+                    (mode, saved)
+                })
+                .map_err(|error| error.to_string());
             Reply::Opened(project, name, result)
-        });
-    }
-
-    pub(super) fn open_project_terminal(&mut self) {
-        if self.modal.is_some() || self.shortcuts.terminal_working {
-            return;
-        }
-        let Ok(project) = self.projects.directory.clone() else {
-            return;
-        };
-        self.shortcuts.terminal_working = true;
-        self.clear_project_notice();
-        let sender = self.sender.clone();
-        std::thread::spawn(move || {
-            let result = cart::project_terminal::open(&project).map_err(|error| error.to_string());
-            let _ = sender.send(WorkResult::Shortcut(Reply::Terminal(project, result)));
         });
     }
 
@@ -378,23 +356,25 @@ impl App {
                     Ok(preferences) => self.shortcuts.preferences = preferences,
                     Err(error) => self.shortcut_error(error),
                 }
-                if matches!(self.modal, Some(Modal::Shortcuts | Modal::ShortcutSetup)) {
-                    let selected = if initial && self.modal == Some(Modal::Shortcuts) {
-                        self.last_shortcut().unwrap_or(Target::Explorer)
+                if self.modal == Some(Modal::Shortcuts) {
+                    let selected = if initial {
+                        self.last_shortcut()
                     } else {
-                        self.shortcuts.selected
+                        Some(self.shortcuts.selected)
                     };
                     self.focus_shortcut(selected);
                 }
             }
-            Reply::Saved(result, executable) => {
+            Reply::Saved(result) => {
                 self.shortcuts.working = false;
                 match result {
                     Ok((preferences, selected)) => {
                         self.shortcuts.preferences = preferences;
-                        if executable && self.modal == Some(Modal::ShortcutSettings) {
-                            self.shortcuts.selected = selected.unwrap_or(Target::Explorer);
-                            self.back_to_shortcut_setup();
+                        if matches!(self.modal, Some(Modal::ShortcutSettings | Modal::Shortcuts)) {
+                            if self.modal == Some(Modal::ShortcutSettings) {
+                                self.open(Modal::Shortcuts);
+                            }
+                            self.focus_shortcut(selected);
                         }
                     }
                     Err(error) => self.shortcut_error(error),
@@ -436,32 +416,39 @@ impl App {
                     Err(error) => self.shortcut_notice(project, error, true),
                 }
             }
-            Reply::Terminal(project, result) => {
-                self.shortcuts.terminal_working = false;
-                if let Err(error) = result {
-                    self.shortcut_notice(project, error, true);
-                }
-            }
+            Reply::Icons(icons) => self.shortcuts.icons = icons,
         }
     }
 
     fn shortcut_error(&mut self, error: String) {
         self.logs.push(error.clone());
-        if matches!(
-            self.modal,
-            Some(Modal::Shortcuts | Modal::ShortcutSetup | Modal::ShortcutSettings)
-        ) {
+        if matches!(self.modal, Some(Modal::Shortcuts | Modal::ShortcutSettings)) {
             self.error = error;
         }
     }
 
     pub(super) fn back_to_shortcuts(&mut self) {
-        self.open(Modal::Shortcuts);
-        self.focus_shortcut(self.shortcuts.selected);
+        if self.modal != Some(Modal::Shortcuts) {
+            self.open(Modal::Shortcuts);
+        }
+        self.focus_shortcut(Some(self.shortcuts.selected));
     }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    pub(super) fn back_to_shortcut_setup(&mut self) {
-        self.open(Modal::ShortcutSetup);
-        self.focus_shortcut(self.shortcuts.selected);
+    #[test]
+    fn project_app_menu_omits_undetected_apps() {
+        let shortcuts = Shortcuts {
+            detected: Some(BTreeMap::from([
+                (Target::GoLand, Detected::Executable("goland64.exe".into())),
+                (Target::Codex, Detected::Protocol("codex")),
+            ])),
+            ..Shortcuts::default()
+        };
+        let managed = [Target::GoLand, Target::Codex, Target::Explorer];
+        assert!(shortcuts.targets(true).is_empty());
+        assert_eq!(shortcuts.targets(false), managed);
     }
 }

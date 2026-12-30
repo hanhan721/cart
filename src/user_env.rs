@@ -12,6 +12,7 @@ const HKEY_CURRENT_USER: Hkey = 0x8000_0001u32 as i32 as isize as Hkey;
 const HKEY_LOCAL_MACHINE: Hkey = 0x8000_0002u32 as i32 as isize as Hkey;
 const KEY_QUERY_VALUE: u32 = 1;
 const KEY_SET_VALUE: u32 = 2;
+const KEY_ENUMERATE_SUB_KEYS: u32 = 8;
 const REG_SZ: u32 = 1;
 const REG_EXPAND_SZ: u32 = 2;
 const REG_DWORD: u32 = 4;
@@ -43,8 +44,64 @@ pub(crate) fn app_path(executable: &str) -> Option<std::path::PathBuf> {
         })
 }
 
+pub(crate) fn jetbrains_installations() -> Vec<std::path::PathBuf> {
+    let mut paths = Vec::new();
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let Ok(Some(parent)) = Key::open_with(
+            root,
+            r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+            KEY_ENUMERATE_SUB_KEYS,
+        ) else {
+            continue;
+        };
+        let mut name = [0u16; 256];
+        for index in 0.. {
+            let mut len = name.len() as u32;
+            let status = unsafe {
+                RegEnumKeyExW(
+                    parent.0,
+                    index,
+                    name.as_mut_ptr(),
+                    &mut len,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                )
+            };
+            if status != 0 {
+                break;
+            }
+            let subkey = String::from_utf16_lossy(&name[..len as usize]);
+            let Ok(Some(key)) = Key::open_at(parent.0, &subkey) else {
+                continue;
+            };
+            if let Ok(Some(publisher)) = key.get("Publisher")
+                && publisher.text.starts_with("JetBrains")
+                && let Ok(Some(location)) = key.get("InstallLocation")
+            {
+                let path = std::path::PathBuf::from(location.text.trim_matches('"'));
+                if path.is_absolute() {
+                    paths.push(path);
+                }
+            }
+        }
+    }
+    paths
+}
+
 #[link(name = "advapi32")]
 unsafe extern "system" {
+    fn RegEnumKeyExW(
+        key: Hkey,
+        index: u32,
+        name: *mut u16,
+        length: *mut u32,
+        reserved: *mut u32,
+        class: *mut u16,
+        class_length: *mut u32,
+        last_write: *mut c_void,
+    ) -> i32;
     fn RegCreateKeyExW(
         root: Hkey,
         name: *const u16,

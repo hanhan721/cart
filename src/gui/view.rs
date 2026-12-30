@@ -1567,7 +1567,7 @@ impl Ui<'_, '_> {
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default();
         let x = b.x + size + 10.;
-        let width = b.x + b.w - 424. - x;
+        let width = b.x + b.w - 380. - x;
         let font = if tight { Text::DIALOG } else { Text::HEADLINE };
         let title = r(
             x - 5.,
@@ -2265,6 +2265,10 @@ impl Ui<'_, '_> {
                         format_message!("Cannot read folder: {error}", "无法读取：{error}"),
                         DANGER,
                     ),
+                    _ if self.a.projects.picking_executable => (
+                        choose("No subfolders or .exe files.", "没有子目录或 .exe 文件。").into(),
+                        MUTED,
+                    ),
                     _ => (
                         choose(
                             "No subfolders. You can select this folder.",
@@ -2291,22 +2295,55 @@ impl Ui<'_, '_> {
                 .unwrap_or(path.as_os_str())
                 .to_string_lossy();
             let row = r(area.x + 12., area.y + slot as f32 * rh, width, rh - 2.);
-            let action = EnterFolder(id);
+            let file = self.a.projects.tree.is_executable(id);
+            let selected = file && self.a.address_path() == path;
+            let current = file && self.a.shortcuts.executable_path() == Some(path.as_path());
+            let action = if file { FolderRow(id) } else { EnterFolder(id) };
             self.hit(action, row);
-            self.d
-                .box_(row, 9., mix(PAPER, PRIMARY_SOFT, self.hover(action)), 0);
+            self.d.box_(
+                row,
+                9.,
+                if selected {
+                    PRIMARY_SELECTED
+                } else {
+                    mix(PAPER, PRIMARY_SOFT, self.hover(action))
+                },
+                0,
+            );
             let y = row.y + row.h / 2.;
-            self.d
-                .icon("folder", r(row.x + 10., y - 9., 18., 18.), PRIMARY);
+            self.d.icon(
+                if file { "terminal" } else { "folder" },
+                r(row.x + 10., y - 9., 18., 18.),
+                PRIMARY,
+            );
             self.d.label(
-                r(row.x + 40., row.y, row.w - 80., row.h),
+                r(
+                    row.x + 40.,
+                    row.y,
+                    row.w - if current { 148. } else { 80. },
+                    row.h,
+                ),
                 &name,
                 Text::BODY,
                 INK,
                 0,
             );
-            self.d
-                .icon("next", r(row.x + row.w - 26., y - 7., 14., 14.), MUTED);
+            if current {
+                self.d.label(
+                    r(row.x + row.w - 104., row.y, 72., row.h),
+                    choose("Current", "当前配置"),
+                    Text::NOTE,
+                    PRIMARY,
+                    2,
+                );
+            }
+            if !file || selected {
+                self.d.icon(
+                    if file { "check" } else { "next" },
+                    r(row.x + row.w - 26., y - 7., 14., 14.),
+                    MUTED,
+                );
+            }
             self.ring(action, row, 9.);
         }
         self.popover_scrollbar(area, rows, false);
@@ -2316,6 +2353,7 @@ impl Ui<'_, '_> {
             Modal::Quick => Quick(self.a.tool),
             Modal::Draft => Draft,
             Modal::Projects => Projects,
+            Modal::Shortcuts => LaunchPicker,
             _ => Folder,
         };
         let Some(b) = self
@@ -2324,12 +2362,20 @@ impl Ui<'_, '_> {
             .iter()
             .find(|(id, _)| *id == anchor)
             .map(|v| v.1)
-            .or_else(|| self.a.custom.browsing.then_some(self.clip))
+            .or_else(|| {
+                (self.a.custom.browsing || self.a.projects.picking_executable).then_some(self.clip)
+            })
         else {
             self.a.dismiss();
             return;
         };
+        if m == Modal::Shortcuts {
+            self.shortcut_menu(b, t);
+            return;
+        }
         let folder = m == Modal::Folder;
+        let executable = self.a.projects.picking_executable;
+        let direct_path = executable && self.a.shortcuts.direct_path;
         let items: Vec<String> = match m {
             Modal::Draft | Modal::Quick => self.a.project_choices(),
             Modal::Projects => self
@@ -2433,8 +2479,14 @@ impl Ui<'_, '_> {
         let yy = panel.y + head;
         if folder {
             self.d.label(
-                r(x + 19., panel.y + 10., width - 70., 30.),
-                choose("Choose project folder", "选择项目目录"),
+                r(x + 19., panel.y + 10., width - 160., 30.),
+                if direct_path {
+                    self.a.shortcuts.name(self.a.shortcuts.selected)
+                } else if executable {
+                    choose("Choose executable", "选择可执行文件")
+                } else {
+                    choose("Choose project folder", "选择项目目录")
+                },
                 Text::DIALOG,
                 INK,
                 0,
@@ -2449,7 +2501,14 @@ impl Ui<'_, '_> {
             self.field(
                 Address,
                 r(x + 15., panel.y + 47., width - 103., 35.),
-                choose("Enter or paste a folder path", "输入或粘贴目录路径"),
+                if executable {
+                    choose(
+                        "Enter a folder or .exe path",
+                        "输入或粘贴目录或 .exe 文件路径",
+                    )
+                } else {
+                    choose("Enter or paste a folder path", "输入或粘贴目录路径")
+                },
             );
             self.button(
                 Locate,
@@ -2610,10 +2669,35 @@ impl Ui<'_, '_> {
                 self.directory_list(area, rows, rh);
             }
             let bottom = panel.y + height - 52.;
+            let reset = direct_path
+                && !self.a.shortcuts.selected.is_custom()
+                && self.a.shortcuts.manual(self.a.shortcuts.selected)
+                && self.a.error.is_empty()
+                && !self.a.projects.navigating();
             let hint = if self.a.projects.navigating() && self.a.folder_delay.elapsed() {
-                choose("Checking folder…", "正在检查目录…")
+                choose("Checking path…", "正在检查路径…")
             } else if !self.a.error.is_empty() {
                 &self.a.error
+            } else if reset {
+                ""
+            } else if direct_path
+                && self.a.shortcuts.selected
+                    == cart::gui_service::project_launch::Target::ClaudeDesktop
+            {
+                choose(
+                    "Choose Claude Code (claude.exe).",
+                    "请选择 Claude Code 启动器（claude.exe）。",
+                )
+            } else if direct_path {
+                choose(
+                    "Select an .exe to save this shortcut.",
+                    "选择 .exe 文件后直接保存配置。",
+                )
+            } else if executable {
+                choose(
+                    "Select an .exe file or double-click to confirm.",
+                    "选择 .exe 文件，双击可直接确认。",
+                )
             } else if tree {
                 choose(
                     "Click to select, double-click to confirm",
@@ -2638,6 +2722,15 @@ impl Ui<'_, '_> {
                 },
                 0,
             );
+            if reset {
+                self.button(
+                    LaunchReset,
+                    r(x + 15., bottom, 150., 36.),
+                    choose("Use detection", "恢复自动检测"),
+                    "refresh",
+                    Button::Quiet,
+                );
+            }
             self.button(
                 Cancel,
                 r(x + width - 198., bottom, 66., 36.),
@@ -2645,12 +2738,25 @@ impl Ui<'_, '_> {
                 "",
                 Button::Quiet,
             );
+            let directory = executable
+                && self.a.projects.tree.selected.as_deref() == Some(self.a.address_path());
             self.button(
                 Ok,
                 r(x + width - 126., bottom, 110., 36.),
-                choose("Select folder", "选择此目录"),
+                if !executable {
+                    choose("Select folder", "选择此目录")
+                } else if directory && tree {
+                    choose("Open folder", "打开目录")
+                } else if direct_path {
+                    choose("Save", "选择并保存")
+                } else {
+                    choose("Select file", "选择文件")
+                },
                 "",
-                if self.a.projects.navigating() || self.a.address.trim().is_empty() {
+                if self.a.projects.navigating()
+                    || self.a.address.trim().is_empty()
+                    || (directory && !tree)
+                {
                     Button::Disabled
                 } else {
                     Button::Primary
@@ -2710,7 +2816,12 @@ impl Ui<'_, '_> {
                 );
                 continue;
             }
-            let on = entry.selected;
+            let file = self.a.projects.tree.is_executable(entry.id);
+            let on = if self.a.projects.picking_executable {
+                self.a.address_path() == entry.path
+            } else {
+                entry.selected
+            };
             let row_id = FolderRow(entry.id);
             let toggle_id = FolderToggle(entry.id);
             self.hit(row_id, row);
@@ -2750,8 +2861,11 @@ impl Ui<'_, '_> {
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_else(|| entry.path.to_string_lossy().into_owned())
             };
-            self.d
-                .icon("folder", r(toggle.x + 24., row.y + 7., 17., 17.), PRIMARY);
+            self.d.icon(
+                if file { "terminal" } else { "folder" },
+                r(toggle.x + 24., row.y + 7., 17., 17.),
+                PRIMARY,
+            );
             let tx = toggle.x + 48.;
             self.d.label(
                 r(tx, row.y, row.x + row.w - tx - 8., row.h),
@@ -3121,29 +3235,14 @@ impl Ui<'_, '_> {
                 298.,
                 false,
             ),
-            Modal::Shortcuts => (
-                choose("Open project with", "使用应用打开项目").into(),
-                "",
-                432.,
-                false,
-            ),
-            Modal::ShortcutSetup => (
-                choose("Manage app shortcuts", "管理应用快捷方式").into(),
-                "",
-                432.,
-                false,
-            ),
+            Modal::Shortcuts => unreachable!("rendered by popover"),
             Modal::ShortcutSettings => (
                 choose("Configure executable", "配置可执行文件").into(),
                 self.a.shortcuts.edit_target.map_or_else(
                     || choose("Add custom app", "添加自定义应用"),
                     |target| self.a.shortcuts.name(target),
                 ),
-                if self.a.shortcuts.editing_custom() {
-                    425.
-                } else {
-                    302.
-                },
+                425.,
                 false,
             ),
             Modal::Draft | Modal::Quick => (
@@ -3204,8 +3303,8 @@ impl Ui<'_, '_> {
             self.d.icon(
                 match m {
                     Modal::Pick => "download",
-                    Modal::Projects | Modal::Folder | Modal::Shortcuts => "folder",
-                    Modal::ShortcutSettings | Modal::ShortcutSetup => "settings",
+                    Modal::Projects | Modal::Folder => "folder",
+                    Modal::ShortcutSettings => "settings",
                     _ => "log",
                 },
                 mark.inset(12.),
@@ -3827,22 +3926,12 @@ impl Ui<'_, '_> {
                 self.scroll_text(r(x, y, cw, content_bottom - y), &text);
                 cancel = choose("Close", "关闭");
             }
-            Modal::Shortcuts => {
-                self.project_shortcuts(r(x, y, cw, content_bottom - y), false);
-                ok = choose("Open", "打开");
-                cancel = choose("Close", "关闭");
-            }
-            Modal::ShortcutSetup => {
-                self.project_shortcuts(r(x, y, cw, content_bottom - y), true);
-                ok = choose("Configure", "配置");
-                cancel = choose("Back", "返回");
-            }
             Modal::ShortcutSettings => {
                 self.project_shortcut_settings(r(x, y, cw, content_bottom - y));
                 ok = choose("Save", "保存");
                 cancel = choose("Back", "返回");
             }
-            Modal::Folder | Modal::Projects | Modal::Draft | Modal::Quick => {
+            Modal::Folder | Modal::Projects | Modal::Draft | Modal::Quick | Modal::Shortcuts => {
                 unreachable!("rendered by popover")
             }
             Modal::Log => {
@@ -3918,12 +4007,7 @@ impl Ui<'_, '_> {
                         );
                 let disabled = pending
                     || matches!(m, Modal::Install | Modal::Import) && self.a.root.is_err()
-                    || matches!(
-                        m,
-                        Modal::Shortcuts | Modal::ShortcutSetup | Modal::ShortcutSettings
-                    ) && self.a.shortcuts.working
-                    || m == Modal::Shortcuts
-                        && self.a.shortcuts.mode(self.a.shortcuts.selected).is_none();
+                    || m == Modal::ShortcutSettings && self.a.shortcuts.working;
                 self.button(
                     Ok,
                     r(right - 128., by, 128., 36.),

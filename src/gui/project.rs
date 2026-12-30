@@ -50,6 +50,7 @@ pub struct Projects {
     pub(super) notice_deadline: Option<Instant>,
     pub tree: folders::FolderTree,
     pub tree_view: bool,
+    pub picking_executable: bool,
     loader: Loader,
     pub folder_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     pub folder_area: Option<super::R>,
@@ -74,6 +75,7 @@ impl Projects {
             notice_deadline: None,
             tree: folders::FolderTree::default(),
             tree_view: false,
+            picking_executable: false,
             loader: Loader::default(),
             folder_wake: None,
             folder_area: None,
@@ -114,6 +116,7 @@ impl Projects {
 
     pub(super) fn close_folders(&mut self) {
         self.loader.cancel();
+        self.picking_executable = false;
         self.folder_area = None;
         self.tree = folders::FolderTree::default();
     }
@@ -394,20 +397,53 @@ impl App {
     }
 
     pub(super) fn show_folders(&mut self) {
+        let executable = matches!(self.modal, Some(Modal::ShortcutSettings | Modal::Shortcuts));
+        self.shortcuts.direct_path = self.modal == Some(Modal::Shortcuts);
         self.open(Modal::Folder);
+        self.projects.picking_executable = executable;
         self.address.clear();
         self.focus = Some(Action::Address);
         let roots = folders::drive_roots();
         let fallback = roots[0].clone();
         self.projects.tree.reset(roots);
-        self.navigate(Navigation::Restore(
-            self.projects.last_folder.clone(),
-            fallback,
-        ));
+        let start = if executable {
+            self.shortcuts
+                .executable_path()
+                .and_then(Path::parent)
+                .map(Path::to_owned)
+        } else {
+            self.projects.last_folder.clone()
+        };
+        self.navigate(Navigation::Restore(start, fallback));
     }
 
-    pub(super) fn entered_folder(&self) -> PathBuf {
-        PathBuf::from(self.address.trim().trim_matches('"'))
+    pub(super) fn finish_executable_picker(&mut self, path: Option<PathBuf>) {
+        if let Some(path) = path {
+            self.shortcuts.executable = path.to_string_lossy().into_owned();
+            if self.shortcuts.direct_path {
+                self.save_shortcut(false);
+                return;
+            }
+        } else if self.shortcuts.direct_path {
+            self.back_to_shortcuts();
+            return;
+        }
+        self.open(Modal::ShortcutSettings);
+        self.focus = Some(Action::LaunchExe);
+        self.active_edit = self.focus;
+    }
+
+    pub(super) fn locate_address(&mut self) {
+        let path = self.address_path().to_owned();
+        if self.projects.picking_executable {
+            self.navigate(Navigation::Executable(path));
+        } else {
+            self.locate_project_folder(&path);
+        }
+    }
+
+    pub fn address_path(&self) -> &Path {
+        Path::new(self.address.trim().trim_matches('"'))
     }
 
     pub(super) fn locate_project_folder(&mut self, path: &Path) {
@@ -425,7 +461,9 @@ impl App {
 
     fn highlight_folder(&mut self, path: PathBuf, reveal: bool) {
         self.error.clear();
-        self.remember_folder(&path);
+        if !self.projects.picking_executable {
+            self.remember_folder(&path);
+        }
         self.address = path.to_string_lossy().into_owned();
         self.projects.tree.select(path, reveal);
     }
@@ -433,7 +471,12 @@ impl App {
     pub(super) fn select_folder_row(&mut self, id: usize) {
         if let Some(path) = self.projects.tree.path(id) {
             self.cancel_navigation();
-            self.highlight_folder(path, false);
+            if self.projects.tree.is_executable(id) {
+                self.error.clear();
+                self.address = path.to_string_lossy().into_owned();
+            } else {
+                self.highlight_folder(path, false);
+            }
         }
     }
 
@@ -449,11 +492,11 @@ impl App {
 
     fn start_folder_load(&mut self, path: PathBuf) {
         self.folder_delay.start();
-        if let Err(path) = self
-            .projects
-            .loader
-            .read(path, self.projects.folder_wake.clone())
-        {
+        if let Err(path) = self.projects.loader.read(
+            path,
+            self.projects.picking_executable,
+            self.projects.folder_wake.clone(),
+        ) {
             self.projects.tree.defer(path);
         }
     }
@@ -468,6 +511,9 @@ impl App {
             };
             changed = true;
             match reply {
+                Response::Target(Ok(path), true) if self.projects.picking_executable => {
+                    self.finish_executable_picker(Some(path))
+                }
                 Response::Target(Ok(path), true) => self.accept_directory(path),
                 Response::Target(Err(error), _) if self.modal.is_none() => {
                     self.project_note(error, true)
@@ -492,9 +538,13 @@ impl App {
         }
         if reindex {
             let projects = &mut self.projects;
-            projects
-                .tree
-                .resume(|path| projects.loader.read(path, projects.folder_wake.clone()));
+            projects.tree.resume(|path| {
+                projects.loader.read(
+                    path,
+                    projects.picking_executable,
+                    projects.folder_wake.clone(),
+                )
+            });
             self.projects.tree.rebuild();
         }
         changed

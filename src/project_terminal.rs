@@ -21,6 +21,15 @@ const PWSH_ARGS: [&str; 2] = ["-NoLogo", "-NoProfile"];
 
 /// Open an independent terminal session in `directory` with its configured tools.
 pub fn open(directory: &Path) -> Result<()> {
+    open_with(directory, None)
+}
+
+pub(crate) fn executable() -> Option<PathBuf> {
+    windows_terminal(env::var_os("PATH").as_deref())
+        .or_else(|| setup_shell::candidates().into_iter().next())
+}
+
+pub(crate) fn open_with(directory: &Path, manual: Option<&Path>) -> Result<()> {
     let directory = std::path::absolute(directory)?;
     if !fs::metadata(&directory)?.is_dir() {
         return Err(choose("Select a project directory.", "请选择项目目录。").into());
@@ -32,6 +41,20 @@ pub fn open(directory: &Path) -> Result<()> {
             .into_values()
             .collect::<Vec<_>>())
     })?;
+    if let Some(exe) = manual {
+        if exe
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("wt.exe"))
+        {
+            terminal_command(exe, None, &directory, &environment)
+                .spawn()
+                .map_err(|error| tool_exec::launch_error(exe.as_os_str(), &error))?;
+        } else {
+            open_console(exe, &directory, &environment)
+                .map_err(|error| tool_exec::launch_error(exe.as_os_str(), &error))?;
+        }
+        return Ok(());
+    }
     let pwsh = setup_shell::candidates()
         .into_iter()
         .filter_map(setup_shell::probe)
@@ -108,9 +131,14 @@ fn open_console(
     let mut command = OsString::from("\"");
     command.push(executable);
     command.push("\"");
-    for arg in PWSH_ARGS {
-        command.push(" ");
-        command.push(arg);
+    if executable
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("pwsh.exe"))
+    {
+        for arg in PWSH_ARGS {
+            command.push(" ");
+            command.push(arg);
+        }
     }
     let mut command = wide_z(&command);
     let environment = environment_block(env::vars_os(), environment);

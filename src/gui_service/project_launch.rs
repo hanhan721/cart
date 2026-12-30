@@ -25,6 +25,7 @@ pub use preferences::Preferences;
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Hash)]
 pub enum Target {
     Idea,
+    IdeaOss,
     VsCode,
     PyCharm,
     GoLand,
@@ -32,13 +33,15 @@ pub enum Target {
     OpenCode,
     ClaudeDesktop,
     Antigravity,
+    Terminal,
     Explorer,
     Custom(u64),
 }
 
 impl Target {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::Idea,
+        Self::IdeaOss,
         Self::VsCode,
         Self::PyCharm,
         Self::GoLand,
@@ -46,19 +49,22 @@ impl Target {
         Self::OpenCode,
         Self::ClaudeDesktop,
         Self::Antigravity,
+        Self::Terminal,
         Self::Explorer,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Idea => "IntelliJ IDEA",
+            Self::IdeaOss => "IntelliJ IDEA OSS",
             Self::VsCode => "VS Code",
             Self::PyCharm => "PyCharm",
             Self::GoLand => "GoLand",
             Self::Codex => "Codex App",
             Self::OpenCode => "OpenCode Desktop",
-            Self::ClaudeDesktop => "Claude Desktop Code",
+            Self::ClaudeDesktop => "Claude Desktop",
             Self::Antigravity => "Google Antigravity",
+            Self::Terminal => choose("Terminal", "终端"),
             Self::Explorer => choose("File Explorer", "文件资源管理器"),
             Self::Custom(_) => choose("Custom app", "自定义应用"),
         }
@@ -71,6 +77,7 @@ impl Target {
     fn id(self) -> Cow<'static, str> {
         let key = match self {
             Self::Idea => "idea",
+            Self::IdeaOss => "idea-oss",
             Self::VsCode => "vscode",
             Self::PyCharm => "pycharm",
             Self::GoLand => "goland",
@@ -78,6 +85,7 @@ impl Target {
             Self::OpenCode => "opencode",
             Self::ClaudeDesktop => "claude-desktop",
             Self::Antigravity => "antigravity",
+            Self::Terminal => "terminal",
             Self::Explorer => "explorer",
             Self::Custom(0) => "custom",
             Self::Custom(id) => return format!("custom:{id}").into(),
@@ -130,6 +138,7 @@ impl Override {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Detected {
     Executable(PathBuf),
+    Claude { launcher: PathBuf, desktop: PathBuf },
     AppOnly(PathBuf),
     Protocol(&'static str),
 }
@@ -137,6 +146,7 @@ pub enum Detected {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Folder,
+    Terminal,
     AppOnly,
     ClaudeDesktop,
     Protocol,
@@ -144,13 +154,14 @@ pub enum Mode {
 }
 
 impl Mode {
-    pub fn accepts_environment(self) -> bool {
+    fn accepts_environment(self) -> bool {
         matches!(self, Self::Folder | Self::AppOnly)
     }
 
     pub fn status(self) -> &'static str {
         match self {
             Self::AppOnly => choose("App only", "仅打开应用"),
+            Self::Terminal => choose("Project terminal", "项目终端"),
             Self::Protocol | Self::Folder | Self::Explorer | Self::ClaudeDesktop => {
                 choose("Opens project", "打开项目")
             }
@@ -161,9 +172,12 @@ impl Mode {
 pub fn mode(target: Target, manual: bool, detected: Option<&Detected>) -> Option<Mode> {
     match target {
         Target::Explorer if !manual => Some(Mode::Explorer),
+        // A manual Claude Code launcher still needs the desktop application.
+        Target::ClaudeDesktop if detected.is_none() => None,
         _ if !manual && matches!(detected, Some(Detected::Protocol(_))) => Some(Mode::Protocol),
         _ if !manual && matches!(detected, Some(Detected::AppOnly(_))) => Some(Mode::AppOnly),
         _ if !manual && detected.is_none() => None,
+        Target::Terminal => Some(Mode::Terminal),
         Target::Codex | Target::OpenCode | Target::Antigravity => Some(Mode::AppOnly),
         Target::ClaudeDesktop => Some(Mode::ClaudeDesktop),
         _ => Some(Mode::Folder),
@@ -172,6 +186,7 @@ pub fn mode(target: Target, manual: bool, detected: Option<&Detected>) -> Option
 
 #[derive(Debug, PartialEq, Eq)]
 enum Plan {
+    Terminal,
     Process {
         executable: PathBuf,
         args: Vec<OsString>,
@@ -196,6 +211,9 @@ fn plan(
     })?;
     if mode == Mode::Explorer {
         return Ok(Plan::Explorer);
+    }
+    if mode == Mode::Terminal {
+        return Ok(Plan::Terminal);
     }
     if mode == Mode::Protocol
         && let Some(Detected::Protocol(scheme)) = detected
@@ -222,7 +240,14 @@ fn plan(
     }
     let executable = if let Some(config) = manual {
         config.executable.clone()
-    } else if let Some(Detected::Executable(executable) | Detected::AppOnly(executable)) = detected
+    } else if let Some(
+        Detected::Executable(executable)
+        | Detected::AppOnly(executable)
+        | Detected::Claude {
+            launcher: executable,
+            ..
+        },
+    ) = detected
     {
         executable.clone()
     } else {
@@ -294,10 +319,16 @@ pub fn open(
     project: &Path,
     manual: Option<&Override>,
     detected: Option<&Detected>,
-    project_environment: bool,
 ) -> Result<Mode> {
     let project = super::project::directory(project)?;
     let (executable, args, mode) = match plan(target, &project, manual, detected)? {
+        Plan::Terminal => {
+            crate::project_terminal::open_with(
+                &project,
+                manual.map(|entry| entry.executable.as_path()),
+            )?;
+            return Ok(Mode::Terminal);
+        }
         Plan::Protocol(uri) => {
             shell_open(OsStr::new(&uri))?;
             return Ok(Mode::Protocol);
@@ -315,7 +346,7 @@ pub fn open(
     check_executable(&executable)?;
     let mut command = Command::new(&executable);
     command.args(args).current_dir(&project);
-    if project_environment && mode.accepts_environment() {
+    if mode.accepts_environment() {
         command.envs(environment(&project)?.into_values());
     }
     let claude = mode == Mode::ClaudeDesktop;
@@ -474,6 +505,7 @@ mod tests {
         let detected = Detected::Executable(executable.clone());
         for target in [
             Target::Idea,
+            Target::IdeaOss,
             Target::VsCode,
             Target::PyCharm,
             Target::GoLand,
@@ -523,9 +555,16 @@ mod tests {
             plan(Target::Explorer, project, None, None).unwrap(),
             Plan::Explorer
         );
+        assert_eq!(
+            plan(Target::Terminal, project, None, Some(&detected)).unwrap(),
+            Plan::Terminal
+        );
+        assert_eq!(mode(Target::Terminal, false, None), None);
         assert!(!Mode::ClaudeDesktop.accepts_environment());
+        assert_eq!(mode(Target::ClaudeDesktop, true, None), None);
         assert!(!Mode::Protocol.accepts_environment());
         assert!(Mode::Folder.accepts_environment());
+        assert!(Mode::AppOnly.accepts_environment());
         assert!(plan(Target::Idea, project, None, None).is_err());
     }
 }

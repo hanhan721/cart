@@ -39,7 +39,7 @@ impl Preferences {
                 file.display()
             )
         })?;
-        for key in ["executables", "environment", "last"] {
+        for key in ["executables", "last", "hidden"] {
             if document.get(key).is_some_and(|value| !value.is_object()) {
                 return Err(format_message!(
                     "Invalid project shortcut settings in {} ({key}).",
@@ -116,6 +116,26 @@ impl Preferences {
             .collect::<Vec<_>>();
         targets.sort_unstable();
         targets
+    }
+
+    pub fn hidden(&self, target: Target) -> bool {
+        self.0
+            .get("hidden")
+            .is_some_and(|entries| entries[target.id().as_ref()] == true)
+    }
+
+    pub fn set_hidden(target: Target, hidden: bool) -> Result<Self> {
+        Self::update(&Self::file()?, |prefs| {
+            let id = target.id();
+            if hidden {
+                prefs
+                    .section("hidden")
+                    .insert(id.into_owned(), Value::Bool(true));
+            } else {
+                prefs.section("hidden").remove(id.as_ref());
+            }
+            Ok(())
+        })
     }
 
     pub fn name(&self, target: Target) -> &str {
@@ -211,28 +231,8 @@ impl Preferences {
         assert!(target.is_custom());
         let id = target.id();
         self.section("executables").remove(id.as_ref());
-        self.section("environment").remove(id.as_ref());
         self.section("last")
             .retain(|_, value| value.as_str() != Some(id.as_ref()));
-    }
-
-    pub fn uses_environment(&self, target: Target) -> bool {
-        self.0
-            .get("environment")
-            .and_then(|value| value[target.id().as_ref()].as_bool())
-            .unwrap_or(matches!(
-                target,
-                Target::Idea | Target::VsCode | Target::PyCharm | Target::GoLand
-            ))
-    }
-
-    pub fn set_environment(target: Target, enabled: bool) -> Result<Self> {
-        Self::update(&Self::file()?, |prefs| {
-            prefs
-                .section("environment")
-                .insert(target.id().into(), enabled.into());
-            Ok(())
-        })
     }
 
     pub fn last(&self, project: &Path) -> Option<Target> {
@@ -276,9 +276,7 @@ mod tests {
             prefs
                 .section("last")
                 .insert(project_key(project), "vscode".into());
-            prefs
-                .section("environment")
-                .insert("vscode".into(), true.into());
+            prefs.section("hidden").insert("goland".into(), true.into());
             Ok(())
         })
         .unwrap();
@@ -296,9 +294,8 @@ mod tests {
             Some(Target::VsCode)
         );
         assert_eq!(prefs.last(second), Some(Target::Idea));
-        assert!(prefs.uses_environment(Target::VsCode));
-        assert!(prefs.uses_environment(Target::Idea));
-        assert!(!prefs.uses_environment(Target::Custom(1)));
+        assert!(prefs.hidden(Target::GoLand));
+        assert_eq!(Target::from_id("idea-oss"), Some(Target::IdeaOss));
     }
 
     #[test]
@@ -319,12 +316,8 @@ mod tests {
         prefs
             .section("last")
             .insert(project_key(workspace), "custom".into());
-        prefs
-            .section("environment")
-            .insert("vscode".into(), false.into());
         let legacy = prefs.last(workspace).unwrap();
         assert_eq!(prefs.executable(legacy).unwrap().arguments, ["{project}"]);
-        assert!(!prefs.uses_environment(Target::VsCode));
 
         let first_app = prefs
             .write_custom(
@@ -339,9 +332,6 @@ mod tests {
         prefs
             .section("last")
             .insert(project_key(second), second_app.id().into());
-        prefs
-            .section("environment")
-            .insert(second_app.id().into(), true.into());
         assert_eq!(prefs.custom_targets(), [legacy, first_app, second_app]);
         assert_eq!(
             prefs
@@ -359,8 +349,6 @@ mod tests {
             prefs.executable(second_app).unwrap().arguments,
             ["--open", "{project}"]
         );
-        assert!(prefs.uses_environment(second_app));
-        assert!(!prefs.uses_environment(first_app));
 
         prefs.delete_custom(second_app);
         assert_eq!(prefs.last(second), None);
@@ -370,6 +358,5 @@ mod tests {
             .write_custom(None, "New", install(r"D:\Apps\new.exe", &[]))
             .unwrap();
         assert_ne!(replacement, second_app);
-        assert!(!prefs.uses_environment(replacement));
     }
 }

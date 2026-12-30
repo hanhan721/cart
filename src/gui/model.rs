@@ -27,7 +27,6 @@ mod updates;
 pub use install::InstallConfirmation;
 use install::TaskView;
 pub use project::{VersionSource, VersionStatus, startup_directory};
-pub use project_launch::SHORTCUT_ROWS;
 use service::project_launch::Target as LaunchTarget;
 use service::settings as settings_service;
 pub use settings_service::Language;
@@ -119,12 +118,15 @@ pub enum Action {
     Projects,
     LaunchPicker,
     LaunchLast,
-    LaunchTerminal,
     LaunchTarget(LaunchTarget),
-    LaunchSetup,
+    LaunchEdit(LaunchTarget),
+    LaunchDetails(LaunchTarget),
+    LaunchRemove(LaunchTarget),
+    LaunchConfirmRemove(LaunchTarget),
+    LaunchKeep,
+    LaunchRestore,
     LaunchAdd,
     LaunchDetect,
-    LaunchEnvironment,
     LaunchName,
     LaunchExe,
     LaunchArguments,
@@ -168,7 +170,6 @@ pub enum Modal {
     Folder,
     Projects,
     Shortcuts,
-    ShortcutSetup,
     ShortcutSettings,
     Draft,
     Remove,
@@ -530,7 +531,6 @@ impl App {
             || self.updates.checking
             || self.updates.saving
             || self.shortcuts.working
-            || self.shortcuts.terminal_working
             || self.global_work
             || self.uninstall_loading
             || self.uninstall_working
@@ -1437,8 +1437,8 @@ impl App {
             Overwrite => self.overwrite = !self.overwrite,
             Cancel if self.task.is_some() => self.cancel_install(),
             Cancel if self.cancel_custom() => {}
-            Cancel if self.modal == Some(Modal::ShortcutSettings) => self.back_to_shortcut_setup(),
-            Cancel if self.modal == Some(Modal::ShortcutSetup) => self.back_to_shortcuts(),
+            Cancel if self.projects.picking_executable => self.finish_executable_picker(None),
+            Cancel if self.modal == Some(Modal::ShortcutSettings) => self.back_to_shortcuts(),
             Cancel => self.dismiss(),
             Ok => self.confirm(),
             SetLanguage(language) => self.set_language(language),
@@ -1560,12 +1560,34 @@ impl App {
             Projects => self.show_saved_projects(),
             LaunchPicker => self.show_shortcuts(),
             LaunchLast => self.open_last_shortcut(),
-            LaunchTerminal => self.open_project_terminal(),
             LaunchTarget(target) => self.select_shortcut(target),
-            LaunchSetup => self.show_shortcut_setup(),
-            LaunchAdd => self.edit_shortcut(None),
+            LaunchEdit(target) => self.edit_shortcut(Some(target), true),
+            LaunchDetails(target) => self.edit_shortcut(Some(target), false),
+            LaunchRemove(target) => {
+                self.shortcuts.removing = Some(target);
+                self.focus = Some(LaunchKeep);
+            }
+            LaunchKeep => {
+                self.focus = self.shortcuts.removing.take().map(LaunchTarget);
+            }
+            LaunchConfirmRemove(target) => {
+                if self.shortcuts.removing == Some(target) {
+                    self.change_shortcut_visibility(target, true);
+                }
+            }
+            LaunchRestore => {
+                self.shortcuts.removing = None;
+                self.shortcuts.restoring = !self.shortcuts.restoring;
+                self.overlay_scroll = 0;
+                self.focus = Some(LaunchRestore);
+            }
+            LaunchAdd => self.edit_shortcut(None, false),
             LaunchDetect => self.redetect_shortcuts(),
-            LaunchEnvironment => self.toggle_shortcut_environment(),
+            LaunchBrowse
+                if self.modal == Some(Modal::ShortcutSettings) && !self.shortcuts.working =>
+            {
+                self.show_folders()
+            }
             LaunchName | LaunchExe | LaunchArguments if !self.shortcuts.working => {
                 self.active_edit = Some(a)
             }
@@ -1602,7 +1624,7 @@ impl App {
                     self.locate_project_folder(&path);
                 }
             }
-            Locate => self.locate_project_folder(&self.entered_folder()),
+            Locate => self.locate_address(),
             FolderRow(i) => self.select_folder_row(i),
             FolderToggle(i) => self.toggle_folder_row(i),
             InstallProject => self.prepare_project_install(true),
@@ -1920,14 +1942,7 @@ impl App {
                 self.save_rules();
                 return;
             }
-            Shortcuts => {
-                self.open_shortcut();
-                return;
-            }
-            ShortcutSetup => {
-                self.edit_shortcut(Some(self.shortcuts.selected));
-                return;
-            }
+            Shortcuts => return,
             ShortcutSettings => {
                 self.save_shortcut(false);
                 return;
@@ -1936,8 +1951,12 @@ impl App {
                 self.change_project(true);
                 return;
             }
+            Folder if self.projects.picking_executable => {
+                self.locate_address();
+                return;
+            }
             Folder => {
-                let entered = self.entered_folder();
+                let entered = self.address_path().to_owned();
                 if !entered.as_os_str().is_empty() {
                     self.select_project_directory(&entered);
                 } else if let Some(path) = self.projects.tree.selected.clone() {
@@ -2066,14 +2085,8 @@ impl App {
             {
                 choose("Replace", "覆盖安装")
             }
-            Ok if self.modal == Some(Modal::Shortcuts) => {
-                choose("Open selected app", "打开所选应用")
-            }
             Ok if self.modal == Some(Modal::ShortcutSettings) => {
                 choose("Save shortcut", "保存快捷方式")
-            }
-            Ok if self.modal == Some(Modal::ShortcutSetup) => {
-                choose("Configure selected app", "配置所选应用")
             }
             Ok => choose("Confirm", "确认"),
             Expand => choose("Package and checksum", "安装包及校验值"),
@@ -2112,7 +2125,6 @@ impl App {
                     },
                 );
             }
-            LaunchTerminal => choose("Open project terminal", "打开项目终端"),
             LaunchTarget(target) => {
                 let state = self.shortcuts.mode(target).map_or_else(
                     || choose("Unavailable", "不可用"),
@@ -2120,17 +2132,18 @@ impl App {
                 );
                 return format!("{} · {state}", self.shortcuts.name(target));
             }
-            LaunchSetup => choose("Manage app shortcuts", "管理应用快捷方式"),
+            LaunchEdit(_) => choose("Choose executable", "配置可执行路径"),
+            LaunchDetails(_) => choose("Edit name and arguments", "编辑名称和参数"),
+            LaunchRemove(_) => choose("Remove shortcut", "移除快捷方式"),
+            LaunchConfirmRemove(_) => choose("Confirm removal", "确认移除"),
+            LaunchKeep => choose("Cancel removal", "取消移除"),
+            LaunchRestore => choose("Restore presets", "恢复预设"),
             LaunchAdd => choose("Add custom app", "添加自定义应用"),
             LaunchDetect => choose("Detect apps again", "重新检测应用"),
-            LaunchEnvironment => choose("Use Cart project environment", "使用 Cart 项目环境"),
             LaunchName => choose("App name", "应用名称"),
             LaunchExe => choose("Executable path", "可执行文件路径"),
             LaunchArguments => choose("Argument list", "参数列表"),
             LaunchBrowse => choose("Browse for an executable", "选择可执行文件"),
-            LaunchReset if self.shortcuts.editing_custom() => {
-                choose("Remove custom app", "移除自定义应用")
-            }
             LaunchReset => choose("Clear executable override", "清除手动配置"),
             InstallProject => choose("Install required version", "安装项目要求的版本"),
             InstallProjectAll => choose("Install missing versions", "补齐当前目录"),
@@ -2141,6 +2154,9 @@ impl App {
             CopyProjectDiagnostic => choose("Copy error details", "复制错误详情"),
             ProjectUp => choose("Scroll tools up", "向上滚动工具列表"),
             ProjectDown => choose("Scroll tools down", "向下滚动工具列表"),
+            Address if self.projects.picking_executable => {
+                choose("Folder or .exe path", "目录或 .exe 路径")
+            }
             Address => choose("Folder path", "目录地址"),
             Locate => choose("Go", "定位"),
             Zip => choose("Choose package", "选择安装包"),
@@ -2704,6 +2720,186 @@ mod tests {
         assert!(app.modal.is_none());
         assert!(!home.exists());
         assert!(app.status.contains("Uninstalled"), "{}", app.status);
+    }
+
+    #[test]
+    fn project_app_preset_picker_saves_and_resets_executable() {
+        // Keep the real preferences file untouched and isolate the process-wide location.
+        const CHILD: &str = "CART_TEST_PRESET_PICKER";
+        if std::env::var_os(CHILD).is_none() {
+            let root = std::env::temp_dir().join(format!("cart-preset-{}", std::process::id()));
+            fs::create_dir(&root).unwrap();
+            let _cleanup = Cleanup(root.clone());
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("project_app_preset_picker_saves_and_resets_executable")
+                .env(CHILD, &root)
+                .env("LOCALAPPDATA", &root)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stdout)
+            );
+            return;
+        }
+        let root = PathBuf::from(std::env::var_os(CHILD).unwrap());
+        assert_eq!(
+            std::env::var_os("LOCALAPPDATA").as_deref(),
+            Some(root.as_os_str())
+        );
+        let exe = root.join("goland64.exe");
+        fs::write(&exe, []).unwrap();
+        let mut app = App::new(Err("fixture".into()), Ok(root.clone()), false);
+        let settle = |app: &mut App| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while app.projects.navigating() || app.shortcuts.working {
+                assert!(Instant::now() < deadline);
+                app.receive_folders();
+                app.receive_work();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(app.error.is_empty(), "{}", app.error);
+            assert!(app.modal == Some(Modal::Shortcuts));
+        };
+        let target = LaunchTarget::GoLand;
+        app.open(Modal::Shortcuts);
+        let explorer = LaunchTarget::Explorer;
+        app.apply(Action::LaunchRemove(explorer));
+        app.apply(Action::LaunchConfirmRemove(explorer));
+        settle(&mut app);
+        assert!(app.shortcuts.targets(false).is_empty());
+        assert_eq!(app.shortcuts.targets(true), [explorer]);
+        app.apply(Action::LaunchRestore);
+        app.apply(Action::LaunchTarget(explorer));
+        settle(&mut app);
+        assert_eq!(app.shortcuts.targets(false), [explorer]);
+        app.open(Modal::Shortcuts);
+        app.apply(Action::LaunchEdit(target));
+        app.input(Action::Address, exe.display().to_string());
+        app.apply(Action::Ok);
+        settle(&mut app);
+        let saved = service::project_launch::Preferences::load().unwrap();
+        assert_eq!(saved.executable(target).unwrap().executable, exe);
+        assert_eq!(app.shortcuts.targets(false)[0], target);
+        app.apply(Action::LaunchEdit(target));
+        app.apply(Action::LaunchReset);
+        settle(&mut app);
+        assert!(
+            service::project_launch::Preferences::load()
+                .unwrap()
+                .executable(target)
+                .is_none()
+        );
+
+        app.apply(Action::LaunchAdd);
+        app.input(Action::LaunchName, "Editor".into());
+        app.input(Action::LaunchExe, exe.display().to_string());
+        app.input(Action::LaunchArguments, r#"["{project}"]"#.into());
+        app.apply(Action::Ok);
+        settle(&mut app);
+        let custom = app.shortcuts.selected;
+        assert!(custom.is_custom());
+        app.apply(Action::LaunchEdit(custom));
+        assert!(app.modal == Some(Modal::Folder));
+        let replacement = root.join("editor.exe");
+        fs::write(&replacement, []).unwrap();
+        app.input(Action::Address, replacement.display().to_string());
+        app.apply(Action::Ok);
+        settle(&mut app);
+        let saved = service::project_launch::Preferences::load().unwrap();
+        let config = saved.executable(custom).unwrap();
+        assert_eq!(config.executable, replacement);
+        assert_eq!(config.arguments, ["{project}"]);
+        assert_eq!(saved.name(custom), "Editor");
+        app.apply(Action::LaunchRemove(custom));
+        app.apply(Action::LaunchKeep);
+        assert!(app.shortcuts.targets(false).contains(&custom));
+        app.apply(Action::LaunchRemove(custom));
+        app.apply(Action::LaunchConfirmRemove(custom));
+        settle(&mut app);
+        assert!(!app.shortcuts.targets(false).contains(&custom));
+        assert!(app.shortcuts.targets(true).is_empty());
+        assert!(replacement.is_file());
+    }
+
+    #[test]
+    fn gui_folder_preset_configuration_opens_picker_and_cancels_to_dropdown() {
+        let mut app = App::new(Err("fixture".into()), Err("fixture".into()), false);
+        app.open(Modal::Shortcuts);
+        app.apply(Action::LaunchEdit(LaunchTarget::GoLand));
+        assert!(app.modal == Some(Modal::Folder));
+        assert!(app.projects.picking_executable);
+        app.apply(Action::Cancel);
+        assert!(app.modal == Some(Modal::Shortcuts));
+        assert_eq!(
+            app.focus,
+            Some(Action::LaunchTarget(LaunchTarget::Explorer))
+        );
+        assert!(!app.projects.picking_executable);
+        assert!(!app.shortcuts.working);
+    }
+
+    #[test]
+    fn gui_folder_executable_picker_preserves_form_and_project() {
+        let root = std::env::temp_dir().join(format!("cart-exe-picker-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let _cleanup = Cleanup(root.clone());
+        let bin = root.join("my app");
+        fs::create_dir(&bin).unwrap();
+        let exe = bin.join("Editor.EXE");
+        fs::write(&exe, []).unwrap();
+        let other = bin.join("notes.txt");
+        fs::write(&other, []).unwrap();
+        let mut app = App::new(Err("fixture".into()), Ok(root.clone()), false);
+        app.projects.last_folder = Some(root.clone());
+        app.open(Modal::Shortcuts);
+        app.apply(Action::LaunchAdd);
+        app.input(Action::LaunchName, "Editor".into());
+        app.input(Action::LaunchArguments, r#"["{project}"]"#.into());
+        let original = bin.join("previous.exe").display().to_string();
+        app.input(Action::LaunchExe, original.clone());
+        app.apply(Action::LaunchBrowse);
+        assert!(app.modal == Some(Modal::Folder));
+        app.apply(Action::Cancel);
+        assert!(app.modal == Some(Modal::ShortcutSettings));
+        assert_eq!(app.shortcuts.executable, original);
+        let settle = |app: &mut App| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while app.projects.tree.pending != 0 || app.projects.navigating() {
+                assert!(Instant::now() < deadline);
+                app.receive_folders();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        app.apply(Action::LaunchBrowse);
+        settle(&mut app);
+        assert!(app.projects.tree.is_selected(&bin));
+        let (id, count) = app.projects.tree.children().unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(app.projects.tree.path(id), Some(exe.clone()));
+        assert!(
+            app.projects
+                .tree
+                .rows()
+                .any(|row| row.path == bin && row.has_children)
+        );
+        app.input(Action::Address, other.display().to_string());
+        app.apply(Action::Ok);
+        settle(&mut app);
+        assert!(app.modal == Some(Modal::Folder));
+        assert!(!app.error.is_empty());
+        app.apply(Action::FolderRow(id));
+        app.apply(Action::Ok);
+        settle(&mut app);
+        assert!(app.modal == Some(Modal::ShortcutSettings));
+        assert_eq!(app.shortcuts.executable, exe.display().to_string());
+        assert_eq!(app.shortcuts.edit_name, "Editor");
+        assert_eq!(app.shortcuts.arguments, r#"["{project}"]"#);
+        assert_eq!(app.projects.last_folder, Some(root.clone()));
+        assert_eq!(app.projects.directory, Ok(root));
+        assert!(app.projects.saved.is_empty());
+        assert!(!app.projects.picking_executable);
     }
 
     #[test]

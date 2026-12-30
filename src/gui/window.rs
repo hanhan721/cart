@@ -624,7 +624,7 @@ impl Window {
         let modal = self.a.modal;
         let popup = matches!(
             modal,
-            Some(Modal::Draft | Modal::Quick | Modal::Projects | Modal::Folder)
+            Some(Modal::Draft | Modal::Quick | Modal::Projects | Modal::Folder | Modal::Shortcuts)
         );
         let mut ui = Ui {
             a: &mut self.a,
@@ -1009,14 +1009,13 @@ impl Window {
                     self.a.error = choose("Copy failed. Try again.", "复制失败，请重试").into();
                 }
             }
-            Action::Zip | Action::Manage(model::Manage::Upload) | Action::LaunchBrowse => {
+            Action::Zip | Action::Manage(model::Manage::Upload) => {
                 let mut filename = [0u16; 32768];
                 let filter = wide(match id {
                     Action::Zip if self.a.tools[self.a.tool].id == "pnpm" => {
                         choose("pnpm package\0*.zip;*.exe\0", "pnpm 安装包\0*.zip;*.exe\0")
                     }
                     Action::Zip => choose("ZIP archive\0*.zip\0", "ZIP 压缩包\0*.zip\0"),
-                    Action::LaunchBrowse => choose("Executable\0*.exe\0", "可执行文件\0*.exe\0"),
                     _ => choose("Tool icon\0*.png;*.ico\0", "工具图标\0*.png;*.ico\0"),
                 });
                 let mut choose: OPENFILENAMEW = zeroed();
@@ -1036,12 +1035,6 @@ impl Window {
                     self.a.error.clear();
                     match id {
                         Action::Zip => self.a.zip = path,
-                        Action::LaunchBrowse => {
-                            self.end_edit();
-                            self.a.shortcuts.executable = path.to_string_lossy().into_owned();
-                            self.a.active_edit = Some(Action::LaunchExe);
-                            self.a.focus = self.a.active_edit;
-                        }
                         _ => self.a.upload_icon(path),
                     }
                 }
@@ -1436,6 +1429,15 @@ impl Window {
                 self.scrollbar_grab = None;
                 let (x, y) = self.client_point(msg.lParam);
                 let hit = self.hit(msg.lParam);
+                // A fast click can arrive before the hover frame exposes the row's buttons.
+                let hit = if matches!(hit, Some(Action::LaunchTarget(_))) {
+                    self.a.keyboard = false;
+                    self.a.hover = hit;
+                    self.render();
+                    self.hit(msg.lParam)
+                } else {
+                    hit
+                };
                 if let Some(Action::PathLink(id)) = hit {
                     self.read_edit();
                     self.a.active_edit = None;
@@ -1680,6 +1682,42 @@ impl Window {
                     self.render();
                     SetFocus(self.h);
                     return true;
+                }
+                if self.a.modal == Some(Modal::Shortcuts)
+                    && matches!(key, VK_UP | VK_DOWN | VK_HOME | VK_END)
+                    && !self.a.shortcuts.working
+                    && self.a.shortcuts.removing.is_none()
+                {
+                    let targets = self.a.shortcuts.targets(self.a.shortcuts.restoring);
+                    let visible = targets.len().saturating_sub(self.a.overlay_max_scroll);
+                    if visible > 0 {
+                        let current = match self.a.focus {
+                            Some(
+                                Action::LaunchTarget(t)
+                                | Action::LaunchEdit(t)
+                                | Action::LaunchDetails(t)
+                                | Action::LaunchRemove(t),
+                            ) => targets.iter().position(|&v| v == t),
+                            _ => None,
+                        };
+                        let last = targets.len() - 1;
+                        let index = match (key, current) {
+                            (VK_HOME, _) => 0,
+                            (VK_END, _) | (VK_UP, None) => last,
+                            (VK_UP, Some(i)) => i.saturating_sub(1),
+                            (_, Some(i)) => (i + 1).min(last),
+                            _ => 0,
+                        };
+                        self.a.overlay_scroll = self
+                            .a
+                            .overlay_scroll
+                            .min(index)
+                            .max((index + 1).saturating_sub(visible));
+                        self.a.focus = Some(Action::LaunchTarget(targets[index]));
+                        self.render();
+                        self.restore_focus();
+                        return true;
+                    }
                 }
                 if matches!(
                     self.a.modal,

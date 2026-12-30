@@ -457,15 +457,16 @@ cart-gui.exe --project .
 
 ### 快捷启动项目
 
-在项目页点 **终端**，以当前项目目录和工具环境打开终端。Cart 优先使用 Windows Terminal 中的 PowerShell 7.2+。只有 Windows Terminal 时使用其默认配置，只有 PowerShell 7.2+ 时打开独立会话。Cart 直接启动的 PowerShell 会话使用启动时的项目环境。在命令行运行 `cart open terminal` 可以打开当前位置的终端。
+在项目页展开 **打开方式**，点击应用即可启动。下拉列表只显示可用的应用。Cart 会记住每个项目上次成功启动的应用，下次点击应用名称即可重新打开，点右侧箭头可以切换应用。
 
-通过 **打开项目** 可以选择文件资源管理器、IntelliJ IDEA、VS Code、PyCharm、GoLand、Codex App、OpenCode Desktop、Claude Code 或 Antigravity。Cart 支持识别常见安装方式，路径也可以在本机设置中手动指定。桌面应用可用的打开方式取决于其安装版本和协议。应用只支持启动时，请在应用内选择项目目录。
+- 选择 **终端** 会在当前项目目录中打开终端并加载项目环境。Cart 优先使用 Windows Terminal 中的 PowerShell 7.2+。只有 Windows Terminal 时使用其默认配置，只有 PowerShell 7.2+ 时打开独立会话。命令行也可以运行 `cart open terminal`。
+- 预设应用还包括文件资源管理器、IntelliJ IDEA、IntelliJ IDEA OSS、VS Code、PyCharm、GoLand、Codex App、OpenCode Desktop、Claude Desktop 和 Antigravity。Cart 会读取 Windows 安装记录来查找 JetBrains IDE，包括 Toolbox 安装到自定义目录的版本。安装应用后可点 **重新检测**。
+- 只安装 Claude Code 命令行工具时，列表中不会出现 Claude Desktop。要直接打开项目，还需要支持 `--desktop` 的 Claude Code 和可用账户。标注 **仅启动应用** 的程序需要在启动后自行选择项目目录。
 
-Claude Desktop 要直接打开项目，需要支持 `--desktop` 的 Claude Code 和可用账户。Antigravity 当前可以从 Cart 启动，项目目录在 Antigravity 内选择。
+鼠标悬停在应用上，点 **配置** 即可在 Cart 内置选择器中选择并保存 `.exe` 路径。预设应用可在同一位置 **恢复自动检测**。点击应用右侧的 **×** 并确认移除后，预设应用会隐藏，可在下拉列表底部点 **恢复预设** 找回。移除自定义应用只会删除 Cart 中的快捷方式，磁盘上的程序会保留。
 
-在 **管理应用** 中，可添加多个自定义快捷方式，分别填写名称、程序路径及启动参数。参数中的 `{project}` 表示项目路径，`{name}` 表示目录名。项目页会记住上一次成功启动的应用，点击其名称即可重新打开。
-
-预设 IDE 默认使用项目环境，自定义应用可以按需启用。环境变量传给 Cart 直接启动的进程。复用已有进程或共享后台的应用会按自身规则决定内部环境。
+点击 **添加应用**，填写名称、程序路径及启动参数。参数中的 `{project}` 表示项目路径，`{name}` 表示目录名。悬停后点 **编辑** 可修改自定义应用的名称和参数。
+Cart 直接启动 IDE 和自定义应用时，会自动传入项目环境变量。通过系统协议打开应用或复用已有进程时，应用可能沿用原来的环境。
 
 ### 添加自定义工具
 

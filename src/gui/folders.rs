@@ -5,10 +5,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(PartialEq)]
+enum EntryKind {
+    Directory,
+    Executable,
+}
+
 pub(super) struct Entry {
     path: PathBuf,
     key: String,
     has_children: bool,
+    kind: EntryKind,
 }
 
 impl Entry {
@@ -21,6 +28,7 @@ impl Entry {
             key: folder_key(&path),
             path,
             has_children,
+            kind: EntryKind::Directory,
         }
     }
 }
@@ -133,8 +141,9 @@ pub fn accessible_directory(path: &Path) -> Option<PathBuf> {
     Some(clean_path(path))
 }
 
-pub(super) fn read_directories(
+pub(super) fn read_entries(
     path: &Path,
+    executables: bool,
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<Entry>, String> {
     let read_error =
@@ -146,37 +155,54 @@ pub(super) fn read_directories(
             return Err(choose("Cancelled", "已取消").into());
         }
         let entry = entry.map_err(read_error)?;
-        let kind = entry.file_type().map_err(read_error)?;
-        if (kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()))
-            && !is_hidden_directory(&entry)
-        {
-            let path = entry.path();
-            let has_children = contains_directory(&path, &cancelled);
-            children.push(Entry::with_children(path, has_children));
-        }
+        let Some(kind) = visible_entry(&entry, executables).map_err(read_error)? else {
+            continue;
+        };
+        let path = entry.path();
+        let has_children =
+            kind == EntryKind::Directory && contains_entry(&path, executables, &cancelled);
+        children.push(Entry {
+            kind,
+            ..Entry::with_children(path, has_children)
+        });
     }
     children.sort_unstable_by(|a, b| a.key.cmp(&b.key));
     Ok(children)
 }
 
-fn is_hidden_directory(entry: &fs::DirEntry) -> bool {
+fn visible_entry(entry: &fs::DirEntry, executables: bool) -> std::io::Result<Option<EntryKind>> {
+    let ty = entry.file_type()?;
+    let kind = if ty.is_dir() || (ty.is_symlink() && entry.path().is_dir()) {
+        EntryKind::Directory
+    } else if executables
+        && entry
+            .path()
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+        && (ty.is_file() || entry.path().is_file())
+    {
+        EntryKind::Executable
+    } else {
+        return Ok(None);
+    };
     if entry.file_name().to_string_lossy().starts_with('.') {
-        return true;
+        return Ok(None);
     }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
         const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
-        if let Ok(metadata) = entry.metadata() {
-            return metadata.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)
-                != 0;
+        if let Ok(metadata) = entry.metadata()
+            && metadata.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0
+        {
+            return Ok(None);
         }
     }
-    false
+    Ok(Some(kind))
 }
 
-fn contains_directory(path: &Path, cancelled: &impl Fn() -> bool) -> bool {
+fn contains_entry(path: &Path, executables: bool, cancelled: &impl Fn() -> bool) -> bool {
     let Ok(entries) = fs::read_dir(path) else {
         return false;
     };
@@ -187,12 +213,7 @@ fn contains_directory(path: &Path, cancelled: &impl Fn() -> bool) -> bool {
         let Ok(entry) = entry else {
             continue;
         };
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        if (kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()))
-            && !is_hidden_directory(&entry)
-        {
+        if let Ok(Some(_)) = visible_entry(&entry, executables) {
             return true;
         }
     }
@@ -521,6 +542,11 @@ impl FolderTree {
         Some(self.entry(id)?.path.clone())
     }
 
+    pub fn is_executable(&self, id: usize) -> bool {
+        self.entry(id)
+            .is_some_and(|entry| entry.kind == EntryKind::Executable)
+    }
+
     pub fn row(&self, index: usize) -> Option<VisibleFolder> {
         if index >= self.len {
             return None;
@@ -647,8 +673,10 @@ mod tests {
             assert!(status.success());
         }
         fs::write(root.join("file.txt"), b"x").unwrap();
+        fs::write(root.join("empty").join("app.exe"), []).unwrap();
+        fs::write(root.join("app.exe"), []).unwrap();
 
-        let entries = read_directories(&root, || false).unwrap();
+        let entries = read_entries(&root, false, || false).unwrap();
         let flag = |name: &str| {
             entries
                 .iter()
@@ -657,6 +685,7 @@ mod tests {
                 .unwrap()
         };
         assert!(!flag("empty"));
+        assert!(!entries.iter().any(|entry| entry.path.ends_with("app.exe")));
         assert!(flag("parent"));
         assert!(!flag("hidden-only"));
         assert!(!entries.iter().any(|entry| entry.path.ends_with("file.txt")));

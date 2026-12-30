@@ -11,6 +11,7 @@ pub(super) enum Navigation {
     Restore(Option<PathBuf>, PathBuf),
     Locate(PathBuf),
     Confirm(PathBuf),
+    Executable(PathBuf),
 }
 
 pub(super) enum Response {
@@ -20,14 +21,15 @@ pub(super) enum Response {
 
 enum Job {
     Navigate(Navigation),
-    Read(PathBuf),
+    Read(PathBuf, bool),
 }
 
 impl Job {
     fn run(self, token: &Weak<()>) -> Response {
         match self {
-            Self::Read(path) => {
-                let children = folders::read_directories(&path, || token.strong_count() == 0);
+            Self::Read(path, executables) => {
+                let children =
+                    folders::read_entries(&path, executables, || token.strong_count() == 0);
                 Response::Children(path, children)
             }
             Self::Navigate(Navigation::Restore(last, root)) => {
@@ -43,9 +45,19 @@ impl Job {
                     .unwrap_or(root);
                 Response::Target(Ok(target), false)
             }
+            Self::Navigate(Navigation::Executable(path)) if !path.is_dir() => {
+                let result =
+                    cart::gui_service::project_launch::Override::parse(&path.to_string_lossy(), "")
+                        .map(|entry| entry.executable)
+                        .map_err(|error| error.to_string());
+                Response::Target(result, true)
+            }
             Self::Navigate(nav) => {
                 let confirm = matches!(nav, Navigation::Confirm(_));
-                let (Navigation::Locate(path) | Navigation::Confirm(path)) = nav else {
+                let (Navigation::Locate(path)
+                | Navigation::Confirm(path)
+                | Navigation::Executable(path)) = nav
+                else {
                     unreachable!()
                 };
                 Response::Target(
@@ -155,6 +167,7 @@ impl Loader {
     pub fn read(
         &mut self,
         path: PathBuf,
+        executables: bool,
         wake: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<(), PathBuf> {
         let pool = self.pool.get_or_insert_with(|| Pool::new(wake));
@@ -165,7 +178,7 @@ impl Loader {
         }
         queue
             .jobs
-            .push_back((Arc::downgrade(&self.session), Job::Read(path)));
+            .push_back((Arc::downgrade(&self.session), Job::Read(path, executables)));
         ready.notify_one();
         Ok(())
     }
