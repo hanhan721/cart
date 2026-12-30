@@ -42,6 +42,45 @@ const FOLDER_RETRY: usize = 4;
 const ANIMATION_TIMER: usize = 1;
 const FEEDBACK_TIMER: usize = 2;
 const WORK_TIMER: usize = 3;
+const MIN_WIDTH: u32 = 600;
+const MIN_HEIGHT: u32 = 455;
+
+fn window_size_file() -> Option<std::path::PathBuf> {
+    cart::gui_service::project::user_state_file("window-size.json")
+}
+
+fn initial_size(saved: Option<&str>, dpi: u32, work: RECT) -> (i32, i32) {
+    let [width, height, from_dpi] = saved
+        .and_then(|s| serde_json::from_str::<[u32; 3]>(s).ok())
+        .filter(|values| values.iter().all(|&v| v > 0))
+        .unwrap_or([900, 700, 96]);
+    let fit = |pixels: u32, minimum: u32, available: i32| {
+        let scaled = (pixels as f64 * dpi as f64 / from_dpi as f64).round() as i32;
+        scaled.min(available).max((minimum * dpi / 96) as i32)
+    };
+    (
+        fit(width, MIN_WIDTH, work.right - work.left),
+        fit(height, MIN_HEIGHT, work.bottom - work.top),
+    )
+}
+
+unsafe fn save_window_size(h: HWND, file: &std::path::Path) -> std::io::Result<()> {
+    let mut placement: WINDOWPLACEMENT = zeroed();
+    placement.length = size_of::<WINDOWPLACEMENT>() as u32;
+    if GetWindowPlacement(h, &mut placement) == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // Keep the restored size even when closing a maximized or minimized window.
+    let rect = placement.rcNormalPosition;
+    let width = rect.right - rect.left;
+    let height = rect.bottom - rect.top;
+    let dpi = GetDpiForWindow(h);
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(file, format!("[{width},{height},{dpi}]"))
+}
+
 struct Surface {
     frame: Option<Image>,
     dc: HDC,
@@ -242,8 +281,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             let dpi = GetDpiForWindow(h).max(96);
             let p = &mut *(l as *mut MINMAXINFO);
             p.ptMinTrackSize = POINT {
-                x: (600 * dpi / 96) as i32,
-                y: (455 * dpi / 96) as i32,
+                x: (MIN_WIDTH * dpi / 96) as i32,
+                y: (MIN_HEIGHT * dpi / 96) as i32,
             };
             0
         }
@@ -316,6 +355,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
         }
         WM_CLOSE if surf.is_some_and(|s| s.global_work) => 0,
         WM_DESTROY => {
+            if let Some(file) = window_size_file()
+                && let Err(error) = save_window_size(h, &file)
+            {
+                eprintln!("Cannot save {}: {error}", file.display());
+            }
             PostQuitMessage(0);
             0
         }
@@ -2007,12 +2051,8 @@ pub fn run() {
         let dpi = GetDpiForSystem();
         let mut work: RECT = zeroed();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0);
-        let width = ((1160 * dpi / 96) as i32)
-            .min(work.right - work.left)
-            .max((600 * dpi / 96) as i32);
-        let height = ((700 * dpi / 96) as i32)
-            .min(work.bottom - work.top)
-            .max((455 * dpi / 96) as i32);
+        let saved = window_size_file().and_then(|file| std::fs::read_to_string(file).ok());
+        let (width, height) = initial_size(saved.as_deref(), dpi, work);
         let h = CreateWindowExW(
             WS_EX_APPWINDOW,
             name.as_ptr(),
@@ -2100,5 +2140,63 @@ pub fn run() {
         if !win.font.is_null() {
             DeleteObject(win.font);
         }
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    #[test]
+    fn restores_resized_window_at_the_same_dpi() {
+        let file = std::env::temp_dir().join(format!("cart-size-{}.json", std::process::id()));
+        unsafe {
+            let h = CreateWindowExW(
+                0,
+                wide("STATIC").as_ptr(),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                900,
+                700,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            );
+            assert!(!h.is_null());
+            let dpi = GetDpiForWindow(h);
+            assert_ne!(
+                SetWindowPos(h, null_mut(), 0, 0, 983, 731, SWP_NOACTIVATE | SWP_NOZORDER),
+                0
+            );
+            let result = save_window_size(h, &file);
+            DestroyWindow(h);
+            result.unwrap();
+            let saved = std::fs::read_to_string(&file).unwrap();
+            std::fs::remove_file(file).unwrap();
+            let work = RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            };
+            assert_eq!(initial_size(Some(&saved), dpi, work), (983, 731));
+        }
+    }
+
+    #[test]
+    fn startup_scales_and_limits_saved_dimensions() {
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 1280,
+            bottom: 960,
+        };
+        assert_eq!(initial_size(None, 96, work), (900, 700));
+        assert_eq!(initial_size(Some("[1024,800,128]"), 96, work), (768, 600));
+        assert_eq!(initial_size(Some("[1600,300,96]"), 96, work), (1280, 455));
+        assert_eq!(initial_size(Some("[900,700,0]"), 96, work), (900, 700));
     }
 }
